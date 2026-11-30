@@ -4,3 +4,7 @@ version: 0.1.0
 # skips the ordinary load (ARCHITECTURE.md section 1). Not proved by a test until the plugin has a provider.
 kind: standalone
 description: "The custom build: the memory provider, the guards and the failure module, as one plugin"
+# Hermes installs these into its own environment when the plugin is enabled (OPERATIONS.md section 3).
+# The failure module writes events through psycopg; tests/test_plugin_load.py checks Hermes reads the list.
+python_dependencies:
+  - "psycopg[binary]>=3.2,<4"
