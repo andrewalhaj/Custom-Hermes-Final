@@ -45,8 +45,8 @@ with work in it.
 | Secret scan | Pre-commit hook and CI | Nothing |
 | Branch protection on `main` (8.1) | On | Nothing |
 | Allow-list `.gitignore` | Tested in both directions | Nothing |
-| Separate database roles | `memory_agent`, with its refusals tested on all three tables, and a store test run that fails without a database (#7, #57) | The maintenance role |
-| Dependency audit (8.2) | Hermes's pins carry hashes and CI requires them (#63) | `pip-audit`; the plugin now declares a dependency of its own, `psycopg` (#5) |
+| Separate database roles | `memory_agent`, with its refusals tested on all three tables, and a store test run that fails without a database (#7, #57) | The maintenance role, with retention (#84) |
+| Dependency audit (8.2) | Hermes's pins carry hashes and CI requires them (#63). `pip-audit` runs in CI over the environment the tests ran in, and a moved pin fails the job (#5) | Whether a package the audit cannot look up should fail it, and what to do about an advisory that cannot be fixed (#85) |
 
 ## OPERATIONS.md
 
