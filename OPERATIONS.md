@@ -136,7 +136,7 @@ A run that succeeds prints nothing, so Hermes sends nothing; a failed run sends 
 2. `hermes cron create "0 7 * * *" --name custom-build-report --script custom-build-report.py --no-agent --deliver <operators-channel>`, on the same clock as the job-health check, 15 minutes after it.
 3. `hermes cron run <job-id>` sends today's report, or the all-clear, now.
 
-**Setting up retention** on `<project-ref>`, by a maintainer, once `0004_memory_events_retention.sql` is applied (section 7) (#95):
+**Setting up retention** on `<project-ref>`, by a maintainer, once this repository's `0003_memory_events_retention.sql` is applied (section 7):
 
 1. Confirm an export of `memory.events` exists: the first run deletes every row older than 90 days (CONTRIBUTING.md rule C7).
 2. Turn on `pg_cron` from the Supabase dashboard, or with the SQL in its documentation.[10]
