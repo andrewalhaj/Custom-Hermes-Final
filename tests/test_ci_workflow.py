@@ -742,6 +742,29 @@ def test_a_byte_that_is_not_utf8_shows_in_the_summary_and_is_not_dropped(tmp_pat
     assert code == 3 and "\ufffd" in summary and "the last line" in summary
 
 
+def test_bytes_that_are_not_utf8_are_counted_as_the_three_bytes_each_becomes(tmp_path):
+    # 600,000 input bytes are under the cap, but each becomes U+FFFD, three bytes, in the summary (#44).
+    code, _, summary = run_review_step(tmp_path, 3, filler=600_000, char="\udcff")
+    assert code == 3 and "\ufffd" in summary and "report cut here" in summary
+    assert len(summary.encode()) < 1_000_000
+
+
+def test_a_long_run_of_tildes_is_cut_so_that_the_two_fences_fit_too(tmp_path):
+    # The fence is one tilde longer than the report's longest run, and the summary holds it twice (#44).
+    code, _, summary = run_review_step(tmp_path, 3, filler=500_000, char="~")
+    assert code == 3 and "report cut here" in summary and len(summary.encode()) < 1_000_000
+    lines = summary.splitlines()
+    assert set(lines[-1]) == {"~"} and lines[0] == lines[-1] + "text"   # still one closed block
+    assert all(len(run) < len(lines[-1]) for line in lines[1:-1] for run in re.findall("~+", line))
+
+
+def test_a_cut_keeps_the_replacement_characters_the_report_itself_holds(tmp_path):
+    # These are whole characters in the report, not the halves of one a cut left behind (#44).
+    code, _, summary = run_review_step(tmp_path, 3, filler=400_000, char="\ufffd")
+    assert code == 3 and len(summary.encode()) < 1_000_000
+    assert summary.split("\n[report cut here")[0].endswith("\ufffd") and summary.count("\ufffd") > 250_000
+
+
 def read_issue(tmp_path, gh_exit):
     """Run the step that fetches the issue, with the real script and a stand-in `gh` that prints an issue as JSON."""
     bin_dir = tmp_path / "bin"
