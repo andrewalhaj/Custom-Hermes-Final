@@ -111,7 +111,7 @@ jobs:
           rc=$?
           set -e
           # 1 = no match (pass); 0 = the matches printed above; anything else = git failed
-          [ "$rc" -eq 1 ] || { echo "noqa ban: git grep exited $rc (0 = the matches above, other = git failed)"; exit 1; }
+          [ "$rc" -eq 1 ] || { echo "noqa and pyright comment ban: git grep exited $rc (0 = the matches above, other = git failed)"; exit 1; }
       - name: no protected rule fires once every suppression comment is ignored
         shell: bash
         run: |
