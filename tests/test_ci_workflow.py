@@ -834,20 +834,29 @@ def run_hook(cwd, path, files=None):
     return result.returncode, result.stdout + result.stderr
 
 
-def gitleaks_path():
-    found = shutil.which("gitleaks")
-    assert found, "gitleaks is not on PATH; install it as CONTRIBUTING.md 4.4 says"
-    return f"{pathlib.Path(found).parent}:/usr/bin:/bin"
+def tools_path(tmp_path, *tools):
+    """A PATH with only the named tools beside the system's own, so a case can leave one out."""
+    bin_dir = tmp_path.parent / f"{tmp_path.name}-bin"
+    bin_dir.mkdir(exist_ok=True)
+    for tool in tools:
+        found = shutil.which(tool)
+        assert found, f"{tool} is not on PATH; install it as CONTRIBUTING.md 4.4 says"
+        (bin_dir / tool).symlink_to(found)
+    return f"{bin_dir}:/usr/bin:/bin"
+
+
+def hook_path(tmp_path):
+    return tools_path(tmp_path, "gitleaks", "ruff")
 
 
 def test_the_hook_refuses_a_staged_token_and_names_its_file_redacted(tmp_path):
-    code, output = run_hook(tmp_path, gitleaks_path(), {TOKEN_FILE: f'token = "{fake_token()}"\n'})
+    code, output = run_hook(tmp_path, hook_path(tmp_path), {TOKEN_FILE: f'token = "{fake_token()}"\n'})
     assert code != 0 and "gitleaks found a secret" in output, output
     assert TOKEN_FILE in output and fake_token() not in output
 
 
 def test_the_hook_passes_a_clean_commit(tmp_path):
-    code, output = run_hook(tmp_path, gitleaks_path(), {"a.py": CODE})
+    code, output = run_hook(tmp_path, hook_path(tmp_path), {"a.py": CODE})
     assert code == 0, output
 
 
@@ -856,8 +865,30 @@ def test_the_hook_refuses_when_gitleaks_is_missing(tmp_path):
     assert code != 0 and "gitleaks is not installed" in output, output
 
 
+def test_the_hook_refuses_a_file_the_formatter_would_change_and_names_it(tmp_path):
+    code, output = run_hook(tmp_path, hook_path(tmp_path), {"a.py": CODE, "b.py": "x=1\n"})
+    assert code != 0 and "--> b.py:" in output and "nothing was committed" in output, output
+
+
+def test_the_hook_refuses_an_unformatted_example_in_a_guide(tmp_path):
+    code, output = run_hook(tmp_path, hook_path(tmp_path), {"GUIDE.md": "# Guide\n\n```python\nx=1\n```\n"})
+    assert code != 0 and "--> GUIDE.md:" in output, output
+
+
+def test_the_hook_refuses_when_ruff_is_missing(tmp_path):
+    # Without the formatter nothing was checked, which must not look like a clean commit.
+    code, output = run_hook(tmp_path, tools_path(tmp_path, "gitleaks"), {"a.py": CODE})
+    assert code != 0 and "ruff is not installed" in output, output
+
+
+def test_the_hook_reports_a_secret_before_it_looks_at_formatting(tmp_path):
+    files = {TOKEN_FILE: f'token = "{fake_token()}"\n', "b.py": "x=1\n"}
+    code, output = run_hook(tmp_path, hook_path(tmp_path), files)
+    assert code != 0 and "gitleaks found a secret" in output and "--> b.py:" not in output, output
+
+
 def test_the_hook_refuses_when_git_cannot_read_what_is_staged(tmp_path):
-    code, output = run_hook(tmp_path, gitleaks_path())  # not a repository
+    code, output = run_hook(tmp_path, hook_path(tmp_path))  # not a repository
     assert code != 0 and "reported an error" in output, output
 
 
