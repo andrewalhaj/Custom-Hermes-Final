@@ -13,17 +13,17 @@ Last updated: 2026-11-30.
 
 | Section | Done | Left |
 |---|---|---|
-| 1. Overview: one plugin, loaded twice | `custom_build/` with its manifest and a `register()` that registers nothing; CI loads it through Hermes v0.23.1 (#61) | Everything `register()` is to register: the hooks, the skills, the redaction patterns, the memory provider. The `kind: standalone` and provider-loader load tests (#62) |
+| 1. Overview: one plugin, loaded twice | `custom_build/` with its manifest; `register()` hands Hermes the redaction patterns; CI loads it through Hermes v0.23.1 (#61, #67) | The rest of what `register()` is to register: the hooks, the skills, the memory provider, and the patterns again on the provider load. The `kind: standalone` and provider-loader load tests (#62) |
 | 2. The memory-provider contract | Nothing | All of it |
 | 3. Retrieval (3.1 to 3.8) | Nothing | All of it: embedding, the write path, retrieval with its recency term, delivery, the defaults, the eval set |
 | 4.1 Design rules | Followed by the two migrations that exist | Applies to each later migration |
 | 4.2 Schema | `facts` with explicit facts only (`id`, `body`, `basis`, `project`, `source`, `session_id`, `created_at`); `events` in full, without its two indexes; `schema_level` (#7) | On `facts`: the hash, kind, origin, turn, vector, search text and lifecycle columns, and its indexes. `transcript_chunks`. The two `events` indexes. The two search functions |
 | 4.3 Access and migrations | Schema not exposed through the Data API. `memory_agent`: select and insert on facts and events, each insert only under the login's own name; select on the level (#7, #25). Row level security on every table. The store level, set by each migration, with its test | Updates on `facts` for the lifecycle. `memory_maintenance`, retention and its cron job. The viewer role. Closing or keeping the `set role` route into `memory_agent` (#70). The plugin's own level number, and the test that fails a plugin whose number is not the newest migration's |
 | 5. Guards (5.1 to 5.6) | Nothing | All of it: the four guards, the startup check, the provider's check that the guards loaded with its serving-process test, the heartbeat's bypass check |
-| 6.1 The failure catalog | The catalog with every code, a severity for each failure code, and `SHOWN_IN_TURN` (empty); a test holds it to the guide's table (#61) | The recording helper (#67). The boundary wrapper and the job wrapper (#68). The test that every handler emits a catalog code (#5) |
-| 6.2 Where a failure appears | The `events` table (#7) | Writing to `errors.log` and to `events` (#67). The notice in the turn. The daily failure report (#69) |
+| 6.1 The failure catalog | The catalog with every code, a severity for each failure code, and `SHOWN_IN_TURN` (empty); a test holds it to the guide's table (#61). The recording helper, which takes only codes in the catalog, and the test that every handler in the plugin emits a catalog code (#67) | The boundary wrapper and the job wrapper (#68) |
+| 6.2 Where a failure appears | The `events` table (#7). The helper logs each event as one line, at WARNING or above for a failed or degraded result, and writes its row; a row that cannot be written is logged locally as `events.write_failed` (#67) | The notice in the turn. The daily failure report (#69). Nothing calls the helper yet |
 | 6.3 Absence checks | Nothing | The job-health check and the heartbeat (#69) |
-| 7. Logging | Nothing of the build's own | The Supabase key patterns, forced redaction and the one helper (#67). Redaction of what is sent off the host, with the code that sends it |
+| 7. Logging | The Supabase key patterns, forced redaction of every text value before it is logged or stored, and the one helper (#67) | A key that directly follows a word character is left whole by Hermes's redactor (#82). Redaction of what is sent off the host, with the code that sends it |
 
 ## CONTRIBUTING.md
 
@@ -40,13 +40,13 @@ with work in it.
 | Actions pinned to a commit | Tested | Nothing |
 | Instruction-file contract | Tested | Nothing |
 | Plugin validation | Doctor, and the ordinary load with two failing cases (#61) | The `kind: standalone` case and the provider-loader load, which cannot fail until the plugin has a memory provider (#62) |
-| Failure-catalog test | The catalog is held to the guide (#61) | Over handlers, once a handler exists (#5) |
-| Secret-leak test | Nothing | All of it, with the recording helper (#5, #67) |
+| Failure-catalog test | The catalog is held to the guide (#61). A test fails a handler in the plugin that emits no catalog code, and the helper's own handlers are each driven by a test (#67) | Nothing checks that a new handler gets a test that drives it; that rests on review |
+| Secret-leak test | A fake key in any text field the helper writes reaches neither the log line nor the stored row (#67) | A key that directly follows a letter, a digit, `-` or `_`, which Hermes's redactor leaves whole (#82). The same test for an outgoing request, with the code that sends one |
 | Secret scan | Pre-commit hook and CI | Nothing |
 | Branch protection on `main` (8.1) | On | Nothing |
 | Allow-list `.gitignore` | Tested in both directions | Nothing |
 | Separate database roles | `memory_agent`, with its refusals tested on all three tables, and a store test run that fails without a database (#7, #57) | The maintenance role |
-| Dependency audit (8.2) | Hermes's pins carry hashes and CI requires them (#63) | `pip-audit` (#5) |
+| Dependency audit (8.2) | Hermes's pins carry hashes and CI requires them (#63) | `pip-audit`; the plugin now declares a dependency of its own, `psycopg` (#5) |
 
 ## OPERATIONS.md
 

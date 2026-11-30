@@ -1,8 +1,18 @@
-"""The failure module. So far: the catalog of codes (ARCHITECTURE.md section 6.1; rules F1 and F6).
+"""The failure module: the catalog of codes and the one recording helper (ARCHITECTURE.md sections 6.1
+and 7; rules F1 to F6 and L3 to L5).
 
-The recording helper and the two wrappers are not written yet. tests/test_failures.py holds the catalog
-to the table in ARCHITECTURE.md 6.1.
+Every event is logged as one JSON line and written to memory.events with the same fields, through
+`record`. The two wrappers are not written yet. tests/test_failures.py holds the catalog to the table
+in ARCHITECTURE.md 6.1, and tests/test_record.py drives each handler here to the code it emits.
 """
+
+import json
+import logging
+
+import psycopg
+from psycopg.types.json import Jsonb
+
+logger = logging.getLogger(__name__)
 
 # Every code an event can carry, with a short form of what it means; the table in ARCHITECTURE.md 6.1
 # is the full meaning. A text that starts "Not a failure" marks an event that is recorded but is not a
@@ -98,3 +108,108 @@ SEVERITY = {
 
 # The codes the build shows in a turn. None yet: no code that runs in a turn is written.
 SHOWN_IN_TURN = frozenset()
+
+RESULTS = ("ok", "empty", "failed", "degraded")
+TEXT_LIMIT = 500   # characters kept of any text an event carries (rule L5)
+# What a store raises when it is down or closed, or refuses the row by its row policy. A wrong query or a
+# malformed argument raises something else and crashes.
+STORE_ERRORS = (psycopg.OperationalError, psycopg.errors.InsufficientPrivilege)
+_STATUS = psycopg.pq.TransactionStatus
+# A connection that is only busy with another thread's command is not in this list: its insert waits its turn.
+OPEN_TRANSACTION = (_STATUS.INTRANS, _STATUS.INERROR)
+
+
+class UnknownCode(ValueError):
+    """A code that is not in the catalog: a bug in the caller (rule F6)."""
+
+
+def redact(text):
+    """The recorder's forced redaction: Hermes's redactor with force on, which applies even on a host
+    that switched redaction off (ARCHITECTURE.md section 7). The two wrappers are to use it too.
+
+    It masks the Supabase key formats only in a process where `register()` has handed Hermes the
+    build's patterns; a caller in a process that loads the plugin another way must see to that first."""
+    # imported here, so the catalog can be read where Hermes is not installed
+    from agent.redact import redact_sensitive_text
+
+    return redact_sensitive_text(text, force=True)
+
+
+def _clean(value):
+    """Text redacted and then cut, in that order (rule L4); a mapping's keys and values and a list's items
+    walked; the rest as it is. Two keys that are the same once redacted and cut become one."""
+    if isinstance(value, str):
+        return redact(value)[:TEXT_LIMIT]
+    if isinstance(value, dict):
+        return {_clean(key): _clean(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_clean(item) for item in value]
+    return value
+
+
+def _lost(code, lost, source, why, error=None):
+    """The local fallback (rule F5): one ERROR line that names the event that did not reach the store, and
+    the type of the error that stopped it under its OpenTelemetry name (rule L3)."""
+    detail = {"lost": lost} if error is None else {"lost": lost, "error.type": type(error).__name__}
+    logger.error(json.dumps({"code": code, "source": source, "project": None, "session_id": None, "turn": None,
+                             "result": "failed", "reason": why, "detail": detail}))
+
+
+def record(conn, code, result, *, source, reason=None, project=None, session_id=None, turn=None, detail=None):
+    """Log one JSON line and write the matching memory.events row; return True when the row was written.
+
+    `conn` is a psycopg connection in autocommit mode with no transaction open, so that True means the
+    row is committed and not waiting on a caller's transaction; or None when the caller has none because
+    the store is down. The check is made once, before the insert, so the connection must not be shared
+    with a thread that opens transactions on it. `detail` holds IDs, counts, scores and hashes as values JSON and jsonb can carry, never
+    content. Every text value, the keys of `detail` among them, is redacted and then cut before it is
+    logged or stored. A failure code, or a failed or
+    degraded result, is logged at WARNING; any other event at INFO.
+
+    Raises, before anything is logged or written: UnknownCode for a code outside the catalog, and
+    ValueError for an unknown result, a connection that is not in autocommit mode, or one with a
+    transaction open. Each is a bug in the caller.
+
+    Returns False in these three cases. The caller gets the same False for each; a reader of the log
+    tells them apart by the code of the ERROR line:
+    - Hermes's redactor cannot be imported (ImportError): `redact.failed`, with the error's type and no
+      text from the caller. Nothing of the event is logged or stored;
+    - `conn` is None: the event's line is logged, then `events.write_failed`;
+    - the store is down or closed, or its row policy refuses the row (STORE_ERRORS): the event's line is
+      logged, then `events.write_failed` with the error's type and SQL state, never its message.
+    Any other error is not caught here: not one the redactor raises, not one from a wrong query, and not
+    one from an argument the table cannot take, such as a turn past the column's range.
+    """
+    if code not in CATALOG:
+        raise UnknownCode(code)
+    if result not in RESULTS:
+        raise ValueError(f"result must be one of {RESULTS}, not {result!r}")
+    if conn is not None and not conn.autocommit:
+        raise ValueError("record needs a connection in autocommit mode, so that its row does not wait on a transaction")
+    if conn is not None and conn.info.transaction_status in OPEN_TRANSACTION:
+        raise ValueError("record needs a connection with no transaction open, so that its row is committed at once")
+    try:
+        fields = _clean({"code": code, "source": source, "project": project, "session_id": session_id,
+                         "turn": turn, "result": result, "reason": reason, "detail": detail or {}})
+    except ImportError as exc:
+        # the source is unredacted here, so it is left out
+        _lost("redact.failed", code, None, "Hermes's redactor could not be imported", exc)
+        return False
+    failure = code in SEVERITY or result in ("failed", "degraded")
+    logger.log(logging.WARNING if failure else logging.INFO, json.dumps(fields))
+    if conn is None:
+        _lost("events.write_failed", code, fields["source"], "no connection to the store")
+        return False
+    try:
+        conn.execute(
+            "insert into memory.events (source, project, session_id, turn, code, result, reason, detail)"
+            " values (%s, %s, %s, %s, %s, %s, %s, %s)",
+            (fields["source"], fields["project"], fields["session_id"], fields["turn"], code, result,
+             fields["reason"], Jsonb(fields["detail"])),
+        )
+    except STORE_ERRORS as exc:
+        # psycopg's message can quote the row, so only the type and the SQL state are kept (rule L5)
+        why = f"SQL state {exc.sqlstate}" if exc.sqlstate else "the store could not be reached"
+        _lost("events.write_failed", code, fields["source"], why, exc)
+        return False
+    return True
