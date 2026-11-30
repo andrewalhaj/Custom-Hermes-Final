@@ -160,7 +160,8 @@ def record(conn, code, result, *, source, reason=None, project=None, session_id=
 
     `conn` is a psycopg connection in autocommit mode with no transaction open, so that True means the
     row is committed and not waiting on a caller's transaction; or None when the caller has none because
-    the store is down. `detail` holds IDs, counts, scores and hashes as values JSON and jsonb can carry, never
+    the store is down. The check is made once, before the insert, so the connection must not be shared
+    with a thread that opens transactions on it. `detail` holds IDs, counts, scores and hashes as values JSON and jsonb can carry, never
     content. Every text value, the keys of `detail` among them, is redacted and then cut before it is
     logged or stored. A failure code, or a failed or
     degraded result, is logged at WARNING; any other event at INFO.
