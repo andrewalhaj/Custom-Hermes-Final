@@ -95,7 +95,7 @@ def change(path, old, new):
     path.write_text(text.replace(old, new), encoding="utf-8")
 
 
-REGISTER = "def register(ctx) -> None:\n"
+REGISTER = "def register(ctx: RegisterContext) -> None:\n"
 ONLY_ON_THE_PROVIDER_LOAD = 'if not hasattr(type(ctx), "state"):'
 REGISTERS_THE_PROVIDER = "ctx.register_memory_provider(CustomBuildProvider())"
 

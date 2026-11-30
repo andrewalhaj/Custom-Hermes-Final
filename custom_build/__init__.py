@@ -6,20 +6,23 @@ provider never writes without them; only the provider load registers the provide
 holds the failure module (`failures`) and the settings (`settings`).
 """
 
+from collections.abc import Iterable
+from typing import Final, Protocol
+
 from agent.memory_provider import MemoryProvider
 
 from . import failures, settings
 
 # Supabase API key formats (ARCHITECTURE.md section 7; rule L4).
-REDACTION_PATTERNS = (r"sb_secret_[A-Za-z0-9_-]{20,}", r"sb_publishable_[A-Za-z0-9_-]{20,}")
+REDACTION_PATTERNS: Final = (r"sb_secret_[A-Za-z0-9_-]{20,}", r"sb_publishable_[A-Za-z0-9_-]{20,}")
 # What a turn is told when prefetch() crashed. It says the notes are unknown, so that the turn does not
 # read a crash as "nothing found".
-RECALL_CRASHED = (
+RECALL_CRASHED: Final = (
     "Recall failed (unhandled): memory could not be searched this turn, so its notes are unknown, not empty."
 )
 
 
-def _read_settings():
+def _read_settings() -> tuple[str, str]:
     """The machine's name and the store's connection string, or settings.Unusable, as `settings.read` gives them."""
     # The provider load's own context forwards registration calls only and has no `get_config`, so the
     # settings are read through a full context, built the way Hermes builds the one it forwards them to.
@@ -45,7 +48,7 @@ class CustomBuildProvider(MemoryProvider):
         return True
 
     @failures.boundary(_read_settings)
-    def initialize(self, session_id: str, **kwargs) -> None:
+    def initialize(self, session_id: str, **kwargs: object) -> None:
         """Nothing to set up yet."""
 
     @failures.boundary(_read_settings, note=RECALL_CRASHED)
@@ -54,11 +57,19 @@ class CustomBuildProvider(MemoryProvider):
         return ""
 
     @failures.boundary(_read_settings)
-    def get_tool_schemas(self) -> list:
+    def get_tool_schemas(self) -> list[dict[str, object]]:
         return []
 
 
-def register(ctx) -> None:
+class RegisterContext(Protocol):
+    """What `register` uses of the context Hermes passes it, under either load."""
+
+    def register_redaction_patterns(self, patterns: Iterable[str]) -> int: ...
+
+    def register_memory_provider(self, provider: MemoryProvider) -> None: ...
+
+
+def register(ctx: RegisterContext) -> None:
     """Called by Hermes on each load of the plugin."""
     ctx.register_redaction_patterns(REDACTION_PATTERNS)
     # Only the provider load's context has no `state`. Looked for on the class: reading it from the
