@@ -742,17 +742,27 @@ def test_a_byte_that_is_not_utf8_shows_in_the_summary_and_is_not_dropped(tmp_pat
     assert code == 3 and "\ufffd" in summary and "the last line" in summary
 
 
+def fills_the_cap(summary):
+    """A cut summary is as long as the step's limit of 900,000 bytes allows, and no longer (#44)."""
+    return 899_000 < len(summary.encode()) <= 900_000
+
+
+def test_a_summary_over_or_far_under_the_cap_does_not_fill_it():
+    # The failing cases for fills_the_cap: a cap that is not applied, and a cut that stops early.
+    assert not fills_the_cap("x" * 900_001) and not fills_the_cap("x" * 450_000) and fills_the_cap("x" * 900_000)
+
+
 def test_bytes_that_are_not_utf8_are_counted_as_the_three_bytes_each_becomes(tmp_path):
     # 600,000 input bytes are under the cap, but each becomes U+FFFD, three bytes, in the summary (#44).
     code, _, summary = run_review_step(tmp_path, 3, filler=600_000, char="\udcff")
     assert code == 3 and "\ufffd" in summary and "report cut here" in summary
-    assert len(summary.encode()) < 1_000_000
+    assert fills_the_cap(summary)
 
 
 def test_a_long_run_of_tildes_is_cut_so_that_the_two_fences_fit_too(tmp_path):
     # The fence is one tilde longer than the report's longest run, and the summary holds it twice (#44).
     code, _, summary = run_review_step(tmp_path, 3, filler=500_000, char="~")
-    assert code == 3 and "report cut here" in summary and len(summary.encode()) < 1_000_000
+    assert code == 3 and "report cut here" in summary and fills_the_cap(summary)
     lines = summary.splitlines()
     assert set(lines[-1]) == {"~"} and lines[0] == lines[-1] + "text"   # still one closed block
     assert all(len(run) < len(lines[-1]) for line in lines[1:-1] for run in re.findall("~+", line))
@@ -761,7 +771,7 @@ def test_a_long_run_of_tildes_is_cut_so_that_the_two_fences_fit_too(tmp_path):
 def test_a_cut_keeps_the_replacement_characters_the_report_itself_holds(tmp_path):
     # These are whole characters in the report, not the halves of one a cut left behind (#44).
     code, _, summary = run_review_step(tmp_path, 3, filler=400_000, char="\ufffd")
-    assert code == 3 and len(summary.encode()) < 1_000_000
+    assert code == 3 and fills_the_cap(summary)
     assert summary.split("\n[report cut here")[0].endswith("\ufffd") and summary.count("\ufffd") > 250_000
 
 
