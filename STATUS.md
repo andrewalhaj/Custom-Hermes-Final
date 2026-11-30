@@ -7,7 +7,7 @@ describe the whole design and say nothing about progress; this file is the only 
 Update it in the pull request that changes what it says. Issue numbers here are this repository's. No
 secrets and no deployment identifiers go in it.
 
-Last updated: 2026-11-29.
+Last updated: 2026-11-30.
 
 ## ARCHITECTURE.md
 
@@ -46,7 +46,7 @@ with work in it.
 | Branch protection on `main` (8.1) | On | Nothing |
 | Allow-list `.gitignore` | Tested in both directions | Nothing |
 | Separate database roles | `memory_agent`, with its refusals tested (#7) | The maintenance role. Two refusals on `schema_level` and the missing-database check (#57) |
-| Dependency audit (8.2) | Nothing | `pip-audit`, and Hermes's pins with hashes (#5, #63) |
+| Dependency audit (8.2) | Hermes's pins carry hashes and CI requires them (#63) | `pip-audit` (#5) |
 
 ## OPERATIONS.md
 
