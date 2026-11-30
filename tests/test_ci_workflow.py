@@ -875,6 +875,50 @@ def test_the_hook_refuses_an_unformatted_example_in_a_guide(tmp_path):
     assert code != 0 and "--> GUIDE.md:" in output, output
 
 
+def test_the_hook_judges_what_is_staged_not_what_is_on_disk(tmp_path):
+    # Staged unformatted, then fixed on disk and not added again: the commit would carry the unformatted text.
+    run_hook(tmp_path, hook_path(tmp_path), {"a.py": "x=1\n"})
+    (tmp_path / "a.py").write_text(CODE)
+    code, output = run_hook(tmp_path, hook_path(tmp_path))
+    assert code != 0 and "a.py" in output and "nothing was committed" in output, output
+
+
+def test_the_hook_leaves_a_file_that_is_not_staged_alone(tmp_path):
+    # A scratch file, or an edit not added yet, is not part of the commit.
+    run_hook(tmp_path, hook_path(tmp_path), {"a.py": CODE})
+    (tmp_path / "scratch.py").write_text("x=1\n")
+    (tmp_path / "a.py").write_text("x=1\n")
+    code, output = run_hook(tmp_path, hook_path(tmp_path))
+    assert code == 0, output
+
+
+def installed_ruff():
+    return subprocess.run(["ruff", "--version"], check=True, capture_output=True, text=True).stdout.split()[1]
+
+
+def pin(version):
+    return f'[dependency-groups]\ndev = ["ruff=={version}", "pytest==9.2.0"]\n'
+
+
+def test_the_hook_refuses_a_ruff_that_is_not_the_pinned_version(tmp_path):
+    # Another version formats differently, so the hook and CI would disagree.
+    code, output = run_hook(tmp_path, hook_path(tmp_path), {"pyproject.toml": pin("0.0.1"), "a.py": CODE})
+    assert code != 0 and f"ruff {installed_ruff()} is installed" in output and "pins 0.0.1" in output, output
+
+
+def test_the_hook_accepts_the_pinned_version(tmp_path):
+    code, output = run_hook(tmp_path, hook_path(tmp_path), {"pyproject.toml": pin(installed_ruff()), "a.py": CODE})
+    assert code == 0, output
+
+
+def test_the_hook_refuses_when_the_pin_cannot_be_read(tmp_path):
+    # A pyproject.toml with no ruff pin in it: the version cannot be checked, which must not pass as a match.
+    code, output = run_hook(
+        tmp_path, hook_path(tmp_path), {"pyproject.toml": "[tool.ruff]\nline-length = 120\n", "a.py": CODE}
+    )
+    assert code != 0 and "no ruff pin" in output, output
+
+
 def test_the_hook_refuses_when_ruff_is_missing(tmp_path):
     # Without the formatter nothing was checked, which must not look like a clean commit.
     code, output = run_hook(tmp_path, tools_path(tmp_path, "gitleaks"), {"a.py": CODE})
