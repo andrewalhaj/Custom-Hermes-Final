@@ -44,14 +44,16 @@ def read(ctx):
     UnscopedSecretError `get_secret` raises in a gateway that serves several profiles.
     """
     machine_name, database_url = ctx.get_config(MACHINE_NAME), get_secret(DATABASE_URL)
-    names = [name for name, value in ((f"plugins.entries.custom_build.settings.{MACHINE_NAME}", machine_name),
-                                      (DATABASE_URL, database_url)) if not _is_text(value)]
-    if DATABASE_URL not in names:
+    faults = [("config.missing", name)
+              for name, value in ((f"plugins.entries.custom_build.settings.{MACHINE_NAME}", machine_name),
+                                  (DATABASE_URL, database_url)) if not _is_text(value)]
+    if not any(name == DATABASE_URL for _, name in faults):
         try:
             psycopg.conninfo.conninfo_to_dict(database_url)
         except psycopg.ProgrammingError:
-            # psycopg's message quotes the string, which is a secret, so the error is not passed on (rule L5)
-            raise Unusable("config.missing", [*names, DATABASE_URL]) from None
-    if names:
-        raise Unusable("config.missing", names)
+            # Noted here and raised below, outside this handler: psycopg's message quotes the string, which
+            # is a secret, and an exception raised in here would carry that error as its context (rule L5).
+            faults.append(("config.missing", DATABASE_URL))
+    if faults:
+        raise Unusable(faults[0][0], [name for _, name in faults])
     return machine_name, database_url
