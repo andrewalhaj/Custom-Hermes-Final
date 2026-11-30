@@ -293,10 +293,11 @@ This is a known weakness of AI-written code in particular. In one large study of
 def search(query):
     try:
         from store import client
+
         rows = client.search(query)
         return [format_row(r) for r in rows]
     except Exception:
-        return []        # an outage, a typo and "no matches" all look the same
+        return []  # an outage, a typo and "no matches" all look the same
 ```
 
 **Right: narrow and loud.**
@@ -305,13 +306,14 @@ def search(query):
 from store import client, StoreTimeout
 from failures import RecallFailed, record_failure
 
+
 def search(query):
     try:
-        rows = client.search(query)                  # the only line that can raise it
+        rows = client.search(query)  # the only line that can raise it
     except StoreTimeout as e:
-        record_failure("recall.timeout", reason=str(e))   # logged and written to events (section 6)
-        return RecallFailed("recall.timeout")             # the caller must handle it
-    return [format_row(r) for r in rows]             # [] here really means "nothing found"
+        record_failure("recall.timeout", reason=str(e))  # logged and written to events (section 6)
+        return RecallFailed("recall.timeout")  # the caller must handle it
+    return [format_row(r) for r in rows]  # [] here really means "nothing found"
 ```
 
 | What happened | Result |

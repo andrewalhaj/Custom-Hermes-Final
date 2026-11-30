@@ -18,13 +18,14 @@ from psycopg import sql
 
 MIGRATIONS = sorted((pathlib.Path(__file__).resolve().parent.parent / "migrations").glob("*.sql"))
 GROUP_ROLES = ("memory_agent", "memory_maintenance")
-AGENT = "host-a"   # a machine's login is named as the machine
+AGENT = "host-a"  # a machine's login is named as the machine
 
 
 def refuse_existing_roles(admin):
     """Fail before anything is created when the server already has a role the tests make (C7)."""
-    found = admin.execute("select rolname from pg_roles where rolname = any(%s) order by rolname",
-                          ([AGENT, *GROUP_ROLES],)).fetchall()
+    found = admin.execute(
+        "select rolname from pg_roles where rolname = any(%s) order by rolname", ([AGENT, *GROUP_ROLES],)
+    ).fetchall()
     if found:
         pytest.fail(f"the server already has {', '.join(r for (r,) in found)}: use a throwaway Postgres")
 
@@ -44,25 +45,32 @@ def db():
         pytest.fail("no migration files found under migrations/")
     name = f"t_{uuid.uuid4().hex[:12]}"
     outsider = f"{name}_outsider"
-    password = uuid.uuid4().hex   # a throwaway login's password, so servers that require one (CI's) accept it
+    password = uuid.uuid4().hex  # a throwaway login's password, so servers that require one (CI's) accept it
     info = psycopg.conninfo.conninfo_to_dict(url)
 
     def dsn(**kw):
         return psycopg.conninfo.make_conninfo(**{**info, "dbname": name, **kw})
 
     with psycopg.connect(url, autocommit=True) as admin:
-        refuse_existing_roles(admin)   # so the cleanup below drops only roles this run created
+        refuse_existing_roles(admin)  # so the cleanup below drops only roles this run created
         admin.execute(sql.SQL("create database {}").format(sql.Identifier(name)))
         try:
             with psycopg.connect(dsn(), autocommit=True) as owner:
                 for migration in MIGRATIONS:
                     owner.execute(migration.read_text(encoding="utf-8"))
-                owner.execute(sql.SQL("create role {} login password {} in role memory_agent").format(
-                    sql.Identifier(AGENT), sql.Literal(password)))
-                owner.execute(sql.SQL("create role {} login password {}").format(
-                    sql.Identifier(outsider), sql.Literal(password)))
-            yield {"owner": dsn(), "agent": dsn(user=AGENT, password=password),
-                   "outsider": dsn(user=outsider, password=password)}
+                owner.execute(
+                    sql.SQL("create role {} login password {} in role memory_agent").format(
+                        sql.Identifier(AGENT), sql.Literal(password)
+                    )
+                )
+                owner.execute(
+                    sql.SQL("create role {} login password {}").format(sql.Identifier(outsider), sql.Literal(password))
+                )
+            yield {
+                "owner": dsn(),
+                "agent": dsn(user=AGENT, password=password),
+                "outsider": dsn(user=outsider, password=password),
+            }
         finally:
             admin.execute(sql.SQL("drop database if exists {} with (force)").format(sql.Identifier(name)))
             _drop_roles(admin, (AGENT, outsider, *GROUP_ROLES))

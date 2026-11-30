@@ -44,9 +44,14 @@ def read(ctx):
     UnscopedSecretError `get_secret` raises in a gateway that serves several profiles.
     """
     machine_name, database_url = ctx.get_config(MACHINE_NAME), get_secret(DATABASE_URL)
-    faults = [("config.missing", name)
-              for name, value in ((f"plugins.entries.custom_build.settings.{MACHINE_NAME}", machine_name),
-                                  (DATABASE_URL, database_url)) if not _is_text(value)]
+    faults = [
+        ("config.missing", name)
+        for name, value in (
+            (f"plugins.entries.custom_build.settings.{MACHINE_NAME}", machine_name),
+            (DATABASE_URL, database_url),
+        )
+        if not _is_text(value)
+    ]
     if not any(name == DATABASE_URL for _, name in faults):
         try:
             psycopg.conninfo.conninfo_to_dict(database_url)

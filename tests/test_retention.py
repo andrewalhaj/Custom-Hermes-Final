@@ -16,15 +16,18 @@ from conftest import AGENT, MIGRATIONS
 from psycopg import sql
 
 RETENTION = next((m for m in MIGRATIONS if m.name == "0003_memory_events_retention.sql"), None)
-RUN = {"job": "retention", "input": 0, "output": 0}   # what a run that found nothing records
+RUN = {"job": "retention", "input": 0, "output": 0}  # what a run that found nothing records
 
 
 def seed(db, *events):
     """Insert (code, days ago) rows as the owner, who alone can place a row in the past."""
     with psycopg.connect(db["owner"], autocommit=True) as conn:
         for code, days in events:
-            conn.execute("insert into memory.events (at, source, code, result)"
-                         " values (now() - %s * interval '1 day', %s, %s, 'failed')", (days, AGENT, code))
+            conn.execute(
+                "insert into memory.events (at, source, code, result)"
+                " values (now() - %s * interval '1 day', %s, %s, 'failed')",
+                (days, AGENT, code),
+            )
 
 
 def retain(db):
@@ -78,72 +81,92 @@ def test_a_machine_login_keeps_exactly_the_rights_on_events_it_had(db):
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             conn.execute("delete from memory.events")
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
-            conn.execute("insert into memory.events (source, code, result, detail) values"
-                         " ('database', 'job.succeeded', 'ok', '{\"job\": \"retention\"}')")
+            conn.execute(
+                "insert into memory.events (source, code, result, detail) values"
+                " ('database', 'job.succeeded', 'ok', '{\"job\": \"retention\"}')"
+            )
     with psycopg.connect(db["owner"]) as conn:
         rights = conn.execute(
             "select privilege_type from information_schema.role_table_grants where grantee = 'memory_agent'"
-            " and table_schema = 'memory' and table_name = 'events' order by 1").fetchall()
+            " and table_schema = 'memory' and table_name = 'events' order by 1"
+        ).fetchall()
         policies = conn.execute(
             "select policyname, cmd, with_check from pg_policies where schemaname = 'memory'"
-            " and tablename = 'events' and roles = '{memory_agent}' order by 1").fetchall()
+            " and tablename = 'events' and roles = '{memory_agent}' order by 1"
+        ).fetchall()
         member = conn.execute("select pg_has_role(%s, 'memory_maintenance', 'member')", (AGENT,)).fetchone()
     assert rights == [("INSERT",), ("SELECT",)]
-    assert policies == [("events_agent_insert", "INSERT", "(source = CURRENT_USER)"),
-                        ("events_agent_select", "SELECT", None)]
-    assert member == (False,)   # no host's login joins the maintenance role
+    assert policies == [
+        ("events_agent_insert", "INSERT", "(source = CURRENT_USER)"),
+        ("events_agent_select", "SELECT", None),
+    ]
+    assert member == (False,)  # no host's login joins the maintenance role
 
 
 def test_the_maintenance_role_cannot_log_in(db):
     with psycopg.connect(db["owner"]) as conn:
-        assert conn.execute("select rolcanlogin from pg_roles where rolname = 'memory_maintenance'").fetchone() \
-            == (False,)
+        assert conn.execute("select rolcanlogin from pg_roles where rolname = 'memory_maintenance'").fetchone() == (
+            False,
+        )
 
 
-@pytest.mark.parametrize("statement", [
-    "select * from memory.facts",
-    "insert into memory.facts (body, basis, source) values ('x is y', 'user_stated', 'database')",
-    "update memory.facts set body = 'changed'",
-    "delete from memory.facts",
-    "select * from memory.schema_level",
-    "update memory.events set reason = 'changed'",
-    "truncate memory.events",
-    "create table memory.extra (id int)",
-])
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "select * from memory.facts",
+        "insert into memory.facts (body, basis, source) values ('x is y', 'user_stated', 'database')",
+        "update memory.facts set body = 'changed'",
+        "delete from memory.facts",
+        "select * from memory.schema_level",
+        "update memory.events set reason = 'changed'",
+        "truncate memory.events",
+        "create table memory.extra (id int)",
+    ],
+)
 def test_the_maintenance_role_has_no_right_beyond_retention(db, statement):
     with as_maintenance(db) as conn, pytest.raises(psycopg.errors.InsufficientPrivilege):
         conn.execute(statement)
 
 
-@pytest.mark.parametrize("source, code, detail", [
-    ("database", "job.succeeded", '{"job": "report"}'),     # another job's success
-    ("database", "job.failed", '{"job": "retention"}'),     # another code
-    ("database", "job.succeeded", "{}"),                    # no job named
-    (AGENT, "job.succeeded", '{"job": "retention"}'),       # a machine's name
-])
+@pytest.mark.parametrize(
+    "source, code, detail",
+    [
+        ("database", "job.succeeded", '{"job": "report"}'),  # another job's success
+        ("database", "job.failed", '{"job": "retention"}'),  # another code
+        ("database", "job.succeeded", "{}"),  # no job named
+        (AGENT, "job.succeeded", '{"job": "retention"}'),  # a machine's name
+    ],
+)
 def test_the_maintenance_role_inserts_no_event_but_retentions_own_success(db, source, code, detail):
     with as_maintenance(db) as conn:
-        conn.execute("insert into memory.events (source, code, result, detail) values"
-                     " ('database', 'job.succeeded', 'ok', '{\"job\": \"retention\"}')")
+        conn.execute(
+            "insert into memory.events (source, code, result, detail) values"
+            " ('database', 'job.succeeded', 'ok', '{\"job\": \"retention\"}')"
+        )
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
-            conn.execute("insert into memory.events (source, code, result, detail) values (%s, %s, 'ok', %s)",
-                         (source, code, detail))
+            conn.execute(
+                "insert into memory.events (source, code, result, detail) values (%s, %s, 'ok', %s)",
+                (source, code, detail),
+            )
 
 
 def test_retention_runs_as_the_maintenance_role_with_a_fixed_search_path(db):
     with psycopg.connect(db["owner"]) as conn:
-        assert conn.execute("select pg_get_userbyid(proowner), prosecdef, proconfig from pg_proc"
-                            " where oid = 'memory.retain_events()'::regprocedure").fetchone() \
-            == ("memory_maintenance", True, ["search_path=pg_catalog, pg_temp"])
+        assert conn.execute(
+            "select pg_get_userbyid(proowner), prosecdef, proconfig from pg_proc"
+            " where oid = 'memory.retain_events()'::regprocedure"
+        ).fetchone() == ("memory_maintenance", True, ["search_path=pg_catalog, pg_temp"])
 
 
 def test_the_maintenance_role_has_a_policy_for_each_right_and_row_level_security_stays_on(db):
     with psycopg.connect(db["owner"]) as conn:
         rights = conn.execute(
             "select table_name, privilege_type from information_schema.role_table_grants"
-            " where grantee = 'memory_maintenance' order by 1, 2").fetchall()
-        policies = conn.execute("select tablename, cmd from pg_policies where roles = '{memory_maintenance}'"
-                                " order by 1, 2").fetchall()
+            " where grantee = 'memory_maintenance' order by 1, 2"
+        ).fetchall()
+        policies = conn.execute(
+            "select tablename, cmd from pg_policies where roles = '{memory_maintenance}' order by 1, 2"
+        ).fetchall()
         secured = conn.execute("select relrowsecurity from pg_class where oid = 'memory.events'::regclass").fetchone()
     assert rights == policies == [("events", "DELETE"), ("events", "INSERT"), ("events", "SELECT")]
     assert secured == (True,)
@@ -164,39 +187,55 @@ def test_a_role_like_supabases_postgres_applies_retention_runs_it_and_keeps_no_e
 
     def renamed(migration):
         text = migration.read_text(encoding="utf-8")
-        for old, new in (("memory_agent", agent), ("memory_maintenance", maint), ("memory.", schema + "."),
-                         ("schema memory", "schema " + schema)):
+        for old, new in (
+            ("memory_agent", agent),
+            ("memory_maintenance", maint),
+            ("memory.", schema + "."),
+            ("schema memory", "schema " + schema),
+        ):
             text = text.replace(old, new)
         return text
 
     dbname = psycopg.conninfo.conninfo_to_dict(db["owner"])["dbname"]
     with psycopg.connect(db["owner"], autocommit=True) as admin:
-        admin.execute(sql.SQL("create role {} login createrole password {}").format(
-            sql.Identifier(applier), sql.Literal(password)))
-        admin.execute(sql.SQL("grant create on database {} to {}").format(
-            sql.Identifier(dbname), sql.Identifier(applier)))
+        admin.execute(
+            sql.SQL("create role {} login createrole password {}").format(
+                sql.Identifier(applier), sql.Literal(password)
+            )
+        )
+        admin.execute(
+            sql.SQL("grant create on database {} to {}").format(sql.Identifier(dbname), sql.Identifier(applier))
+        )
         try:
-            with psycopg.connect(psycopg.conninfo.make_conninfo(db["owner"], user=applier, password=password),
-                                 autocommit=True) as conn:
+            with psycopg.connect(
+                psycopg.conninfo.make_conninfo(db["owner"], user=applier, password=password), autocommit=True
+            ) as conn:
                 for migration in MIGRATIONS:
                     conn.execute(renamed(migration))
                 conn.execute(sql.SQL("select {}.retain_events()").format(sql.Identifier(schema)))
-                ran = conn.execute(sql.SQL("select detail from {}.events where code = 'job.succeeded'").format(
-                    sql.Identifier(schema))).fetchall()
+                ran = conn.execute(
+                    sql.SQL("select detail from {}.events where code = 'job.succeeded'").format(sql.Identifier(schema))
+                ).fetchall()
                 kept = conn.execute(
                     "select pg_has_role(current_user, %s, 'set'), pg_has_role(current_user, %s, 'usage'),"
-                    " has_schema_privilege(%s, %s, 'create')", (maint, maint, maint, schema)).fetchone()
-                owner = conn.execute("select pg_get_userbyid(proowner) from pg_proc where proname = 'retain_events'"
-                                     " and pronamespace = %s::regnamespace", (schema,)).fetchone()
+                    " has_schema_privilege(%s, %s, 'create')",
+                    (maint, maint, maint, schema),
+                ).fetchone()
+                owner = conn.execute(
+                    "select pg_get_userbyid(proowner) from pg_proc where proname = 'retain_events'"
+                    " and pronamespace = %s::regnamespace",
+                    (schema,),
+                ).fetchone()
         finally:
             admin.execute(sql.SQL("drop schema if exists {} cascade").format(sql.Identifier(schema)))
-            admin.execute(sql.SQL("revoke create on database {} from {}").format(
-                sql.Identifier(dbname), sql.Identifier(applier)))
+            admin.execute(
+                sql.SQL("revoke create on database {} from {}").format(sql.Identifier(dbname), sql.Identifier(applier))
+            )
             for role in (agent, maint, applier):
                 admin.execute(sql.SQL("drop role if exists {}").format(sql.Identifier(role)))
     assert ran == [(RUN,)]
     assert owner == (maint,)
-    assert kept == (False, False, False)   # the applier cannot act as the role, nor the role create, afterwards
+    assert kept == (False, False, False)  # the applier cannot act as the role, nor the role create, afterwards
 
 
 def test_retention_refuses_to_apply_under_a_switched_role(db):
@@ -209,11 +248,15 @@ def test_retention_refuses_to_apply_under_a_switched_role(db):
     password = uuid.uuid4().hex
     with psycopg.connect(db["owner"], autocommit=True) as admin:
         admin.execute(sql.SQL("create role {} nologin createrole").format(sql.Identifier(applier)))
-        admin.execute(sql.SQL("create role {} login password {} in role {}").format(
-            sql.Identifier(login), sql.Literal(password), sql.Identifier(applier)))
+        admin.execute(
+            sql.SQL("create role {} login password {} in role {}").format(
+                sql.Identifier(login), sql.Literal(password), sql.Identifier(applier)
+            )
+        )
         try:
-            with psycopg.connect(psycopg.conninfo.make_conninfo(db["owner"], user=login, password=password),
-                                 autocommit=True) as conn:
+            with psycopg.connect(
+                psycopg.conninfo.make_conninfo(db["owner"], user=login, password=password), autocommit=True
+            ) as conn:
                 conn.execute(sql.SQL("set role {}").format(sql.Identifier(applier)))
                 with pytest.raises(psycopg.errors.RaiseException, match="SET ROLE"):
                     conn.execute(RETENTION.read_text(encoding="utf-8"))

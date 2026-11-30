@@ -47,7 +47,11 @@ def read(tmp_path, *, machine_name=None, env=None):
     """
     home = tmp_path / "home"
     copy_plugin(home / "plugins" / "custom_build")
-    entry = "" if machine_name is None else f"  entries:\n    custom_build:\n      settings:\n        machine_name: {machine_name}\n"
+    entry = (
+        ""
+        if machine_name is None
+        else f"  entries:\n    custom_build:\n      settings:\n        machine_name: {machine_name}\n"
+    )
     (home / "config.yaml").write_text(f"plugins:\n  enabled:\n    - custom_build\n{entry}", encoding="utf-8")
     if env is not None:
         (home / ".env").write_text(f"{DATABASE_URL}={env}\n", encoding="utf-8")
@@ -61,23 +65,29 @@ def test_both_settings_are_read_through_hermes(tmp_path):
     assert answer == {"read": ["host-a", URL]}
 
 
-@pytest.mark.parametrize("machine_name", [
-    None,            # not in config.yaml
-    '"   "',         # blank
-    "42",            # YAML reads an unquoted number as a number
-    "2026-11-30",    # and an unquoted date as a date
-])
+@pytest.mark.parametrize(
+    "machine_name",
+    [
+        None,  # not in config.yaml
+        '"   "',  # blank
+        "42",  # YAML reads an unquoted number as a number
+        "2026-11-30",  # and an unquoted date as a date
+    ],
+)
 def test_a_machine_name_that_is_missing_or_not_text_is_named(tmp_path, machine_name):
     answer, _ = read(tmp_path, machine_name=machine_name, env=URL)
     assert (answer["code"], answer["names"]) == ("config.missing", [MACHINE_NAME])
 
 
-@pytest.mark.parametrize("env", [
-    None,       # no .env
-    '"   "',    # blank
-    UNPARSABLE,
-    "not a connection string",
-])
+@pytest.mark.parametrize(
+    "env",
+    [
+        None,  # no .env
+        '"   "',  # blank
+        UNPARSABLE,
+        "not a connection string",
+    ],
+)
 def test_a_connection_string_that_is_missing_or_does_not_parse_is_named(tmp_path, env):
     answer, _ = read(tmp_path, machine_name="host-a", env=env)
     assert (answer["code"], answer["names"]) == ("config.missing", [DATABASE_URL])

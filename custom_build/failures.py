@@ -76,7 +76,7 @@ CATALOG = {
 # or write is worse or delayed. Low: degraded, and the answer still came.
 SEVERITY = {
     "embed.unavailable": "medium",
-    "embed.refused": "high",   # every recall and store fails until the maintainer fixes the key
+    "embed.refused": "high",  # every recall and store fails until the maintainer fixes the key
     "embed.model_mismatch": "high",
     "db.unreachable": "high",
     "db.auth": "high",
@@ -110,7 +110,7 @@ SEVERITY = {
 SHOWN_IN_TURN = frozenset()
 
 RESULTS = ("ok", "empty", "failed", "degraded")
-TEXT_LIMIT = 500   # characters kept of any text an event carries (rule L5)
+TEXT_LIMIT = 500  # characters kept of any text an event carries (rule L5)
 # What a store raises when it is down or closed, or refuses the row by its row policy. A wrong query or a
 # malformed argument raises something else and crashes.
 STORE_ERRORS = (psycopg.OperationalError, psycopg.errors.InsufficientPrivilege)
@@ -151,8 +151,20 @@ def _lost(code, lost, source, why, error=None):
     """The local fallback (rule F5): one ERROR line that names the event that did not reach the store, and
     the type of the error that stopped it under its OpenTelemetry name (rule L3)."""
     detail = {"lost": lost} if error is None else {"lost": lost, "error.type": type(error).__name__}
-    logger.error(json.dumps({"code": code, "source": source, "project": None, "session_id": None, "turn": None,
-                             "result": "failed", "reason": why, "detail": detail}))
+    logger.error(
+        json.dumps(
+            {
+                "code": code,
+                "source": source,
+                "project": None,
+                "session_id": None,
+                "turn": None,
+                "result": "failed",
+                "reason": why,
+                "detail": detail,
+            }
+        )
+    )
 
 
 def record(conn, code, result, *, source, reason=None, project=None, session_id=None, turn=None, detail=None):
@@ -189,8 +201,18 @@ def record(conn, code, result, *, source, reason=None, project=None, session_id=
     if conn is not None and conn.info.transaction_status in OPEN_TRANSACTION:
         raise ValueError("record needs a connection with no transaction open, so that its row is committed at once")
     try:
-        fields = _clean({"code": code, "source": source, "project": project, "session_id": session_id,
-                         "turn": turn, "result": result, "reason": reason, "detail": detail or {}})
+        fields = _clean(
+            {
+                "code": code,
+                "source": source,
+                "project": project,
+                "session_id": session_id,
+                "turn": turn,
+                "result": result,
+                "reason": reason,
+                "detail": detail or {},
+            }
+        )
     except ImportError as exc:
         # the source is unredacted here, so it is left out
         _lost("redact.failed", code, None, "Hermes's redactor could not be imported", exc)
@@ -204,8 +226,16 @@ def record(conn, code, result, *, source, reason=None, project=None, session_id=
         conn.execute(
             "insert into memory.events (source, project, session_id, turn, code, result, reason, detail)"
             " values (%s, %s, %s, %s, %s, %s, %s, %s)",
-            (fields["source"], fields["project"], fields["session_id"], fields["turn"], code, result,
-             fields["reason"], Jsonb(fields["detail"])),
+            (
+                fields["source"],
+                fields["project"],
+                fields["session_id"],
+                fields["turn"],
+                code,
+                result,
+                fields["reason"],
+                Jsonb(fields["detail"]),
+            ),
         )
     except STORE_ERRORS as exc:
         # psycopg's message can quote the row, so only the type and the SQL state are kept (rule L5)

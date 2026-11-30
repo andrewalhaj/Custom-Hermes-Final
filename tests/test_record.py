@@ -58,20 +58,46 @@ def record(db, *args, **kw):
 
 # The line and the row
 
+
 def test_an_event_is_logged_as_one_json_line_and_written_as_the_same_row(db, lines):
-    assert record(db, "recall.timeout", "failed", reason="deadline of 2 s", project="p1", session_id="s1", turn=3,
-                  detail={"elapsed_ms": 2100}) is True
-    expected = {"code": "recall.timeout", "source": AGENT, "project": "p1", "session_id": "s1", "turn": 3,
-                "result": "failed", "reason": "deadline of 2 s", "detail": {"elapsed_ms": 2100}}
+    assert (
+        record(
+            db,
+            "recall.timeout",
+            "failed",
+            reason="deadline of 2 s",
+            project="p1",
+            session_id="s1",
+            turn=3,
+            detail={"elapsed_ms": 2100},
+        )
+        is True
+    )
+    expected = {
+        "code": "recall.timeout",
+        "source": AGENT,
+        "project": "p1",
+        "session_id": "s1",
+        "turn": 3,
+        "result": "failed",
+        "reason": "deadline of 2 s",
+        "detail": {"elapsed_ms": 2100},
+    }
     assert lines() == [("WARNING", expected)]
     assert rows(db) == [expected]
 
 
-@pytest.mark.parametrize("code, result, level", [
-    ("job.succeeded", "ok", "INFO"), ("action.skipped", "empty", "INFO"),   # events that are not failures
-    ("job.succeeded", "failed", "WARNING"), ("job.succeeded", "degraded", "WARNING"),
-    ("rerank.fallback", "ok", "WARNING"), ("db.query", "empty", "WARNING"),   # a failure code, whatever its result
-])
+@pytest.mark.parametrize(
+    "code, result, level",
+    [
+        ("job.succeeded", "ok", "INFO"),
+        ("action.skipped", "empty", "INFO"),  # events that are not failures
+        ("job.succeeded", "failed", "WARNING"),
+        ("job.succeeded", "degraded", "WARNING"),
+        ("rerank.fallback", "ok", "WARNING"),
+        ("db.query", "empty", "WARNING"),  # a failure code, whatever its result
+    ],
+)
 def test_a_failure_is_logged_at_warning_and_other_events_at_info(db, lines, code, result, level):
     record(db, code, result)
     assert [found for found, _ in lines()] == [level]
@@ -97,8 +123,11 @@ def test_a_connection_with_a_transaction_of_its_own_is_refused_before_anything_i
 
 
 def test_a_transaction_opened_on_an_autocommit_connection_is_refused_too(db, lines):
-    with (psycopg.connect(db["agent"], autocommit=True) as conn, conn.transaction(),
-          pytest.raises(ValueError, match="transaction")):
+    with (
+        psycopg.connect(db["agent"], autocommit=True) as conn,
+        conn.transaction(),
+        pytest.raises(ValueError, match="transaction"),
+    ):
         failures.record(conn, "db.query", "failed", source=AGENT)
     assert lines() == [] and rows(db) == []
 
@@ -111,12 +140,13 @@ def test_a_transaction_that_has_already_failed_is_refused_too(db, lines):
         assert conn.info.transaction_status == psycopg.pq.TransactionStatus.INERROR
         with pytest.raises(ValueError, match="transaction"):
             failures.record(conn, "db.query", "failed", source=AGENT)
-        raise psycopg.Rollback   # leaves the failed block quietly
+        raise psycopg.Rollback  # leaves the failed block quietly
     assert lines() == [] and rows(db) == []
 
 
 class Busy:
     """A connection another thread is running a command on: psycopg makes the insert wait its turn."""
+
     autocommit = True
     info = type("Info", (), {"transaction_status": psycopg.pq.TransactionStatus.ACTIVE})()
 
@@ -134,12 +164,18 @@ def test_a_connection_that_is_busy_is_not_refused(lines):
 
 # A row that cannot be written (F5)
 
+
 def test_without_a_connection_the_failure_and_its_lost_write_are_both_in_the_log(lines):
     # The store is down, so the caller has no connection to give: the first milestone's own case.
     assert failures.record(None, "db.unreachable", "failed", source=AGENT, reason="connect timed out") is False
     (first, original), (second, lost) = lines()
     assert (first, original["code"], original["reason"]) == ("WARNING", "db.unreachable", "connect timed out")
-    assert (second, lost["code"], lost["result"], lost["detail"]) == ("ERROR", "events.write_failed", "failed", {"lost": "db.unreachable"})
+    assert (second, lost["code"], lost["result"], lost["detail"]) == (
+        "ERROR",
+        "events.write_failed",
+        "failed",
+        {"lost": "db.unreachable"},
+    )
     assert lost["reason"] == "no connection to the store"
 
 
@@ -150,7 +186,10 @@ def test_a_row_the_store_refuses_is_logged_as_a_lost_write_without_the_rows_text
     assert original["code"] == "judge.error"
     # psycopg's message can quote the failing row; only the error's type and SQL state are kept (L5)
     assert (level, lost["code"]) == ("ERROR", "events.write_failed")
-    assert lost["detail"] == {"lost": "judge.error", "error.type": "InsufficientPrivilege"} and lost["reason"] == "SQL state 42501"
+    assert (
+        lost["detail"] == {"lost": "judge.error", "error.type": "InsufficientPrivilege"}
+        and lost["reason"] == "SQL state 42501"
+    )
     assert "private text" not in json.dumps(lost)
     assert rows(db) == []
 
@@ -166,6 +205,7 @@ def test_a_connection_that_has_closed_is_a_lost_write(db, lines):
 
 class WrongQuery:
     """A connection whose insert fails the way a bug in the helper's own SQL would."""
+
     autocommit = True
     info = type("Info", (), {"transaction_status": psycopg.pq.TransactionStatus.IDLE})()
 
@@ -180,10 +220,13 @@ def test_a_bug_in_the_helpers_own_query_is_not_recorded_as_a_lost_write(lines):
     assert [line["code"] for _, line in lines()] == ["db.query"]
 
 
-@pytest.mark.parametrize("kw, error", [
-    ({"turn": 2**31}, psycopg.DataError),                      # past the column's range
-    ({"detail": {"score": float("nan")}}, psycopg.DataError),   # not a number jsonb takes
-])
+@pytest.mark.parametrize(
+    "kw, error",
+    [
+        ({"turn": 2**31}, psycopg.DataError),  # past the column's range
+        ({"detail": {"score": float("nan")}}, psycopg.DataError),  # not a number jsonb takes
+    ],
+)
 def test_a_callers_malformed_argument_is_not_recorded_as_a_lost_write(db, lines, kw, error):
     with pytest.raises(error):
         record(db, "db.query", "failed", **kw)
@@ -192,6 +235,7 @@ def test_a_callers_malformed_argument_is_not_recorded_as_a_lost_write(db, lines,
 
 # Forced redaction (L4), and the secret-leak test of CONTRIBUTING.md section 8
 
+
 def everything_written(db, caplog):
     return json.dumps(rows(db)) + "\n".join(r.getMessage() for r in caplog.records)
 
@@ -199,11 +243,21 @@ def everything_written(db, caplog):
 @pytest.mark.parametrize("key", [FAKE_SECRET, FAKE_PUBLISHABLE])
 def test_a_key_in_any_text_field_reaches_neither_the_log_nor_the_row(db, caplog, key):
     caplog.set_level(logging.DEBUG)
-    assert record(db, "judge.error", "failed", reason=f"refused {key}", project=f"p/{key}", session_id=f"s {key}",
-                  detail={"note": f"sent {key}", "nested": {"list": [f"again {key}", 7]}, f"under {key}": 1}) is True
+    assert (
+        record(
+            db,
+            "judge.error",
+            "failed",
+            reason=f"refused {key}",
+            project=f"p/{key}",
+            session_id=f"s {key}",
+            detail={"note": f"sent {key}", "nested": {"list": [f"again {key}", 7]}, f"under {key}": 1},
+        )
+        is True
+    )
     written = everything_written(db, caplog)
-    assert FAKE_BODY not in written and "sb_" in written   # masked, not dropped
-    assert rows(db)[0]["detail"]["nested"]["list"][1] == 7   # what is not text is left as it is
+    assert FAKE_BODY not in written and "sb_" in written  # masked, not dropped
+    assert rows(db)[0]["detail"]["nested"]["list"][1] == 7  # what is not text is left as it is
 
 
 @pytest.mark.parametrize("conn_given", [True, False])
@@ -211,7 +265,11 @@ def test_a_key_in_the_source_does_not_reach_the_lost_write_line(db, caplog, conn
     # The store refuses a row whose source is not the login's name, so this event goes to the fallback.
     caplog.set_level(logging.DEBUG)
     kw = {"source": f"h {FAKE_SECRET}", "reason": f"refused {FAKE_SECRET}"}
-    written = record(db, "judge.error", "failed", **kw) if conn_given else failures.record(None, "judge.error", "failed", **kw)
+    written = (
+        record(db, "judge.error", "failed", **kw)
+        if conn_given
+        else failures.record(None, "judge.error", "failed", **kw)
+    )
     assert written is False and "events.write_failed" in caplog.text
     assert FAKE_BODY not in everything_written(db, caplog)
 
@@ -228,7 +286,7 @@ def test_redaction_is_forced_on_a_host_that_switched_redaction_off(db, caplog, m
     import agent.redact
 
     monkeypatch.setattr(agent.redact, "_redact_enabled", lambda: False)
-    assert agent.redact.redact_sensitive_text(FAKE_SECRET) == FAKE_SECRET   # the host's switch is off
+    assert agent.redact.redact_sensitive_text(FAKE_SECRET) == FAKE_SECRET  # the host's switch is off
     caplog.set_level(logging.DEBUG)
     record(db, "judge.error", "failed", reason=f"refused {FAKE_SECRET}")
     assert FAKE_BODY not in everything_written(db, caplog)
@@ -258,6 +316,7 @@ def test_long_text_is_cut_in_every_field(db):
 
 # The redactor fails (redact.failed)
 
+
 class NoRedactor(ImportError):
     """Stands for Hermes's redactor not being importable."""
 
@@ -269,8 +328,17 @@ def test_when_the_redactor_is_missing_nothing_of_the_event_is_stored_and_the_log
         raise error
 
     monkeypatch.setattr(failures, "redact", broken)
-    assert record(db, "judge.error", "failed", source=f"h {FAKE_SECRET}", reason=f"refused {FAKE_SECRET}",
-                  detail={"note": "private text"}) is False
+    assert (
+        record(
+            db,
+            "judge.error",
+            "failed",
+            source=f"h {FAKE_SECRET}",
+            reason=f"refused {FAKE_SECRET}",
+            detail={"note": "private text"},
+        )
+        is False
+    )
     ((level, line),) = lines()
     # no caller text at all: the source is unredacted here, so it is left out too
     assert (level, line["code"], line["result"], line["source"]) == ("ERROR", "redact.failed", "failed", None)
@@ -303,7 +371,11 @@ def handler_faults(source, catalog):
         if isinstance(node, ast.ExceptHandler):
             texts = [n.value for n in ast.walk(node) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
             codes = [text for text in texts if CODE_SHAPE.fullmatch(text)]
-            faults += [f"line {node.lineno}: emits {code!r}, which is not in the catalog" for code in codes if code not in catalog]
+            faults += [
+                f"line {node.lineno}: emits {code!r}, which is not in the catalog"
+                for code in codes
+                if code not in catalog
+            ]
             if not codes:
                 faults.append(f"line {node.lineno}: emits no code")
     return faults
@@ -312,8 +384,11 @@ def handler_faults(source, catalog):
 def test_every_handler_in_the_plugin_emits_a_code_from_the_catalog():
     sources = sorted((ROOT / "custom_build").rglob("*.py"))
     assert sources and any("except " in path.read_text(encoding="utf-8") for path in sources)
-    assert {str(path.relative_to(ROOT)): handler_faults(path.read_text(encoding="utf-8"), failures.CATALOG)
-            for path in sources if handler_faults(path.read_text(encoding="utf-8"), failures.CATALOG)} == {}
+    assert {
+        str(path.relative_to(ROOT)): handler_faults(path.read_text(encoding="utf-8"), failures.CATALOG)
+        for path in sources
+        if handler_faults(path.read_text(encoding="utf-8"), failures.CATALOG)
+    } == {}
 
 
 def test_a_handler_with_an_unknown_code_or_none_is_found():
@@ -324,4 +399,6 @@ def test_a_handler_with_an_unknown_code_or_none_is_found():
         "try:\n    work()\nexcept OSError:\n    record(conn, 'db.query', 'failed')\n"
     )
     assert handler_faults(source, failures.CATALOG) == [
-        "line 3: emits 'db.unreachabel', which is not in the catalog", "line 7: emits no code"]
+        "line 3: emits 'db.unreachabel', which is not in the catalog",
+        "line 7: emits no code",
+    ]
