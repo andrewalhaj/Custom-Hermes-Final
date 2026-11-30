@@ -713,6 +713,26 @@ def test_the_allow_list_admits_only_the_boundary_wrapper_by_its_qualified_name(t
     )
 
 
+def refused_handlers(tmp_path, script, module):
+    """The step's exit code and its refusals of a broad handler, for a repository holding the failure module."""
+    code, output = run_in_repo(tmp_path, script, {FAILURE_MODULE: module})
+    return code, [line for line in output.splitlines() if line.startswith("broad handler outside the wrappers: ")]
+
+
+def test_the_failure_module_passes_with_its_wrapper_and_no_other_broad_handler(tmp_path):
+    script = step_script(HANDLER_STEP)
+    module = (ROOT / FAILURE_MODULE).read_text(encoding="utf-8")
+    assert refused_handlers(tmp_path / "as it is", script, module) == (0, [])
+    # The failing cases. Without its entry the wrapper is refused, and it is the module's only broad handler:
+    # so the module has one to admit, and the entry is what admits it.
+    code, refused = refused_handlers(tmp_path / "unnamed", script.replace(f'"{BOUNDARY}"', ""), module)
+    assert code != 0 and len(refused) == 1 and refused[0].endswith(" in boundary.contain"), refused
+    # And a second broad handler in the same file is refused beside the wrapper.
+    other = "\n\ndef other():\n    try:\n        x = 1\n    except Exception:\n        raise\n"
+    code, refused = refused_handlers(tmp_path / "beside", script, module + other)
+    assert code != 0 and len(refused) == 1 and refused[0].endswith(" in other"), refused
+
+
 def test_the_handler_check_fails_when_git_is_missing(tmp_path):
     script = step_script(HANDLER_STEP).replace('["git", "ls-files"', '["/nonexistent/git", "ls-files"')
     check(tmp_path, script, {"a.py": CODE}, "/nonexistent/git")
