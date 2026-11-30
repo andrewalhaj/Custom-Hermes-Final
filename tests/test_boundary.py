@@ -221,3 +221,46 @@ def test_settings_that_cannot_be_read_at_all_do_not_replace_the_failure(lines, k
 
     assert outcome(*crashing(unreadable, **kw)) == expected
     assert only_line(lines)["detail"]["error.type"] == "AttributeError"
+
+
+@pytest.mark.parametrize("kw, expected", ENTRY_POINTS, ids=ENTRY_IDS)
+def test_a_diagnostic_that_cannot_be_built_does_not_replace_the_failure(lines, monkeypatch, kw, expected):
+    def broken(exc):
+        raise OSError("the source file could not be read")
+
+    monkeypatch.setattr(failures, "_locations", broken)
+    assert outcome(*crashing(**kw)) == expected
+    ((level, line),) = lines()
+    # only the crash's type is left to say what it was
+    assert (level, line["code"], line["detail"]) == (
+        "ERROR",
+        "events.write_failed",
+        {"lost": "unhandled", "error.type": "OSError"},
+    )
+    assert line["reason"].endswith("the crash was: Crash")
+
+
+def test_a_deep_stack_gives_a_diagnostic_no_longer_than_any_other_text():
+    def deeper():
+        deeper()
+
+    with pytest.raises(RecursionError) as caught:
+        deeper()
+    where = failures._locations(caught.value)
+    # the cut keeps the innermost frames, where it was raised
+    assert len(where) <= failures.TEXT_LIMIT and where.startswith("RecursionError at ") and " in deeper" in where
+
+
+# What the provider and the catalog owe the wrapper
+
+
+def test_the_code_the_recall_note_carries_is_listed_as_shown_in_a_turn():
+    carried = {code for code in failures.CATALOG if f"({code})" in custom_build.RECALL_CRASHED}
+    assert carried == {"unhandled"} and carried <= failures.SHOWN_IN_TURN
+
+
+def unwrapped(cls):
+    """The public methods `cls` defines that do not go through a wrapper."""
+    return sorted(
+        n for n, m in vars(cls).items() if callable(m) and not n.startswith("_") and "__wrapped__" not in vars(m)
+    )
