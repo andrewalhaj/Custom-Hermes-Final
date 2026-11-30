@@ -21,6 +21,9 @@ issue. Facts about Hermes are for v0.23.1; re-check before relying on them with 
 - `git fetch --prune`, `git switch main`, `git merge --ff-only origin/main`, then branch `<type>/<short-name>`.
 - Stage by path. Never `git add -A`, `git add .` or `git add -f`. The `.gitignore` is an allow-list: a new
   path it does not list needs a line in the same pull request, with a case in `tests/test_bootstrap.py`.
+- Run `ruff format .` before you commit (width 120). The pre-commit hook and CI fail on a file the formatter
+  would change; CI also fails on a comment that switches it off, in Python or in a guide's example
+  (CONTRIBUTING.md 8.2).
 
 ## Workflow rules (CONTRIBUTING.md 4.1)
 - W1 Issue first: every pull request answers one issue; the issue is the whole scope.
