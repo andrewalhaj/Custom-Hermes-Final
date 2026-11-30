@@ -67,9 +67,13 @@ def test_an_event_is_logged_as_one_json_line_and_written_as_the_same_row(db, lin
     assert rows(db) == [expected]
 
 
-@pytest.mark.parametrize("result, level", [("failed", "WARNING"), ("degraded", "WARNING"), ("ok", "INFO"), ("empty", "INFO")])
-def test_a_failed_or_degraded_result_is_logged_at_warning(db, lines, result, level):
-    record(db, "rerank.fallback", result)
+@pytest.mark.parametrize("code, result, level", [
+    ("job.succeeded", "ok", "INFO"), ("action.skipped", "empty", "INFO"),   # events that are not failures
+    ("job.succeeded", "failed", "WARNING"), ("job.succeeded", "degraded", "WARNING"),
+    ("rerank.fallback", "ok", "WARNING"), ("db.query", "empty", "WARNING"),   # a failure code, whatever its result
+])
+def test_a_failure_is_logged_at_warning_and_other_events_at_info(db, lines, code, result, level):
+    record(db, code, result)
     assert [found for found, _ in lines()] == [level]
 
 
@@ -82,6 +86,13 @@ def test_a_code_outside_the_catalog_is_refused_before_anything_is_logged_or_writ
 def test_a_result_outside_the_four_is_refused_before_anything_is_logged_or_written(db, lines):
     with pytest.raises(ValueError, match="skipped"):
         record(db, "db.query", "skipped")
+    assert lines() == [] and rows(db) == []
+
+
+def test_a_connection_with_a_transaction_of_its_own_is_refused_before_anything_is_logged(db, lines):
+    # In a caller's transaction the row would live or die with it, and True would not mean "written".
+    with psycopg.connect(db["agent"]) as conn, pytest.raises(ValueError, match="autocommit"):
+        failures.record(conn, "db.query", "failed", source=AGENT)
     assert lines() == [] and rows(db) == []
 
 
@@ -116,10 +127,20 @@ def everything_written(db, caplog):
 def test_a_key_in_any_text_field_reaches_neither_the_log_nor_the_row(db, caplog, key):
     caplog.set_level(logging.DEBUG)
     assert record(db, "judge.error", "failed", reason=f"refused {key}", project=f"p/{key}", session_id=f"s {key}",
-                  detail={"note": f"sent {key}", "nested": {"list": [f"again {key}", 7]}}) is True
+                  detail={"note": f"sent {key}", "nested": {"list": [f"again {key}", 7]}, f"under {key}": 1}) is True
     written = everything_written(db, caplog)
     assert FAKE_BODY not in written and "sb_" in written   # masked, not dropped
     assert rows(db)[0]["detail"]["nested"]["list"][1] == 7   # what is not text is left as it is
+
+
+@pytest.mark.parametrize("conn_given", [True, False])
+def test_a_key_in_the_source_does_not_reach_the_lost_write_line(db, caplog, conn_given):
+    # The store refuses a row whose source is not the login's name, so this event goes to the fallback.
+    caplog.set_level(logging.DEBUG)
+    kw = {"source": f"h {FAKE_SECRET}", "reason": f"refused {FAKE_SECRET}"}
+    written = record(db, "judge.error", "failed", **kw) if conn_given else failures.record(None, "judge.error", "failed", **kw)
+    assert written is False and "events.write_failed" in caplog.text
+    assert FAKE_BODY not in everything_written(db, caplog)
 
 
 def test_the_leak_test_can_fail(db, caplog, monkeypatch):
@@ -156,9 +177,10 @@ def test_hermes_leaves_a_key_that_follows_a_word_character_unmasked(before):
 
 
 def test_long_text_is_cut_in_every_field(db):
-    record(db, "judge.error", "failed", reason="r" * 5000, detail={"note": "n" * 5000})
+    record(db, "judge.error", "failed", reason="r" * 5000, detail={"note": "n" * 5000, "k" * 5000: 1})
     (row,) = rows(db)
     assert (len(row["reason"]), len(row["detail"]["note"])) == (failures.TEXT_LIMIT, failures.TEXT_LIMIT)
+    assert sorted(map(len, row["detail"])) == [4, failures.TEXT_LIMIT]
 
 
 # The redactor fails (redact.failed)
@@ -173,11 +195,13 @@ def test_when_the_redactor_fails_nothing_of_the_event_is_stored_and_the_log_says
         raise error
 
     monkeypatch.setattr(failures, "redact", broken)
-    assert record(db, "judge.error", "failed", reason=f"refused {FAKE_SECRET}", detail={"note": "private text"}) is False
+    assert record(db, "judge.error", "failed", source=f"h {FAKE_SECRET}", reason=f"refused {FAKE_SECRET}",
+                  detail={"note": "private text"}) is False
     ((level, line),) = lines()
-    assert (level, line["code"], line["result"], line["source"]) == ("ERROR", "redact.failed", "failed", AGENT)
+    # no caller text at all: the source is unredacted here, so it is left out too
+    assert (level, line["code"], line["result"], line["source"]) == ("ERROR", "redact.failed", "failed", None)
     assert line["reason"] == type(error).__name__ and line["detail"] == {"lost": "judge.error"}
-    assert rows(db) == []
+    assert FAKE_BODY not in json.dumps(line) and rows(db) == []
 
 
 def test_an_error_the_helper_does_not_expect_from_the_redactor_is_not_caught(db, lines, monkeypatch):
