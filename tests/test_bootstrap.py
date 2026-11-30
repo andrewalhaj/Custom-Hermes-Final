@@ -325,3 +325,23 @@ def test_a_guide_without_the_pointer_is_found():
 @pytest.mark.parametrize("guide", GUIDES)
 def test_each_guide_points_to_the_status_file(guide):
     assert points_to_status((ROOT / guide).read_text(encoding="utf-8"))
+
+
+# The agent guide holds no status either, and points to STATUS.md in place of a README that does not exist (#77).
+
+def test_the_agent_guide_points_to_the_status_file():
+    assert points_to_status((ROOT / AGENT_GUIDE).read_text(encoding="utf-8"))
+
+
+def left_over(text):
+    """The words of the two sentences #77 removed that are still in the text."""
+    return [word for word in ("readme.md", "milestone") if word in text.lower()]
+
+
+def test_the_agent_guide_names_no_milestone_and_no_readme():
+    assert left_over((ROOT / AGENT_GUIDE).read_text(encoding="utf-8")) == [], "see #77: progress lives in STATUS.md"
+
+
+def test_a_milestone_or_a_readme_line_is_found():
+    # The failing case for the test above.
+    assert left_over("`README.md` is only an index. Milestone one is a saved fact.") == ["readme.md", "milestone"]

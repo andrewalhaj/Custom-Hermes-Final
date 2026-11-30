@@ -3,9 +3,7 @@
 For anyone, person or AI agent, who changes this repository. This file points at the repository's
 documents and restates their rules. If it and `CONTRIBUTING.md` differ, `CONTRIBUTING.md` wins.
 
-Custom-Hermes-Final starts with documentation and repository checks. Its first Hermes v0.23.1 milestone is one
-explicit fact saved and recalled in a new session, with a visible named failure when the disposable store
-is down. The repository is public. Keep secrets and deployment identifiers out of it.
+The repository is public. Keep secrets and deployment identifiers out of it.
 
 ## Read before you change anything
 1. [CONTRIBUTING.md](CONTRIBUTING.md), in full, first. It holds the rules and the workflow.
@@ -14,9 +12,9 @@ is down. The repository is public. Keep secrets and deployment identifiers out o
 3. [OPERATIONS.md](OPERATIONS.md), before touching deployment, machine setup, scheduled jobs, migrations or
    `scripts/deploy.py`: sections 3 to 8.
 
-`README.md` is only an index. The documents describe the design and can lag the code: when they disagree
-with the code, the code is the fact; say so and open an issue. Facts about Hermes are for v0.23.1; re-check
-before relying on them with another version.
+[STATUS.md](STATUS.md) says what is done and what is left; the three documents describe the whole design and
+say nothing about progress. When they disagree with the code, the code is the fact; say so and open an
+issue. Facts about Hermes are for v0.23.1; re-check before relying on them with another version.
 
 ## Start of a task
 - `git config core.hooksPath .githooks` once per clone (gitleaks pre-commit; never `--no-verify`).
