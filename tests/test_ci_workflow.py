@@ -361,6 +361,21 @@ FORMAT_CASES = [
         {"pyproject.toml": CONFIG, "GUIDE.md": "# Guide\n\n```python\nx = 1\n```\n"},
         None,
     ),
+    (
+        "a block switched off in a guide's example",
+        {"pyproject.toml": CONFIG, "GUIDE.md": f"# Guide\n\n```python\n# {FMT}: off\nx  =  1\n# {FMT}: on\n```\n"},
+        "a comment switches the formatter off",
+    ),
+    (
+        "a line skipped in a guide's example",
+        {"pyproject.toml": CONFIG, "GUIDE.md": f"# Guide\n\n```python\nx  =  1  # {FMT}: skip\n```\n"},
+        "a comment switches the formatter off",
+    ),
+    (
+        "a guide that names the comments in its prose",
+        {"pyproject.toml": CONFIG, "GUIDE.md": f"# Guide\n\nDo not write `{FMT}: off` or `{FMT}: skip`.\n"},
+        None,
+    ),
 ]
 
 
@@ -369,11 +384,15 @@ def test_format(tmp_path, label, files, expect):
     check(tmp_path, step_script(FORMAT_STEP), files, expect)
 
 
-@pytest.mark.parametrize("tool,old", [("ruff", "ruff format"), ("git", "git grep")])
-def test_format_fails_when_a_tool_is_missing(tmp_path, tool, old):
-    # "Nothing to reformat" and "the tool did not run" must not look alike.
+@pytest.mark.parametrize(
+    "old,expect",
+    [("ruff format", "format check: ruff format exited 127"), ("git grep", "format check: git grep failed: exit 127")],
+)
+def test_format_fails_when_a_tool_is_missing(tmp_path, old, expect):
+    # "Nothing to reformat" and "the tool did not run" must not look alike, and each names the tool that failed.
     script = step_script(FORMAT_STEP).replace(old, f"/nonexistent/{old}")
-    check(tmp_path, script, {"pyproject.toml": CONFIG, "a.py": CODE}, "format check:")
+    code, output = run_in_repo(tmp_path, script, {"pyproject.toml": CONFIG, "a.py": CODE})
+    assert code != 0 and expect in output and "a comment switches the formatter off" not in output, output
 
 
 def test_the_format_check_runs_after_the_dev_tools_and_before_the_tests():
