@@ -104,8 +104,10 @@ jobs:
         run: |
           # Matches a bare noqa, a noqa naming one of the protected rules (C2: BLE001, S110, E722, S112, TID251;
           # L1: any G or LOG code, TID251), and file-level ruff/flake8 noqa, in any case.
+          # Also a comment that silences pyright: a type-ignore comment, and any comment that starts with
+          # pyright and a colon, which is how a line is ignored and how a file sets its own mode or rules.
           set +e
-          git grep -n -i -E '#[[:space:]]*noqa([[:space:]]*$|[[:space:]]*[^:[:space:]]|:([^#]*[^[:alnum:]#])?(BLE001|S110|E722|S112|TID251|G[0-9]+|LOG[0-9]+)([^[:alnum:]]|$))|(ruff|flake8):[[:space:]]*noqa' -- '*.py'
+          git grep -n -i -E '#[[:space:]]*noqa([[:space:]]*$|[[:space:]]*[^:[:space:]]|:([^#]*[^[:alnum:]#])?(BLE001|S110|E722|S112|TID251|G[0-9]+|LOG[0-9]+)([^[:alnum:]]|$))|(ruff|flake8):[[:space:]]*noqa|#[[:space:]]*(type:[[:space:]]*ignore|pyright:)' -- '*.py'
           rc=$?
           set -e
           # 1 = no match (pass); 0 = the matches printed above; anything else = git failed
