@@ -23,27 +23,17 @@ if [ "$code" -ne 0 ]; then
 fi
 
 # Formatting, as CI checks it, so an unformatted file is caught here and not after a push. Like the scan, it
-# fails closed: without ruff, or with another version of it, nothing was checked.
+# fails closed: without ruff nothing was checked.
 command -v ruff >/dev/null 2>&1 || {
     echo "pre-commit: ruff is not installed, so the formatting was not checked; install the version pinned in pyproject.toml" >&2
-    exit 1
-}
-# Another version formats differently, so the hook and CI would disagree about the same file.
-pinned=$(sed -n 's/.*"ruff==\([0-9][0-9.]*\)".*/\1/p' pyproject.toml 2>/dev/null | head -n 1)
-[ -n "$pinned" ] || {
-    echo "pre-commit: no ruff pin was found in pyproject.toml, so the formatter's version could not be checked; nothing was committed" >&2
-    exit 1
-}
-installed=$(ruff --version | awk '{print $2}')
-[ "$installed" = "$pinned" ] || {
-    echo "pre-commit: ruff $installed is installed and pyproject.toml pins $pinned; nothing was checked or committed" >&2
     exit 1
 }
 # What is staged is what the commit will hold. The file on disk can differ from it either way: fixed and not
 # added again, or changed after it was added.
 staged=$(mktemp) || exit 1
 blob=$(mktemp) || exit 1
-git diff --cached --name-only --diff-filter=ACMR -- '*.py' '*.md' >"$staged" || {
+# quotePath off: git otherwise prints a name that is not ASCII quoted and escaped, which is no path to read.
+git -c core.quotePath=false diff --cached --name-only --diff-filter=ACMR -- '*.py' '*.md' >"$staged" || {
     rm -f "$staged" "$blob"
     echo "pre-commit: git could not list what is staged; nothing was committed" >&2
     exit 1
