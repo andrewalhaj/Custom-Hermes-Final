@@ -34,18 +34,12 @@ def _drop_roles(admin, names):
         admin.execute(sql.SQL("drop role if exists {}").format(sql.Identifier(name)))
 
 
-def database_url():
-    """The superuser connection string. A run without one fails; it never skips (tests/test_memory_store.py)."""
-    url = os.environ.get("TEST_DATABASE_URL")
-    if not url:
-        pytest.fail("TEST_DATABASE_URL is not set: these tests need a Postgres 17 superuser connection")
-    return url
-
-
 @pytest.fixture
 def db():
     """Connection strings for the database's owner, an agent login and a login outside every group."""
-    url = database_url()
+    url = os.environ.get("TEST_DATABASE_URL")
+    if not url:
+        pytest.fail("TEST_DATABASE_URL is not set: these tests need a Postgres 17 superuser connection")
     if not MIGRATIONS:
         pytest.fail("no migration files found under migrations/")
     name = f"t_{uuid.uuid4().hex[:12]}"

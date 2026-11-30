@@ -149,17 +149,17 @@ def test_migrations_are_numbered_from_one_without_gaps():
     assert [migration_number(p) for p in MIGRATIONS] == list(range(1, len(MIGRATIONS) + 1))
 
 
-def test_without_a_database_url_the_store_tests_fail_and_do_not_skip(monkeypatch):
-    # #57: a skip here would let the whole file pass with no database.
-    import conftest
-
+def test_without_a_database_url_the_store_tests_fail_and_do_not_skip(monkeypatch, request):
+    # #57: a skip here would let the whole file pass with no database. Drives the fixture itself, which
+    # fails before it connects to anything. A skip raised by the fixture would skip this test too, so it
+    # is caught by name and turned into a failure.
     monkeypatch.delenv("TEST_DATABASE_URL", raising=False)
-    with pytest.raises(pytest.fail.Exception, match="TEST_DATABASE_URL is not set"):
-        conftest.database_url()
-
-
-def test_with_a_database_url_it_is_returned(monkeypatch):
-    import conftest
-
-    monkeypatch.setenv("TEST_DATABASE_URL", "postgresql://example.invalid/db")
-    assert conftest.database_url() == "postgresql://example.invalid/db"
+    try:
+        request.getfixturevalue("db")
+    except pytest.skip.Exception:
+        outcome = "skipped"
+    except pytest.fail.Exception as failure:
+        outcome = str(failure)
+    else:
+        outcome = "ran"
+    assert "TEST_DATABASE_URL is not set" in outcome
