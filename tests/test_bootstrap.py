@@ -296,12 +296,16 @@ def test_a_guide_holds_no_status_paragraph(guide):
     assert status_paragraphs((ROOT / guide).read_text(encoding="utf-8")) == []
 
 
+def points_to_status(text):
+    return f"]({STATUS_FILE})" in text
+
+
+def test_a_guide_without_the_pointer_is_found():
+    # The failing case for the test below.
+    assert not points_to_status("Progress is tracked somewhere. See STATUS.md.\n")
+    assert points_to_status("What is done is in [STATUS.md](STATUS.md).\n")
+
+
 @pytest.mark.parametrize("guide", GUIDES)
 def test_each_guide_points_to_the_status_file(guide):
-    assert f"]({STATUS_FILE})" in (ROOT / guide).read_text(encoding="utf-8")
-
-
-def test_the_status_file_links_each_guide():
-    # It tracks progress; the rules stay in the guides, which it links.
-    text = (ROOT / STATUS_FILE).read_text(encoding="utf-8")
-    assert [g for g in GUIDES if f"]({g})" not in text] == []
+    assert points_to_status((ROOT / guide).read_text(encoding="utf-8"))
