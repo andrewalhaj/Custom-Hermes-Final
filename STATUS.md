@@ -23,7 +23,7 @@ Last updated: 2026-11-30.
 | 6.1 The failure catalog | The catalog with every code, a severity for each failure code, and `SHOWN_IN_TURN` (empty); a test holds it to the guide's table (#61). The recording helper, which takes only codes in the catalog, and the test that every handler in the plugin emits a catalog code (#67) | The boundary wrapper and the job wrapper (#68) |
 | 6.2 Where a failure appears | The `events` table (#7). The helper logs each event as one line, at WARNING or above for a failed or degraded result, and writes its row; a row that cannot be written is logged locally as `events.write_failed` (#67) | The notice in the turn. The daily failure report (#69). Nothing calls the helper yet |
 | 6.3 Absence checks | Nothing | The job-health check and the heartbeat (#69) |
-| 7. Logging | The Supabase key patterns, forced redaction of every text value before it is logged or stored, and the one helper (#67) | Redaction of what is sent off the host, with the code that sends it |
+| 7. Logging | The Supabase key patterns, forced redaction of every text value before it is logged or stored, and the one helper (#67) | A key that directly follows a word character is left whole by Hermes's redactor (#82). Redaction of what is sent off the host, with the code that sends it |
 
 ## CONTRIBUTING.md
 
@@ -40,8 +40,8 @@ with work in it.
 | Actions pinned to a commit | Tested | Nothing |
 | Instruction-file contract | Tested | Nothing |
 | Plugin validation | Doctor, and the ordinary load with two failing cases (#61) | The `kind: standalone` case and the provider-loader load, which cannot fail until the plugin has a memory provider (#62) |
-| Failure-catalog test | The catalog is held to the guide (#61). Every handler in the plugin must emit a catalog code, and each handler has a test that drives it (#67) | Nothing; it covers each new handler as it is added |
-| Secret-leak test | A fake key in any text field reaches neither the log line nor the stored row (#67) | The same for an outgoing request, with the code that sends one |
+| Failure-catalog test | The catalog is held to the guide (#61). A test fails a handler in the plugin that emits no catalog code, and the helper's own handlers are each driven by a test (#67) | Nothing checks that a new handler gets a test that drives it; that rests on review |
+| Secret-leak test | A fake key in any text field the helper writes reaches neither the log line nor the stored row (#67) | A key that directly follows a letter, a digit, `-` or `_`, which Hermes's redactor leaves whole (#82). The same test for an outgoing request, with the code that sends one |
 | Secret scan | Pre-commit hook and CI | Nothing |
 | Branch protection on `main` (8.1) | On | Nothing |
 | Allow-list `.gitignore` | Tested in both directions | Nothing |
