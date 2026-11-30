@@ -59,8 +59,9 @@ def test_a_new_connection_reads_a_fact_another_committed(db):
     with psycopg.connect(db["agent"]) as conn:
         fact = add_fact(conn)
     with psycopg.connect(db["agent"]) as conn:
-        assert conn.execute("select body, basis, source, project from memory.facts where id = %s", (fact,)).fetchone() \
-            == ("The disposable store is Postgres 17.", "user_stated", AGENT, None)
+        assert conn.execute(
+            "select body, basis, source, project from memory.facts where id = %s", (fact,)
+        ).fetchone() == ("The disposable store is Postgres 17.", "user_stated", AGENT, None)
 
 
 def test_the_agent_cannot_save_a_fact_under_another_name(db):
@@ -72,8 +73,11 @@ def test_the_agent_cannot_save_a_fact_under_another_name(db):
 def test_the_agent_records_an_event_under_its_own_name(db):
     with psycopg.connect(db["agent"]) as conn:
         event = add_event(conn)
-        assert conn.execute("select code, result, detail from memory.events where id = %s", (event,)).fetchone() \
-            == ("db.unreachable", "failed", {})
+        assert conn.execute("select code, result, detail from memory.events where id = %s", (event,)).fetchone() == (
+            "db.unreachable",
+            "failed",
+            {},
+        )
 
 
 def test_the_agent_cannot_record_an_event_under_another_name(db):
@@ -91,23 +95,26 @@ def test_an_event_needs_one_of_the_four_results(db):
         conn.execute(f"insert into memory.events (source, code, result) values ('{AGENT}', 'db.query', 'error')")
 
 
-@pytest.mark.parametrize("statement", [
-    "delete from memory.facts",
-    "update memory.facts set body = 'changed'",
-    "truncate memory.facts",
-    "delete from memory.events",
-    "update memory.events set reason = 'changed'",
-    "truncate memory.events",
-    "update memory.schema_level set level = 99",
-    "delete from memory.schema_level",
-    "truncate memory.schema_level",   # truncate is not subject to row level security (#57)
-    "insert into memory.schema_level (only_row, level) values (false, 99)",
-    "alter table memory.facts add column extra text",
-    "alter table memory.events drop column detail",
-    "drop table memory.facts",
-    "create table memory.extra (id int)",
-    "drop schema memory cascade",
-])
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "delete from memory.facts",
+        "update memory.facts set body = 'changed'",
+        "truncate memory.facts",
+        "delete from memory.events",
+        "update memory.events set reason = 'changed'",
+        "truncate memory.events",
+        "update memory.schema_level set level = 99",
+        "delete from memory.schema_level",
+        "truncate memory.schema_level",  # truncate is not subject to row level security (#57)
+        "insert into memory.schema_level (only_row, level) values (false, 99)",
+        "alter table memory.facts add column extra text",
+        "alter table memory.events drop column detail",
+        "drop table memory.facts",
+        "create table memory.extra (id int)",
+        "drop schema memory cascade",
+    ],
+)
 def test_the_agent_cannot_change_or_remove_what_is_stored(db, statement):
     with psycopg.connect(db["agent"]) as conn:
         add_fact(conn)
@@ -126,8 +133,9 @@ def test_a_login_outside_memory_agent_reads_nothing(db, table):
 @pytest.mark.parametrize("table", TABLES)
 def test_row_level_security_is_on(db, table):
     with psycopg.connect(db["owner"]) as conn:
-        assert conn.execute("select relrowsecurity from pg_class where oid = %s::regclass",
-                            (f"memory.{table}",)).fetchone() == (True,)
+        assert conn.execute(
+            "select relrowsecurity from pg_class where oid = %s::regclass", (f"memory.{table}",)
+        ).fetchone() == (True,)
 
 
 def test_the_group_role_cannot_log_in(db):

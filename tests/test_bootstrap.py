@@ -32,7 +32,7 @@ def slug(heading):
 
 
 def prose(path):
-    return FENCE.sub("", path.read_text(encoding="utf-8"))   # links and headings inside code blocks are examples
+    return FENCE.sub("", path.read_text(encoding="utf-8"))  # links and headings inside code blocks are examples
 
 
 def guides():
@@ -44,7 +44,7 @@ def guides():
 def broken_links(path):
     broken = []
     for target in LINK.findall(prose(path)):
-        if re.match(r"[a-z]+:", target):   # https:, mailto: and the like are not checked here
+        if re.match(r"[a-z]+:", target):  # https:, mailto: and the like are not checked here
             continue
         file, _, anchor = target.partition("#")
         linked = (path.parent / file).resolve() if file else path
@@ -70,11 +70,14 @@ def test_the_link_check_finds_a_missing_file_and_a_missing_heading(tmp_path):
     assert broken_links(page) == ["missing.md: no such file", "#nowhere: no such heading"]
 
 
-@pytest.mark.parametrize("heading,anchor", [
-    ("1. Hermes Agent, and where to ask about it", "1-hermes-agent-and-where-to-ask-about-it"),
-    ("8.1 Repository settings", "81-repository-settings"),
-    ("Lexical recall baseline", "lexical-recall-baseline"),
-])
+@pytest.mark.parametrize(
+    "heading,anchor",
+    [
+        ("1. Hermes Agent, and where to ask about it", "1-hermes-agent-and-where-to-ask-about-it"),
+        ("8.1 Repository settings", "81-repository-settings"),
+        ("Lexical recall baseline", "lexical-recall-baseline"),
+    ],
+)
 def test_slug_matches_github_anchors(heading, anchor):
     assert slug(heading) == anchor
 
@@ -132,7 +135,9 @@ VISIBLE = [
 @pytest.mark.parametrize("path", HIDDEN)
 def test_credential_and_runtime_files_are_ignored(path):
     result = git("check-ignore", "-q", "--no-index", path)
-    assert result.returncode == 0, f"{path} would show as untracked: check-ignore exited {result.returncode} {result.stderr}"
+    assert result.returncode == 0, (
+        f"{path} would show as untracked: check-ignore exited {result.returncode} {result.stderr}"
+    )
 
 
 @pytest.mark.parametrize("path", VISIBLE)
@@ -149,6 +154,7 @@ def test_no_tracked_file_is_ignored():
 
 # Action pins and Dependabot -------------------------------------------------------------------------
 
+
 def unpinned_actions(directory):
     """Each `uses:` in the directory's workflow files, on a step or a whole job, that is not a full commit SHA."""
     found = []
@@ -162,7 +168,7 @@ def unpinned_actions(directory):
 
 def test_every_action_is_pinned_to_a_full_commit_sha():
     steps = yaml.safe_load((WORKFLOWS / "ci.yml").read_text())["jobs"]["tests"]["steps"]
-    assert any("uses" in step for step in steps)   # there is something to check
+    assert any("uses" in step for step in steps)  # there is something to check
     assert unpinned_actions(WORKFLOWS) == []
 
 
@@ -170,9 +176,12 @@ def test_the_pin_check_reads_every_workflow_file(tmp_path):
     (tmp_path / "ci.yml").write_text("jobs:\n  a:\n    steps:\n      - uses: actions/checkout@" + "3" * 40 + "\n")
     (tmp_path / "release.yml").write_text(
         "jobs:\n  b:\n    steps:\n      - uses: actions/checkout@v7\n"
-        "  c:\n    uses: owner/repo/.github/workflows/shared.yml@main\n")
+        "  c:\n    uses: owner/repo/.github/workflows/shared.yml@main\n"
+    )
     assert unpinned_actions(tmp_path) == [
-        "release.yml: actions/checkout@v7", "release.yml: owner/repo/.github/workflows/shared.yml@main"]
+        "release.yml: actions/checkout@v7",
+        "release.yml: owner/repo/.github/workflows/shared.yml@main",
+    ]
 
 
 def test_dependabot_keeps_the_pinned_actions_current():
@@ -181,7 +190,7 @@ def test_dependabot_keeps_the_pinned_actions_current():
     actions = next(u for u in config["updates"] if u["package-ecosystem"] == "github-actions")
     assert actions["directory"] == "/"
     assert actions["schedule"]["interval"] == "weekly"
-    assert actions["commit-message"]["prefix"] == "ci"   # its title becomes a conventional commit on main (4.8)
+    assert actions["commit-message"]["prefix"] == "ci"  # its title becomes a conventional commit on main (4.8)
 
 
 # The instruction-file contract (CONTRIBUTING.md section 9, issue #21) ---------------------------------
@@ -194,16 +203,16 @@ BANNED_NAMES = {".hermes.md", "hermes.md", "agents.override.md", "claude.md", ".
 
 
 def missing_guides(root):
-    text = prose(root / AGENT_GUIDE)   # a link inside a code block is an example, not a pointer
+    text = prose(root / AGENT_GUIDE)  # a link inside a code block is an example, not a pointer
     return [g for g in GUIDES if f"]({g})" not in text or not (root / g).is_file()]
 
 
 def error_handling_rule(contributing):
     """The one quoted line in section 9 that every brief ends with."""
-    section = contributing[contributing.index("\n## 9. "):]
+    section = contributing[contributing.index("\n## 9. ") :]
     rules = re.findall(r"^[ \t]*> (Error handling rule: .+(?:\n[ \t]*> .+)*)$", section, re.MULTILINE)
     assert len(rules) == 1, f"expected one quoted error-handling rule in section 9, found {len(rules)}"
-    return re.sub(r"\n[ \t]*> ", " ", rules[0])   # the quote may wrap over several lines
+    return re.sub(r"\n[ \t]*> ", " ", rules[0])  # the quote may wrap over several lines
 
 
 def repeats_rule(agent_guide, rule):
@@ -231,7 +240,7 @@ def test_the_agent_guide_repeats_the_error_handling_rule_word_for_word():
 
 
 def test_no_competing_instruction_file_is_tracked():
-    result = git("ls-files", "-z")   # -z: git quotes a non-ASCII path otherwise, which would hide its name
+    result = git("ls-files", "-z")  # -z: git quotes a non-ASCII path otherwise, which would hide its name
     assert result.returncode == 0, result.stderr
     assert AGENT_GUIDE in result.stdout.split("\0")
     assert competing_instruction_files(result.stdout.split("\0")) == []
@@ -248,7 +257,7 @@ def test_a_removed_pointer_and_a_missing_guide_fail(tmp_path):
     assert missing_guides(root) == []
     (root / "OPERATIONS.md").unlink()
     assert missing_guides(root) == ["OPERATIONS.md"]
-    assert "OPERATIONS.md: no such file" in broken_links(root / AGENT_GUIDE)   # the broken link fails too
+    assert "OPERATIONS.md: no such file" in broken_links(root / AGENT_GUIDE)  # the broken link fails too
     agent_guide = (root / AGENT_GUIDE).read_text(encoding="utf-8")
     (root / AGENT_GUIDE).write_text(agent_guide.replace("](ARCHITECTURE.md)", "]"), encoding="utf-8")
     assert missing_guides(root) == ["ARCHITECTURE.md", "OPERATIONS.md"]
@@ -260,8 +269,8 @@ def test_a_changed_rule_fails_in_either_file():
     rule = error_handling_rule(contributing)
     assert not repeats_rule(agent_guide.replace("by name", "by type"), rule)
     assert not repeats_rule(agent_guide, error_handling_rule(contributing.replace("by name. Never", "by type. Never")))
-    assert not repeats_rule(agent_guide, rule.split(" Never")[0])                   # a shortened rule
-    assert not repeats_rule(agent_guide.replace('crash."', 'crash, usually."'), rule)   # an extended one
+    assert not repeats_rule(agent_guide, rule.split(" Never")[0])  # a shortened rule
+    assert not repeats_rule(agent_guide.replace('crash."', 'crash, usually."'), rule)  # an extended one
     wrapped = contributing.replace("by name. Never", "by name.\n  > Never")
     assert error_handling_rule(wrapped) == rule
     assert error_handling_rule(contributing.replace(rule, rule + "\n\n  > A note quoted under the rule.")) == rule
@@ -269,10 +278,22 @@ def test_a_changed_rule_fails_in_either_file():
         error_handling_rule(contributing.replace("> Error handling rule:", "> Rule:"))
 
 
-@pytest.mark.parametrize("path", [
-    ".hermes.md", "HERMES.md", "AGENTS.override.md", "CLAUDE.md", ".cursorrules", "SOUL.md", "Agents.md",
-    "custom_build/AGENTS.md", "custom_build/claude.md", ".cursor/rules/style.mdc", "tests/.cursor/rules/x.mdc",
-])
+@pytest.mark.parametrize(
+    "path",
+    [
+        ".hermes.md",
+        "HERMES.md",
+        "AGENTS.override.md",
+        "CLAUDE.md",
+        ".cursorrules",
+        "SOUL.md",
+        "Agents.md",
+        "custom_build/AGENTS.md",
+        "custom_build/claude.md",
+        ".cursor/rules/style.mdc",
+        "tests/.cursor/rules/x.mdc",
+    ],
+)
 def test_a_banned_instruction_file_fails(path):
     assert competing_instruction_files([AGENT_GUIDE, "tests/test_bootstrap.py", path]) == [path]
 
@@ -287,21 +308,26 @@ def status_paragraphs(text):
     return [line.strip()[:40] for line in text.splitlines() if STATUS_LABEL.match(line)]
 
 
-@pytest.mark.parametrize("line", [
-    "**Status.** Built.",
-    "**Status:** built",
-    "**Status** built",
-    "- **Status.** Built.",
-    "3. **Status.** Built.",
-    "> **Status.** Built.",
-    "   **status.** built",
-])
+@pytest.mark.parametrize(
+    "line",
+    [
+        "**Status.** Built.",
+        "**Status:** built",
+        "**Status** built",
+        "- **Status.** Built.",
+        "3. **Status.** Built.",
+        "> **Status.** Built.",
+        "   **status.** built",
+    ],
+)
 def test_a_status_paragraph_is_found(line):
     # The failing cases for test_a_guide_holds_no_status_paragraph.
     assert status_paragraphs(f"Intro.\n\n{line}\n\nNo status here.\n") == [line.strip()]
 
 
-@pytest.mark.parametrize("line", ["The status of a job is in `events`.", "**Statusline.** Not a label.", "A `**Status.**` in code."])
+@pytest.mark.parametrize(
+    "line", ["The status of a job is in `events`.", "**Statusline.** Not a label.", "A `**Status.**` in code."]
+)
 def test_a_line_that_only_mentions_status_is_not_one(line):
     assert status_paragraphs(line) == []
 
@@ -328,6 +354,7 @@ def test_each_guide_points_to_the_status_file(guide):
 
 
 # The agent guide holds no status either, and points to STATUS.md in place of a README that does not exist (#77).
+
 
 def test_the_agent_guide_points_to_the_status_file():
     assert points_to_status((ROOT / AGENT_GUIDE).read_text(encoding="utf-8"))

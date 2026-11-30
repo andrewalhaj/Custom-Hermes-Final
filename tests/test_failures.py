@@ -13,8 +13,11 @@ def guide_rows():
     guide = (ROOT / "ARCHITECTURE.md").read_text(encoding="utf-8")
     table = guide.split("Initial codes:", 1)[1].split("### 6.2", 1)[0]
     rows = [line.split("|") for line in table.splitlines() if line.startswith("| `")]
-    return [(code, not row[2].strip().startswith(("Not a failure", "Not failures")))
-            for row in rows for code in re.findall(r"`([a-z_.]+)`", row[1])]
+    return [
+        (code, not row[2].strip().startswith(("Not a failure", "Not failures")))
+        for row in rows
+        for code in re.findall(r"`([a-z_.]+)`", row[1])
+    ]
 
 
 def guide_codes():
@@ -61,7 +64,10 @@ def test_a_wrong_severity_table_is_caught():
     # The failing cases for the test above.
     without = {code: level for code, level in failures.SEVERITY.items() if code != "db.unreachable"}
     assert severity_faults(without) == {**NO_FAULTS, "missing": {"db.unreachable"}}
-    assert severity_faults({**failures.SEVERITY, "host.heartbeat": "low"}) == {**NO_FAULTS, "not a failure": {"host.heartbeat"}}
+    assert severity_faults({**failures.SEVERITY, "host.heartbeat": "low"}) == {
+        **NO_FAULTS,
+        "not a failure": {"host.heartbeat"},
+    }
     assert severity_faults({**failures.SEVERITY, "db.query": "urgent"}) == {**NO_FAULTS, "bad level": {"db.query"}}
 
 

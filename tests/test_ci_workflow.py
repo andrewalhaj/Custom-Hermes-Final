@@ -23,6 +23,15 @@ NOQA = "no" + "qa"  # kept apart so the noqa ban does not match this file
 # The repository's own configuration. It ends inside [tool.ruff.lint], so a case can append keys to that table.
 CONFIG = (ROOT / "pyproject.toml").read_text()
 CODE = "x = 1\n"
+FMT = "fm" + "t"  # kept apart so the ban on formatter comments does not match this file
+DOCS = "blacken-" + "docs"  # the same, for the Markdown tool's comment
+
+
+def top(setting):
+    """The repository's configuration with one more setting in its top-level ruff table."""
+    if "[tool.ruff]\n" in CONFIG:
+        return CONFIG.replace("[tool.ruff]\n", f"[tool.ruff]\n{setting}\n", 1)
+    return f"[tool.ruff]\n{setting}\n" + CONFIG
 
 
 def steps():
@@ -43,8 +52,13 @@ def run_in_repo(tmp_path, script, files):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(body)
         subprocess.run(["git", "-C", str(tmp_path), "add", "-f", name], check=True)
-    result = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
-                            check=False, cwd=tmp_path, capture_output=True, text=True)  # the exit code is the result
+    result = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
+        check=False,
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )  # the exit code is the result
     return result.returncode, result.stdout + result.stderr
 
 
@@ -63,7 +77,7 @@ def test_workflow_runs_on_pull_requests_and_main():
     triggers = workflow[True] if True in workflow else workflow["on"]  # YAML 1.1 reads a bare `on` key as True
     assert triggers["pull_request"]["branches"] == ["main"]
     assert triggers["push"]["branches"] == ["main"]
-    assert list(workflow["jobs"]) == ["tests", "review"]   # `tests` is the status check to require (8.2)
+    assert list(workflow["jobs"]) == ["tests", "review"]  # `tests` is the status check to require (8.2)
     commands = [s.get("run", "") for s in steps()]
     assert "ruff check ." in commands
     assert "python -m pytest -q" in commands
@@ -85,16 +99,17 @@ def test_tests_get_a_throwaway_postgres_17_to_apply_the_migrations_to():
 
 def test_the_dev_tools_are_installed_from_the_pinned_group_before_they_run():
     commands = [s.get("run", "") for s in steps()]
-    install = "pip install --group dev"   # ruff, pytest and PyYAML, pinned once in pyproject.toml (8.2)
+    install = "pip install --group dev"  # ruff, pytest and PyYAML, pinned once in pyproject.toml (8.2)
     assert install in commands
     assert commands.index(install) < commands.index("ruff check .") < commands.index("python -m pytest -q")
 
 
 # The dependency audit (8.2, #5): the plugin declares a package of its own, so the environment is audited.
 
+
 def test_the_environment_the_tests_ran_in_is_audited_after_them():
     commands = [s.get("run", "") for s in steps()]
-    assert "pip-audit" in commands   # no arguments: the whole environment, Hermes's packages included
+    assert "pip-audit" in commands  # no arguments: the whole environment, Hermes's packages included
     assert commands.index("python -m pytest -q") < commands.index("pip-audit")
 
 
@@ -137,32 +152,61 @@ def test_noqa_ban_fails_when_git_fails(tmp_path):
 # ruff honours more suppression forms than the pattern above knows, so a second step asks ruff itself:
 # with every suppression comment ignored, none of the protected rules may fire anywhere.
 UNSUPPRESSED_STEP = "no protected rule fires once every suppression comment is ignored"
-BROAD = {"BLE001": "try:\n    x = 1\nexcept Exception:{line}\n    x = 2\n",
-         "S110": "try:\n    x = 1\nexcept Exception:{line}\n    pass{line}\n",
-         "E722": "try:\n    x = 1\nexcept:{line}\n    x = 2\n",
-         # the rules #16 added (C2, L1); a comment must not silence them either (#19)
-         "S112": "for i in ():\n    try:\n        x = 1\n    except Exception:{line}\n        continue{line}\n",
-         "G004": "import logging\n\nlogging.getLogger(__name__).warning(f\"{{__name__}}\"){line}\n",
-         "LOG015": "import logging\n\nlogging.info(\"x\"){line}\n",
-         "TID251": "import contextlib\n\nwith contextlib.suppress(ValueError):{line}\n    x = 1\n"}
+BROAD = {
+    "BLE001": "try:\n    x = 1\nexcept Exception:{line}\n    x = 2\n",
+    "S110": "try:\n    x = 1\nexcept Exception:{line}\n    pass{line}\n",
+    "E722": "try:\n    x = 1\nexcept:{line}\n    x = 2\n",
+    # the rules #16 added (C2, L1); a comment must not silence them either (#19)
+    "S112": "for i in ():\n    try:\n        x = 1\n    except Exception:{line}\n        continue{line}\n",
+    "G004": 'import logging\n\nlogging.getLogger(__name__).warning(f"{{__name__}}"){line}\n',
+    "LOG015": 'import logging\n\nlogging.info("x"){line}\n',
+    "TID251": "import contextlib\n\nwith contextlib.suppress(ValueError):{line}\n    x = 1\n",
+}
 LINE_FORMS = [f"# {NOQA} : {{rule}}", "# ruff: ignore[{rule}]"]
 FILE_FORMS = ["# ruff: disable[{rule}]", "# ruff: file-ignore[{rule}]", f"# ruff : {NOQA}", f"# flake8 : {NOQA}"]
-UNSUPPRESSED_CASES = [("clean", {"pyproject.toml": CONFIG, "a.py": CODE}, None),
-                      ("another rule suppressed", {"pyproject.toml": CONFIG, "a.py": f"import os  # {NOQA}: F401\n"}, None)]
+UNSUPPRESSED_CASES = [
+    ("clean", {"pyproject.toml": CONFIG, "a.py": CODE}, None),
+    ("another rule suppressed", {"pyproject.toml": CONFIG, "a.py": f"import os  # {NOQA}: F401\n"}, None),
+]
 UNSUPPRESSED_CASES += [
-    ("a nested file", {"pyproject.toml": CONFIG, "a.py": CODE,
-                       "pkg/sub/b.py": "# ruff: file-ignore[BLE001]\n" + BROAD["BLE001"].format(line="")}, ": BLE001 "),
-    ("ruff cannot read its configuration", {"pyproject.toml": "[tool.ruff.lint]\nselect = 1\n", "a.py": CODE},
-     "ruff exited 2"),
+    (
+        "a nested file",
+        {
+            "pyproject.toml": CONFIG,
+            "a.py": CODE,
+            "pkg/sub/b.py": "# ruff: file-ignore[BLE001]\n" + BROAD["BLE001"].format(line=""),
+        },
+        ": BLE001 ",
+    ),
+    (
+        "ruff cannot read its configuration",
+        {"pyproject.toml": "[tool.ruff.lint]\nselect = 1\n", "a.py": CODE},
+        "ruff exited 2",
+    ),
     # The ban is on the use, not only the import: inside Hermes `logging.config` is already loaded (#17).
-    ("logging.config used through a plain import",
-     {"pyproject.toml": CONFIG, "a.py": "import logging\n\nlogging.config.dictConfig({})\n"}, ": TID251 "),
+    (
+        "logging.config used through a plain import",
+        {"pyproject.toml": CONFIG, "a.py": "import logging\n\nlogging.config.dictConfig({})\n"},
+        ": TID251 ",
+    ),
 ]
 for rule, body in BROAD.items():
-    UNSUPPRESSED_CASES += [(f"{rule} under {form}", {"pyproject.toml": CONFIG, "a.py": body.format(
-        line="  " + form.format(rule=rule))}, f": {rule} ") for form in LINE_FORMS]
-    UNSUPPRESSED_CASES += [(f"{rule} under {form}", {"pyproject.toml": CONFIG, "a.py": form.format(rule=rule) + "\n"
-                            + body.format(line="")}, f": {rule} ") for form in FILE_FORMS]
+    UNSUPPRESSED_CASES += [
+        (
+            f"{rule} under {form}",
+            {"pyproject.toml": CONFIG, "a.py": body.format(line="  " + form.format(rule=rule))},
+            f": {rule} ",
+        )
+        for form in LINE_FORMS
+    ]
+    UNSUPPRESSED_CASES += [
+        (
+            f"{rule} under {form}",
+            {"pyproject.toml": CONFIG, "a.py": form.format(rule=rule) + "\n" + body.format(line="")},
+            f": {rule} ",
+        )
+        for form in FILE_FORMS
+    ]
 
 
 @pytest.mark.parametrize("label,files,expect", UNSUPPRESSED_CASES, ids=[c[0] for c in UNSUPPRESSED_CASES])
@@ -181,11 +225,12 @@ PROBE_CASES = [
     ("ignore BLE001", {"pyproject.toml": CONFIG + 'ignore = ["BLE001"]\n'}, "ruff no longer reports BLE001"),
     ("extend-ignore prefix E", {"pyproject.toml": CONFIG + 'extend-ignore = ["E"]\n'}, "ruff no longer reports E722"),
     ("select replaces defaults", {"pyproject.toml": '[tool.ruff.lint]\nselect = ["F"]\n'}, "ruff exited 0"),
-    ("top-level ignore E722", {"pyproject.toml": '[tool.ruff]\nignore = ["E722"]\n' + CONFIG},
-     "ruff no longer reports E722"),
-    ("root ruff.toml ignores S110",
-     {"pyproject.toml": CONFIG, "ruff.toml": '[lint]\nextend-select = ["BLE001", "S110"]\nignore = ["S110"]\n'},
-     "ruff no longer reports S110"),
+    ("top-level ignore E722", {"pyproject.toml": top('ignore = ["E722"]')}, "ruff no longer reports E722"),
+    (
+        "root ruff.toml ignores S110",
+        {"pyproject.toml": CONFIG, "ruff.toml": '[lint]\nextend-select = ["BLE001", "S110"]\nignore = ["S110"]\n'},
+        "ruff no longer reports S110",
+    ),
     ("ignore S112", {"pyproject.toml": CONFIG + 'ignore = ["S112"]\n'}, "ruff no longer reports S112"),
     ("ignore G004", {"pyproject.toml": CONFIG + 'ignore = ["G004"]\n'}, "ruff no longer reports G004"),
     ("ignore prefix LOG", {"pyproject.toml": CONFIG + 'extend-ignore = ["LOG"]\n'}, "ruff no longer reports LOG002"),
@@ -193,16 +238,26 @@ PROBE_CASES = [
     ("ignore G003", {"pyproject.toml": CONFIG + 'ignore = ["G003"]\n'}, "ruff no longer reports G003"),
     ("ignore LOG002", {"pyproject.toml": CONFIG + 'ignore = ["LOG002"]\n'}, "ruff no longer reports LOG002"),
     ("ignore LOG015", {"pyproject.toml": CONFIG + 'ignore = ["LOG015"]\n'}, "ruff no longer reports LOG015"),
-    ("suppress no longer banned",
-     {"pyproject.toml": CONFIG.replace('"contextlib.suppress".msg', '"contextlib.nullcontext".msg')},
-     "ruff no longer bans contextlib.suppress"),
-    ("basicConfig no longer banned", {"pyproject.toml": CONFIG.replace('"logging.basicConfig"', '"logging.shutdown"')},
-     "ruff no longer bans logging.basicConfig"),
-    ("logging.config no longer banned", {"pyproject.toml": CONFIG.replace('"logging.config"', '"logging.handlers"')},
-     "ruff no longer bans logging.config"),
-    ("QueueListener no longer banned",
-     {"pyproject.toml": CONFIG.replace('"logging.handlers.QueueListener"', '"logging.handlers.SocketHandler"')},
-     "ruff no longer bans logging.handlers.QueueListener"),
+    (
+        "suppress no longer banned",
+        {"pyproject.toml": CONFIG.replace('"contextlib.suppress".msg', '"contextlib.nullcontext".msg')},
+        "ruff no longer bans contextlib.suppress",
+    ),
+    (
+        "basicConfig no longer banned",
+        {"pyproject.toml": CONFIG.replace('"logging.basicConfig"', '"logging.shutdown"')},
+        "ruff no longer bans logging.basicConfig",
+    ),
+    (
+        "logging.config no longer banned",
+        {"pyproject.toml": CONFIG.replace('"logging.config"', '"logging.handlers"')},
+        "ruff no longer bans logging.config",
+    ),
+    (
+        "QueueListener no longer banned",
+        {"pyproject.toml": CONFIG.replace('"logging.handlers.QueueListener"', '"logging.handlers.SocketHandler"')},
+        "ruff no longer bans logging.handlers.QueueListener",
+    ),
 ]
 
 
@@ -214,21 +269,37 @@ def test_probe(tmp_path, label, files, expect):
 def test_probe_fails_when_ruff_is_missing(tmp_path):
     script = step_script(PROBE_STEP)
     assert script.count("out=$(ruff check") == 1
-    check(tmp_path, script.replace("out=$(ruff check", "out=$(/nonexistent/ruff check"), {"pyproject.toml": CONFIG},
-          "ruff exited 127")
+    check(
+        tmp_path,
+        script.replace("out=$(ruff check", "out=$(/nonexistent/ruff check"),
+        {"pyproject.toml": CONFIG},
+        "ruff exited 127",
+    )
 
 
 COVERAGE_STEP = "ruff lints every tracked Python file"
 COVERAGE_CASES = [
-    ("every file, nested and tests", {"pyproject.toml": CONFIG, "a.py": CODE, "pkg/b.py": CODE,
-                                      "tests/test_c.py": CODE}, None),
-    ("include narrows to src", {"pyproject.toml": '[tool.ruff]\ninclude = ["src/**/*.py"]\n' + CONFIG,
-                                "a.py": CODE, "src/b.py": CODE}, "does not lint:\na.py"),
+    (
+        "every file, nested and tests",
+        {"pyproject.toml": CONFIG, "a.py": CODE, "pkg/b.py": CODE, "tests/test_c.py": CODE},
+        None,
+    ),
+    (
+        "include narrows to src",
+        {"pyproject.toml": top('include = ["src/**/*.py"]'), "a.py": CODE, "src/b.py": CODE},
+        "does not lint:\na.py",
+    ),
     ("default exclude dist", {"pyproject.toml": CONFIG, "dist/y.py": CODE}, "does not lint:\ndist/y.py"),
-    ("gitignore matches a tracked file", {"pyproject.toml": CONFIG, ".gitignore": "ignored.py\n",
-                                          "a.py": CODE, "ignored.py": CODE}, "does not lint:\nignored.py"),
-    ("extend-exclude", {"pyproject.toml": '[tool.ruff]\nextend-exclude = ["pkg/"]\n' + CONFIG,
-                        "a.py": CODE, "pkg/b.py": CODE}, "does not lint:\npkg/b.py"),
+    (
+        "gitignore matches a tracked file",
+        {"pyproject.toml": CONFIG, ".gitignore": "ignored.py\n", "a.py": CODE, "ignored.py": CODE},
+        "does not lint:\nignored.py",
+    ),
+    (
+        "extend-exclude",
+        {"pyproject.toml": top('extend-exclude = ["pkg/"]'), "a.py": CODE, "pkg/b.py": CODE},
+        "does not lint:\npkg/b.py",
+    ),
 ]
 
 
@@ -243,45 +314,207 @@ def test_coverage_fails_when_a_tool_is_missing(tmp_path, tool, old):
     check(tmp_path, script, {"pyproject.toml": CONFIG, "a.py": CODE}, f"/nonexistent/{tool}")
 
 
+FORMAT_STEP = "every Python file is formatted"
+WIDE = "x = [" + ", ".join(["1111111111"] * 8) + "]\n"  # 100 characters: over ruff's default of 88, under 120
+TOO_WIDE = "x = [" + ", ".join(["1111111111"] * 11) + "]\n"  # 136 characters
+FORMAT_CASES = [
+    (
+        "formatted, nested and tests",
+        {"pyproject.toml": CONFIG, "a.py": CODE, "pkg/b.py": CODE, "tests/test_c.py": CODE},
+        None,
+    ),
+    ("a line of 100 characters stays", {"pyproject.toml": CONFIG, "a.py": WIDE}, None),
+    ("a line over 120 is split", {"pyproject.toml": CONFIG, "a.py": TOO_WIDE}, "--> a.py:"),
+    ("no spaces round an operator", {"pyproject.toml": CONFIG, "a.py": "x=1\n"}, "--> a.py:"),
+    ("a nested file", {"pyproject.toml": CONFIG, "a.py": CODE, "pkg/b.py": "x=1\n"}, "--> pkg/b.py:"),
+    (
+        "a test file",
+        {"pyproject.toml": CONFIG, "tests/test_c.py": "def f( a ):\n    return a\n"},
+        "--> tests/test_c.py:",
+    ),
+    (
+        "a block switched off",
+        {"pyproject.toml": CONFIG, "a.py": f"# {FMT}: off\nx  =  1\n# {FMT}: on\n"},
+        "a comment switches the formatter off",
+    ),
+    (
+        "a line skipped",
+        {"pyproject.toml": CONFIG, "a.py": f"x  =  1  # {FMT}: skip\n"},
+        "a comment switches the formatter off",
+    ),
+    (
+        "the other tool's comment",
+        {"pyproject.toml": CONFIG, "a.py": "# ya" + "pf: disable\nx  =  1\n"},
+        "a comment switches the formatter off",
+    ),
+    (
+        "the word in prose",
+        {"pyproject.toml": CONFIG, "a.py": '"""Ruff can skip a line, and a format can be off."""\n'},
+        None,
+    ),
+    (
+        "a Python example in a guide",
+        {"pyproject.toml": CONFIG, "a.py": CODE, "GUIDE.md": "# Guide\n\n```python\nx=1\n```\n"},
+        "--> GUIDE.md:",
+    ),
+    (
+        "a formatted example in a guide",
+        {"pyproject.toml": CONFIG, "GUIDE.md": "# Guide\n\n```python\nx = 1\n```\n"},
+        None,
+    ),
+    (
+        "a block switched off in a guide's example",
+        {"pyproject.toml": CONFIG, "GUIDE.md": f"# Guide\n\n```python\n# {FMT}: off\nx  =  1\n# {FMT}: on\n```\n"},
+        "a comment switches the formatter off",
+    ),
+    (
+        "a line skipped in a guide's example",
+        {"pyproject.toml": CONFIG, "GUIDE.md": f"# Guide\n\n```python\nx  =  1  # {FMT}: skip\n```\n"},
+        "a comment switches the formatter off",
+    ),
+    (
+        "a guide that names the comments in its prose",
+        {"pyproject.toml": CONFIG, "GUIDE.md": f"# Guide\n\nDo not write `{FMT}: off` or `{FMT}: skip`.\n"},
+        None,
+    ),
+    (
+        "an example switched off by the guide's own comment",
+        {
+            "pyproject.toml": CONFIG,
+            "GUIDE.md": f"# Guide\n\n<!-- {FMT}:off -->\n```python\nx  =  1\n```\n<!-- {FMT}:on -->\n",
+        },
+        "a comment switches the formatter off",
+    ),
+    (
+        "the same with a space",
+        {
+            "pyproject.toml": CONFIG,
+            "GUIDE.md": f"# Guide\n\n<!-- {FMT}: off -->\n```python\nx  =  1\n```\n<!-- {FMT}: on -->\n",
+        },
+        "a comment switches the formatter off",
+    ),
+    (
+        "the other tool's comment in a guide",
+        {
+            "pyproject.toml": CONFIG,
+            "GUIDE.md": f"# Guide\n\n<!-- {DOCS}:off -->\n```python\nx  =  1\n```\n<!-- {DOCS}:on -->\n",
+        },
+        "a comment switches the formatter off",
+    ),
+]
+
+
+@pytest.mark.parametrize("label,files,expect", FORMAT_CASES, ids=[c[0] for c in FORMAT_CASES])
+def test_format(tmp_path, label, files, expect):
+    check(tmp_path, step_script(FORMAT_STEP), files, expect)
+
+
+@pytest.mark.parametrize(
+    "old,expect",
+    [("ruff format", "format check: the formatter exited 127"), ("git grep", "format check: git exited 127")],
+)
+def test_format_fails_when_a_tool_is_missing(tmp_path, old, expect):
+    # "Nothing to reformat" and "the tool did not run" must not look alike, and each names the tool that failed.
+    script = step_script(FORMAT_STEP).replace(old, f"/nonexistent/{old}")
+    code, output = run_in_repo(tmp_path, script, {"pyproject.toml": CONFIG, "a.py": CODE})
+    assert code != 0 and expect in output and "a comment switches the formatter off" not in output, output
+
+
+def test_the_format_check_runs_after_the_dev_tools_and_before_the_tests():
+    commands = [s.get("run", "") for s in steps()]
+    script = step_script(FORMAT_STEP)
+    assert commands.index("pip install --group dev") < commands.index(script) < commands.index("python -m pytest -q")
+
+
+def test_this_repository_is_formatted_at_120_columns():
+    import tomllib
+
+    assert tomllib.loads(CONFIG)["tool"]["ruff"]["line-length"] == 120
+    result = subprocess.run(
+        ["ruff", "format", "--check", "--no-cache", "."], cwd=ROOT, capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 CONFIG_STEP = "ruff configuration lives in the root pyproject.toml and narrows nothing"
 OUTSIDE = "ruff configuration outside the root pyproject.toml: "
 CONFIG_CASES = [
     ("root pyproject only", {"pyproject.toml": CONFIG, "a.py": CODE}, None),
-    ("per-file ignore for another rule",
-     {"pyproject.toml": CONFIG + '[tool.ruff.lint.per-file-ignores]\n"tests/*" = ["F401"]\n'}, None),
-    ("nested ruff.toml", {"pyproject.toml": CONFIG, "pkg/ruff.toml": '[lint]\nignore = ["BLE001"]\n'},
-     OUTSIDE + "pkg/ruff.toml"),
-    ("nested .ruff.toml", {"pyproject.toml": CONFIG, "pkg/.ruff.toml": '[lint]\nignore = ["BLE001"]\n'},
-     OUTSIDE + "pkg/.ruff.toml"),
-    ("nested pyproject.toml", {"pyproject.toml": CONFIG, "pkg/pyproject.toml": '[tool.ruff.lint]\nignore = ["E722"]\n'},
-     OUTSIDE + "pkg/pyproject.toml"),
+    (
+        "per-file ignore for another rule",
+        {"pyproject.toml": CONFIG + '[tool.ruff.lint.per-file-ignores]\n"tests/*" = ["F401"]\n'},
+        None,
+    ),
+    (
+        "nested ruff.toml",
+        {"pyproject.toml": CONFIG, "pkg/ruff.toml": '[lint]\nignore = ["BLE001"]\n'},
+        OUTSIDE + "pkg/ruff.toml",
+    ),
+    (
+        "nested .ruff.toml",
+        {"pyproject.toml": CONFIG, "pkg/.ruff.toml": '[lint]\nignore = ["BLE001"]\n'},
+        OUTSIDE + "pkg/.ruff.toml",
+    ),
+    (
+        "nested pyproject.toml",
+        {"pyproject.toml": CONFIG, "pkg/pyproject.toml": '[tool.ruff.lint]\nignore = ["E722"]\n'},
+        OUTSIDE + "pkg/pyproject.toml",
+    ),
     ("root ruff.toml", {"pyproject.toml": CONFIG, "ruff.toml": "line-length = 100\n"}, OUTSIDE + "ruff.toml"),
-    ("tool.ruff extend-exclude", {"pyproject.toml": '[tool.ruff]\nextend-exclude = ["pkg/"]\n' + CONFIG},
-     "extend-exclude: pkg/"),
+    ("tool.ruff extend-exclude", {"pyproject.toml": top('extend-exclude = ["pkg/"]')}, "extend-exclude: pkg/"),
     ("tool.ruff.lint exclude", {"pyproject.toml": CONFIG + 'exclude = ["x.py"]\n'}, "exclude: x.py"),
-    ("per-file ignore S110", {"pyproject.toml": CONFIG + '[tool.ruff.lint.per-file-ignores]\n"tests/*" = ["S110"]\n'},
-     "per-file-ignores: tests/*: S110"),
-    ("per-file ignore ALL", {"pyproject.toml": CONFIG + '[tool.ruff.lint.per-file-ignores]\n"tests/*" = ["ALL"]\n'},
-     "per-file-ignores: tests/*: ALL"),
-    ("extend-per-file ignore prefix E",
-     {"pyproject.toml": CONFIG + '[tool.ruff.lint.extend-per-file-ignores]\n"x.py" = ["E"]\n'},
-     "extend-per-file-ignores: x.py: E"),
+    (
+        "per-file ignore S110",
+        {"pyproject.toml": CONFIG + '[tool.ruff.lint.per-file-ignores]\n"tests/*" = ["S110"]\n'},
+        "per-file-ignores: tests/*: S110",
+    ),
+    (
+        "per-file ignore ALL",
+        {"pyproject.toml": CONFIG + '[tool.ruff.lint.per-file-ignores]\n"tests/*" = ["ALL"]\n'},
+        "per-file-ignores: tests/*: ALL",
+    ),
+    (
+        "extend-per-file ignore prefix E",
+        {"pyproject.toml": CONFIG + '[tool.ruff.lint.extend-per-file-ignores]\n"x.py" = ["E"]\n'},
+        "extend-per-file-ignores: x.py: E",
+    ),
     ("no pyproject.toml", {"a.py": CODE}, "no pyproject.toml at the repository root"),
-    ("ignore a LOG code the probe does not test", {"pyproject.toml": CONFIG + 'ignore = ["LOG001"]\n'}, "ignore: LOG001"),
-    ("extend-ignore a G code the probe does not test", {"pyproject.toml": CONFIG + 'extend-ignore = ["G010"]\n'},
-     "extend-ignore: G010"),
+    (
+        "ignore a LOG code the probe does not test",
+        {"pyproject.toml": CONFIG + 'ignore = ["LOG001"]\n'},
+        "ignore: LOG001",
+    ),
+    (
+        "extend-ignore a G code the probe does not test",
+        {"pyproject.toml": CONFIG + 'extend-ignore = ["G010"]\n'},
+        "extend-ignore: G010",
+    ),
     ("ignore another rule", {"pyproject.toml": CONFIG + 'ignore = ["F401"]\n'}, None),
-    ("extend loads another settings file", {"pyproject.toml": '[tool.ruff]\nextend = "base.toml"\n' + CONFIG},
-     "extend: base.toml"),
+    ("extend loads another settings file", {"pyproject.toml": top('extend = "base.toml"')}, "extend: base.toml"),
     ("select narrows the rules", {"pyproject.toml": CONFIG + 'select = ["E", "G004"]\n'}, "select: E"),
-    ("top-level select", {"pyproject.toml": '[tool.ruff]\nselect = ["G004"]\n' + CONFIG}, "select: G004"),
-    ("per-file ignore G", {"pyproject.toml": CONFIG + '[tool.ruff.lint.per-file-ignores]\n"pkg/*" = ["G"]\n'},
-     "per-file-ignores: pkg/*: G"),
-    ("per-file ignore LOG015", {"pyproject.toml": CONFIG + '[tool.ruff.lint.per-file-ignores]\n"pkg/*" = ["LOG015"]\n'},
-     "per-file-ignores: pkg/*: LOG015"),
-    ("per-file ignore TID251 and S112",
-     {"pyproject.toml": CONFIG + '[tool.ruff.lint.per-file-ignores]\n"pkg/*" = ["TID251", "S112"]\n'},
-     "per-file-ignores: pkg/*: TID251"),
+    ("top-level select", {"pyproject.toml": top('select = ["G004"]')}, "select: G004"),
+    ("include leaves Markdown out", {"pyproject.toml": top('include = ["*.py"]')}, "include: *.py"),
+    ("extend-include adds a file type", {"pyproject.toml": top('extend-include = ["*.pyw"]')}, None),
+    (
+        "the formatter excludes a folder",
+        {"pyproject.toml": '[tool.ruff.format]\nexclude = ["pkg/"]\n' + CONFIG},
+        "exclude: pkg/",
+    ),
+    (
+        "per-file ignore G",
+        {"pyproject.toml": CONFIG + '[tool.ruff.lint.per-file-ignores]\n"pkg/*" = ["G"]\n'},
+        "per-file-ignores: pkg/*: G",
+    ),
+    (
+        "per-file ignore LOG015",
+        {"pyproject.toml": CONFIG + '[tool.ruff.lint.per-file-ignores]\n"pkg/*" = ["LOG015"]\n'},
+        "per-file-ignores: pkg/*: LOG015",
+    ),
+    (
+        "per-file ignore TID251 and S112",
+        {"pyproject.toml": CONFIG + '[tool.ruff.lint.per-file-ignores]\n"pkg/*" = ["TID251", "S112"]\n'},
+        "per-file-ignores: pkg/*: TID251",
+    ),
 ]
 
 
@@ -305,42 +538,91 @@ BROAD_FORMS = {
 HANDLER_CASES = [
     ("clean", {"a.py": CODE}, None),
     ("a named exception", {"a.py": "def f():\n    try:\n        x = 1\n    except ValueError:\n        raise\n"}, None),
-    ("a name that only contains Exception",
-     {"a.py": "def f():\n    try:\n        x = 1\n    except ExceptionGroup:\n        raise\n"}, None),
+    (
+        "a name that only contains Exception",
+        {"a.py": "def f():\n    try:\n        x = 1\n    except ExceptionGroup:\n        raise\n"},
+        None,
+    ),
 ]
-HANDLER_CASES += [(f"broad, {label}", {"pkg/a.py": body}, "broad handler outside the wrappers: pkg/a.py:")
-                  for label, body in BROAD_FORMS.items()]
 HANDLER_CASES += [
-    ("addHandler", {"a.py": "import logging\nlogging.getLogger(__name__).addHandler(logging.NullHandler())\n"},
-     "log handler added: a.py:2"),
+    (f"broad, {label}", {"pkg/a.py": body}, "broad handler outside the wrappers: pkg/a.py:")
+    for label, body in BROAD_FORMS.items()
+]
+HANDLER_CASES += [
+    (
+        "addHandler",
+        {"a.py": "import logging\nlogging.getLogger(__name__).addHandler(logging.NullHandler())\n"},
+        "log handler added: a.py:2",
+    ),
     ("not Python", {"a.py": "def f(:\n"}, "SyntaxError"),
     # A handler put straight into a logger's list, without addHandler (#17).
-    ("handlers.append", {"a.py": "import logging\nlogging.root.handlers.append(logging.NullHandler())\n"},
-     "a `.handlers` list changed: a.py:2"),
-    ("handlers.extend", {"a.py": "def f(log, h):\n    log.handlers.extend([h])\n"}, "a `.handlers` list changed: a.py:2"),
-    ("handlers.insert", {"a.py": "def f(log, h):\n    log.handlers.insert(0, h)\n"}, "a `.handlers` list changed: a.py:2"),
+    (
+        "handlers.append",
+        {"a.py": "import logging\nlogging.root.handlers.append(logging.NullHandler())\n"},
+        "a `.handlers` list changed: a.py:2",
+    ),
+    (
+        "handlers.extend",
+        {"a.py": "def f(log, h):\n    log.handlers.extend([h])\n"},
+        "a `.handlers` list changed: a.py:2",
+    ),
+    (
+        "handlers.insert",
+        {"a.py": "def f(log, h):\n    log.handlers.insert(0, h)\n"},
+        "a `.handlers` list changed: a.py:2",
+    ),
     ("handlers assigned", {"a.py": "def f(log, h):\n    log.handlers = [h]\n"}, "a `.handlers` list changed: a.py:2"),
-    ("handlers added to in place", {"a.py": "def f(log, h):\n    log.handlers += [h]\n"}, "a `.handlers` list changed: a.py:2"),
-    ("handlers assigned with an annotation", {"a.py": "def f(log, h):\n    log.handlers: list = [h]\n"},
-     "a `.handlers` list changed: a.py:2"),
+    (
+        "handlers added to in place",
+        {"a.py": "def f(log, h):\n    log.handlers += [h]\n"},
+        "a `.handlers` list changed: a.py:2",
+    ),
+    (
+        "handlers assigned with an annotation",
+        {"a.py": "def f(log, h):\n    log.handlers: list = [h]\n"},
+        "a `.handlers` list changed: a.py:2",
+    ),
     # Rarer ways to install a handler (#40).
-    ("the last-resort handler replaced", {"a.py": "import logging\nlogging.lastResort = logging.NullHandler()\n"},
-     "`lastResort` assigned: a.py:2"),
-    ("logging.config imported by name",
-     {"a.py": "import importlib\nimportlib.import_module('logging.config').dictConfig({})\n"}, "logging.config imported by name: a.py:2"),
-    ("logging.config imported by __import__", {"a.py": "__import__('logging.config')\n"}, "logging.config imported by name: a.py:1"),
+    (
+        "the last-resort handler replaced",
+        {"a.py": "import logging\nlogging.lastResort = logging.NullHandler()\n"},
+        "`lastResort` assigned: a.py:2",
+    ),
+    (
+        "logging.config imported by name",
+        {"a.py": "import importlib\nimportlib.import_module('logging.config').dictConfig({})\n"},
+        "logging.config imported by name: a.py:2",
+    ),
+    (
+        "logging.config imported by __import__",
+        {"a.py": "__import__('logging.config')\n"},
+        "logging.config imported by name: a.py:1",
+    ),
     ("another module imported by name", {"a.py": "import importlib\nimportlib.import_module('json')\n"}, None),
-    ("a module name not known until run time", {"a.py": "import importlib\ndef f(n):\n    return importlib.import_module(n)\n"}, None),
+    (
+        "a module name not known until run time",
+        {"a.py": "import importlib\ndef f(n):\n    return importlib.import_module(n)\n"},
+        None,
+    ),
     # Each refusal names its own cause, and the list one says what to do when the list is not a logger's (#39).
-    ("a registry of its own called handlers", {"a.py": "class Bus:\n    def __init__(self):\n        self.handlers = {}\n"},
-     "a `.handlers` list changed: a.py:3 (L1: no log handler is added by hand; rename the attribute if it is not a logger's)"),
-    ("the last-resort handler switched off", {"a.py": "import logging\nlogging.lastResort = None\n"},
-     "`lastResort` assigned: a.py:2"),
+    (
+        "a registry of its own called handlers",
+        {"a.py": "class Bus:\n    def __init__(self):\n        self.handlers = {}\n"},
+        "a `.handlers` list changed: a.py:3 (L1: no log handler is added by hand; rename the attribute if it is not a logger's)",
+    ),
+    (
+        "the last-resort handler switched off",
+        {"a.py": "import logging\nlogging.lastResort = None\n"},
+        "`lastResort` assigned: a.py:2",
+    ),
     ("the last-resort handler only read", {"a.py": "import logging\nx = logging.lastResort\n"}, None),
     ("handlers only read", {"a.py": "def f(log):\n    return len(log.handlers), list(log.handlers)\n"}, None),
     ("another list appended to", {"a.py": "def f(items, x):\n    items.append(x)\n    items.rows.append(x)\n"}, None),
-    ("a file name with a space", {"my mod.py": BROAD_FORMS["re-raises"]},
-     "broad handler outside the wrappers: my mod.py:4 in f"),
+    (
+        "a file name with a space",
+        {"my mod.py": BROAD_FORMS["re-raises"]},
+        "broad handler outside the wrappers: my mod.py:4 in f",
+    ),
 ]
 
 
@@ -357,28 +639,43 @@ ALIAS_FORMS = {
     "an import under another name": "from builtins import Exception as E\n" + HANDLER.format(name="E"),
     "an assignment inside the function": "def f():\n    E = Exception\n    try:\n        x = 1\n    except E:\n        raise\n",
     "a walrus": "if (E := Exception):\n    pass\n" + HANDLER.format(name="E"),
-    "a chain through an import": "E = Exception\nfrom m import E as F\n" + HANDLER.format(name="F"),   # by name: m.E need not be this E (#37)
+    "a chain through an import": "E = Exception\nfrom m import E as F\n"
+    + HANDLER.format(name="F"),  # by name: m.E need not be this E (#37)
 }
-HANDLER_CASES += [(f"alias, {label}", {"pkg/a.py": body}, "broad handler outside the wrappers: pkg/a.py:")
-                  for label, body in ALIAS_FORMS.items()]
+HANDLER_CASES += [
+    (f"alias, {label}", {"pkg/a.py": body}, "broad handler outside the wrappers: pkg/a.py:")
+    for label, body in ALIAS_FORMS.items()
+]
 HANDLER_CASES += [
     ("a name for a named exception", {"a.py": "E = ValueError\n" + HANDLER.format(name="E")}, None),
-    ("a name for a tuple of named exceptions", {"a.py": "E = (ValueError, KeyError)\n" + HANDLER.format(name="E")}, None),
+    (
+        "a name for a tuple of named exceptions",
+        {"a.py": "E = (ValueError, KeyError)\n" + HANDLER.format(name="E")},
+        None,
+    ),
     ("a subclass of Exception", {"a.py": "class Mine(Exception):\n    pass\n" + HANDLER.format(name="Mine")}, None),
     ("an alias never used in a handler", {"a.py": "E = Exception\nraise E('x')\n"}, None),
     ("an annotation with no value", {"a.py": "E: type\n" + HANDLER.format(name="E")}, None),
     # A target that is not a plain name must not crash the check (#37). The handler here is narrow, so this
     # does not show whether such a target is followed; it is not (CONTRIBUTING.md 5.4).
-    ("an attribute given Exception", {"a.py": "class C:\n    def m(self):\n        self.E = Exception\n"
-                                      + HANDLER.format(name="ValueError")}, None),
-    ("a plain import, then a handler that is not a name",
-     {"a.py": "from builtins import Exception\nERRS = (ValueError,)\n" + HANDLER.format(name="ERRS[0]")}, None),
+    (
+        "an attribute given Exception",
+        {"a.py": "class C:\n    def m(self):\n        self.E = Exception\n" + HANDLER.format(name="ValueError")},
+        None,
+    ),
+    (
+        "a plain import, then a handler that is not a name",
+        {"a.py": "from builtins import Exception\nERRS = (ValueError,)\n" + HANDLER.format(name="ERRS[0]")},
+        None,
+    ),
 ]
 
 
-@pytest.mark.parametrize("source", ["import logging\nlogging.lastResort = None\n", "def f(log, h):\n    log.handlers = [h]\n"])
+@pytest.mark.parametrize(
+    "source", ["import logging\nlogging.lastResort = None\n", "def f(log, h):\n    log.handlers = [h]\n"]
+)
 def test_a_refusal_that_is_not_an_added_handler_does_not_say_one_was_added(tmp_path, source):
-    code, output = run_in_repo(tmp_path, step_script(HANDLER_STEP), {"a.py": source})   # the wrong cause #39 reported
+    code, output = run_in_repo(tmp_path, step_script(HANDLER_STEP), {"a.py": source})  # the wrong cause #39 reported
     assert code != 0 and "log handler added" not in output
 
 
@@ -391,16 +688,26 @@ def test_the_allow_list_admits_only_a_named_wrapper_by_its_qualified_name(tmp_pa
     # The boundary wrapper wraps each function Hermes calls (ARCHITECTURE.md section 2), so it is a decorator
     # whose inner function holds the handler; a method of the same name in a class is not the wrapper.
     script = step_script(HANDLER_STEP)
-    assert "ALLOWED = set()" in script   # empty until the failure module's two wrappers exist (C2)
+    assert "ALLOWED = set()" in script  # empty until the failure module's two wrappers exist (C2)
     script = script.replace("ALLOWED = set()", 'ALLOWED = {"pkg/failures.py:boundary.wrapped"}')
-    decorator = ("def boundary(fn):\n    def wrapped(*a):\n        try:\n            return fn(*a)\n"
-                 "        except BaseException:\n            raise\n    return wrapped\n")
+    decorator = (
+        "def boundary(fn):\n    def wrapped(*a):\n        try:\n            return fn(*a)\n"
+        "        except BaseException:\n            raise\n    return wrapped\n"
+    )
     check(tmp_path, script, {"pkg/failures.py": decorator}, None)
     method = "class Other:\n    def boundary(self):\n        try:\n            x = 1\n        except Exception:\n            raise\n"
-    check(tmp_path / "method", script, {"pkg/failures.py": decorator + method},
-          "broad handler outside the wrappers: pkg/failures.py:12 in Other.boundary")
-    check(tmp_path / "elsewhere", script, {"pkg/other.py": decorator},   # the same name in another file is not it
-          "broad handler outside the wrappers: pkg/other.py:5 in boundary.wrapped")
+    check(
+        tmp_path / "method",
+        script,
+        {"pkg/failures.py": decorator + method},
+        "broad handler outside the wrappers: pkg/failures.py:12 in Other.boundary",
+    )
+    check(
+        tmp_path / "elsewhere",
+        script,
+        {"pkg/other.py": decorator},  # the same name in another file is not it
+        "broad handler outside the wrappers: pkg/other.py:5 in boundary.wrapped",
+    )
 
 
 def test_the_handler_check_fails_when_git_is_missing(tmp_path):
@@ -419,7 +726,7 @@ def test_config_location_fails_when_git_is_missing(tmp_path):
 GITLEAKS_VERSION = "8.30.1"
 HOOK = WORKFLOW.parent.parent.parent / ".githooks" / "pre-commit"
 SCAN_STEP = "no secret in the repository's history"
-TOKEN_FILE = "leaky.py"   # the redacted findings must name it
+TOKEN_FILE = "leaky.py"  # the redacted findings must name it
 
 
 def fake_token():
@@ -428,8 +735,11 @@ def fake_token():
 
 
 def git(repo, *args):
-    subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
-                   check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+        check=True,
+        capture_output=True,
+    )
 
 
 def committed_repo(tmp_path, files):
@@ -459,8 +769,14 @@ def merge_brings_in_a_token(tmp_path):
 
 def run_scan(cwd, path=None):
     env = None if path is None else {"PATH": path, "HOME": str(cwd)}
-    result = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step_script(SCAN_STEP)],
-                            check=False, cwd=cwd, capture_output=True, text=True, env=env)
+    result = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step_script(SCAN_STEP)],
+        check=False,
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
     return result.returncode, result.stdout + result.stderr
 
 
@@ -486,7 +802,7 @@ def test_the_scan_refuses_a_token_a_merge_commit_brings_in(tmp_path):
 
 def test_the_scan_fails_when_git_cannot_read_the_history(tmp_path):
     # gitleaks itself exits 0 when git fails; that is no scan, not a clean history.
-    code, output = run_scan(tmp_path)   # not a repository
+    code, output = run_scan(tmp_path)  # not a repository
     assert code != 0 and "reported an error" in output, output
 
 
@@ -501,7 +817,7 @@ def test_ci_installs_a_pinned_gitleaks_checked_against_its_checksum_before_the_t
     assert f"v{GITLEAKS_VERSION}/gitleaks_{GITLEAKS_VERSION}_linux_x64.tar.gz" in install
     assert "sha256sum -c" in install
     checkout = next(s for s in steps() if s.get("uses", "").startswith("actions/checkout"))
-    assert checkout.get("with", {}).get("fetch-depth") == 0   # the scan reads the whole history
+    assert checkout.get("with", {}).get("fetch-depth") == 0  # the scan reads the whole history
     commands = [s.get("run", "") for s in steps()]
     assert commands.index(install) < commands.index(step_script(SCAN_STEP)) < commands.index("python -m pytest -q")
 
@@ -512,8 +828,9 @@ def run_hook(cwd, path, files=None):
         for name, body in files.items():
             (cwd / name).write_text(body)
             git(cwd, "add", "-f", name)
-    result = subprocess.run([str(HOOK)], check=False, cwd=cwd, capture_output=True, text=True,
-                            env={"PATH": path, "HOME": str(cwd)})
+    result = subprocess.run(
+        [str(HOOK)], check=False, cwd=cwd, capture_output=True, text=True, env={"PATH": path, "HOME": str(cwd)}
+    )
     return result.returncode, result.stdout + result.stderr
 
 
@@ -540,7 +857,7 @@ def test_the_hook_refuses_when_gitleaks_is_missing(tmp_path):
 
 
 def test_the_hook_refuses_when_git_cannot_read_what_is_staged(tmp_path):
-    code, output = run_hook(tmp_path, gitleaks_path())   # not a repository
+    code, output = run_hook(tmp_path, gitleaks_path())  # not a repository
     assert code != 0 and "reported an error" in output, output
 
 
@@ -565,10 +882,10 @@ def review_step(name):
 def test_the_review_runs_only_where_the_secret_can_be_read():
     condition = review_job()["if"]
     assert "github.event_name == 'pull_request'" in condition
-    assert "github.event.pull_request.head.repo.full_name == github.repository" in condition   # not a fork
+    assert "github.event.pull_request.head.repo.full_name == github.repository" in condition  # not a fork
     # Who opened it, not who triggered this run: a maintainer's push to Dependabot's branch must not start it.
     assert "github.event.pull_request.user.login != 'dependabot[bot]'" in condition
-    assert " || " not in condition   # every condition must hold
+    assert " || " not in condition  # every condition must hold
 
 
 def holds(condition, event):
@@ -577,8 +894,10 @@ def holds(condition, event):
     This is this file's reading of the expression, not GitHub's evaluator: GitHub compares strings without
     regard to case, for one. It catches a dropped, flipped or re-joined clause, which a text match does not.
     """
+
     def value(term):
         return term.strip("'") if term.startswith("'") else event[term]
+
     results = []
     for clause in condition.split("&&"):
         left, operator, right = re.fullmatch(r"\s*(\S+)\s*(==|!=)\s*(\S+)\s*", clause).groups()
@@ -586,16 +905,23 @@ def holds(condition, event):
     return all(results)
 
 
-OURS = {"github.event_name": "pull_request", "github.repository": "o/r",
-        "github.event.pull_request.head.repo.full_name": "o/r", "github.event.pull_request.user.login": "a-person"}
+OURS = {
+    "github.event_name": "pull_request",
+    "github.repository": "o/r",
+    "github.event.pull_request.head.repo.full_name": "o/r",
+    "github.event.pull_request.user.login": "a-person",
+}
 
 
-@pytest.mark.parametrize("label,change,runs", [
-    ("a branch of this repository", {}, True),
-    ("a fork", {"github.event.pull_request.head.repo.full_name": "someone/r"}, False),
-    ("opened by Dependabot", {"github.event.pull_request.user.login": "dependabot[bot]"}, False),
-    ("a push to main", {"github.event_name": "push"}, False),
-])
+@pytest.mark.parametrize(
+    "label,change,runs",
+    [
+        ("a branch of this repository", {}, True),
+        ("a fork", {"github.event.pull_request.head.repo.full_name": "someone/r"}, False),
+        ("opened by Dependabot", {"github.event.pull_request.user.login": "dependabot[bot]"}, False),
+        ("a push to main", {"github.event_name": "push"}, False),
+    ],
+)
 def test_the_review_condition_is_evaluated_against_sample_events(label, change, runs):
     assert holds(review_job()["if"], {**OURS, **change}) is runs
 
@@ -605,22 +931,25 @@ def test_the_review_job_can_only_read():
 
 
 def test_the_token_reaches_only_the_step_that_runs_the_review():
-    assert WORKFLOW.read_text().count(REVIEW_TOKEN) == 2   # the name and the secret, on one line
+    assert WORKFLOW.read_text().count(REVIEW_TOKEN) == 2  # the name and the secret, on one line
     step = review_step("review the branch")
     assert step["env"][REVIEW_TOKEN] == "${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}"
     assert 'python scripts/review.py "$BRANCH" "$ISSUE"' in step["run"]
-    assert step["env"]["BRANCH"] == "${{ github.event.pull_request.head.ref }}"   # in env, never in the script
+    assert step["env"]["BRANCH"] == "${{ github.event.pull_request.head.ref }}"  # in env, never in the script
     assert "${{" not in step["run"]
     # The reviewer's own environment holds the subscription token and nothing else that is secret (#35).
     assert sorted(step["env"]) == ["BRANCH", REVIEW_TOKEN, "ISSUE"]
     assert '--issue-file "$RUNNER_TEMP/issue.txt"' in step["run"]
-    assert "--check-tools" in step["run"]   # each run checks the reviewer's tool limit still holds (#45)
+    assert "--check-tools" in step["run"]  # each run checks the reviewer's tool limit still holds (#45)
 
 
 def test_the_issue_text_is_fetched_in_its_own_step_with_the_github_token():
     step = review_step("read the issue")
-    assert step["env"] == {"GH_TOKEN": "${{ github.token }}", "ISSUE": "${{ steps.issue.outputs.issue }}",
-                           "BRANCH": "${{ github.event.pull_request.head.ref }}"}
+    assert step["env"] == {
+        "GH_TOKEN": "${{ github.token }}",
+        "ISSUE": "${{ steps.issue.outputs.issue }}",
+        "BRANCH": "${{ github.event.pull_request.head.ref }}",
+    }
     # The script writes the issue's text, comments included, so CI and a local run give the reviewer the same.
     assert step["run"].strip() == 'python scripts/review.py "$BRANCH" "$ISSUE" --print-issue > "$RUNNER_TEMP/issue.txt"'
     names = [s.get("name") for s in review_job()["steps"]]
@@ -633,8 +962,11 @@ def test_the_review_checks_out_the_branch_with_its_history_and_a_pinned_claude_c
     # The commit this run is for, then named as the branch, which the script requires. A re-run after a newer
     # push must not review the newer code under the older commit's check.
     # persist-credentials false: the job's token must not sit in .git/config, where the reviewer can read it.
-    assert checkout["with"] == {"ref": "${{ github.event.pull_request.head.sha }}", "fetch-depth": 0,
-                                "persist-credentials": False}
+    assert checkout["with"] == {
+        "ref": "${{ github.event.pull_request.head.sha }}",
+        "fetch-depth": 0,
+        "persist-credentials": False,
+    }
     name = review_step("name the checkout as the branch")
     assert name["env"] == {"BRANCH": "${{ github.event.pull_request.head.ref }}"}
     commands = [s.get("run", "") for s in job["steps"]]
@@ -643,13 +975,29 @@ def test_the_review_checks_out_the_branch_with_its_history_and_a_pinned_claude_c
 
 def name_branch(tmp_path, branch):
     committed_repo(tmp_path, {"a.py": CODE})
-    result = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c",
-                             review_step("name the checkout as the branch")["run"]],
-                            check=False, capture_output=True, text=True, cwd=tmp_path,
-                            env={"PATH": "/usr/bin:/bin:" + str(pathlib.Path(shutil.which("git")).parent),
-                                 "HOME": str(tmp_path), "BRANCH": branch})
-    current = subprocess.run(["git", "-C", str(tmp_path), "branch", "--show-current"],
-                             check=True, capture_output=True, text=True).stdout.strip()
+    result = subprocess.run(
+        [
+            "bash",
+            "--noprofile",
+            "--norc",
+            "-eo",
+            "pipefail",
+            "-c",
+            review_step("name the checkout as the branch")["run"],
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+        cwd=tmp_path,
+        env={
+            "PATH": "/usr/bin:/bin:" + str(pathlib.Path(shutil.which("git")).parent),
+            "HOME": str(tmp_path),
+            "BRANCH": branch,
+        },
+    )
+    current = subprocess.run(
+        ["git", "-C", str(tmp_path), "branch", "--show-current"], check=True, capture_output=True, text=True
+    ).stdout.strip()
     return result.returncode, result.stdout + result.stderr, current
 
 
@@ -668,15 +1016,24 @@ def test_a_branch_name_git_would_read_as_an_option_is_refused(tmp_path, branch):
 def find_issue(tmp_path, body):
     output = tmp_path / "output"
     output.write_text("")
-    result = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", review_step(ISSUE_STEP)["run"]],
-                            check=False, capture_output=True, text=True, cwd=tmp_path,
-                            env={"PATH": "/usr/bin:/bin:" + str(pathlib.Path(shutil.which("python")).parent),
-                                 "BODY": body, "GITHUB_OUTPUT": str(output)})
+    result = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", review_step(ISSUE_STEP)["run"]],
+        check=False,
+        capture_output=True,
+        text=True,
+        cwd=tmp_path,
+        env={
+            "PATH": "/usr/bin:/bin:" + str(pathlib.Path(shutil.which("python")).parent),
+            "BODY": body,
+            "GITHUB_OUTPUT": str(output),
+        },
+    )
     return result.returncode, result.stdout + result.stderr, output.read_text()
 
 
-@pytest.mark.parametrize("body,issue", [("Closes #12\n\nText.", "12"), ("Intro.\ncloses #7\n", "7"),
-                                        ("Closes #3\nCloses #4\n", "3")])
+@pytest.mark.parametrize(
+    "body,issue", [("Closes #12\n\nText.", "12"), ("Intro.\ncloses #7\n", "7"), ("Closes #3\nCloses #4\n", "3")]
+)
 def test_the_issue_is_read_from_the_closes_line(tmp_path, body, issue):
     code, output, written = find_issue(tmp_path, body)
     assert code == 0, output
@@ -693,7 +1050,9 @@ def test_a_body_without_a_closes_line_fails_the_job(tmp_path, body):
 def test_the_issue_step_takes_the_body_from_the_environment():
     step = review_step(ISSUE_STEP)
     assert step["env"] == {"BODY": "${{ github.event.pull_request.body }}"} and "${{" not in step["run"]
-    assert review_step("review the branch")["env"]["ISSUE"] == "${{ steps.issue.outputs.issue }}" and step["id"] == "issue"
+    assert (
+        review_step("review the branch")["env"]["ISSUE"] == "${{ steps.issue.outputs.issue }}" and step["id"] == "issue"
+    )
 
 
 def run_review_step(tmp_path, exit_with, filler=0, char="x"):
@@ -703,21 +1062,32 @@ def run_review_step(tmp_path, exit_with, filler=0, char="x"):
         f"import sys\nprint('C3   fail   returns [] on a timeout')\nprint('```text a quoted fence')\n"
         f"print('~' * 12)\nprint('::warning::a forged annotation')\nsys.stdout.flush()\n"
         f"sys.stdout.buffer.write(({char!r} * {filler} + chr(10)).encode('utf-8', 'surrogateescape'))\nprint('the last line')\n"
-        f"print('not a complete review: F3: no answer', file=sys.stderr)\nsys.exit({exit_with})\n")
+        f"print('not a complete review: F3: no answer', file=sys.stderr)\nsys.exit({exit_with})\n"
+    )
     summary = tmp_path / "summary.md"
-    result = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", review_step("review the branch")["run"]],
-                            check=False, capture_output=True, text=True, errors="replace", cwd=tmp_path,   # the log is raw
-                            env={"PATH": "/usr/bin:/bin:" + str(pathlib.Path(shutil.which("python")).parent),
-                                 "BRANCH": "feat/x", "ISSUE": "7", "GITHUB_STEP_SUMMARY": str(summary),
-                                 "RUNNER_TEMP": str(tmp_path)})
-    return result.returncode, result.stdout + result.stderr, summary.read_bytes().decode("utf-8")   # must be valid
+    result = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", review_step("review the branch")["run"]],
+        check=False,
+        capture_output=True,
+        text=True,
+        errors="replace",
+        cwd=tmp_path,  # the log is raw
+        env={
+            "PATH": "/usr/bin:/bin:" + str(pathlib.Path(shutil.which("python")).parent),
+            "BRANCH": "feat/x",
+            "ISSUE": "7",
+            "GITHUB_STEP_SUMMARY": str(summary),
+            "RUNNER_TEMP": str(tmp_path),
+        },
+    )
+    return result.returncode, result.stdout + result.stderr, summary.read_bytes().decode("utf-8")  # must be valid
 
 
-@pytest.mark.parametrize("exit_with", [3, 4, 1])   # fix first, an incomplete report, a crash
+@pytest.mark.parametrize("exit_with", [3, 4, 1])  # fix first, an incomplete report, a crash
 def test_a_review_that_does_not_ship_fails_the_step_and_still_reaches_the_summary(tmp_path, exit_with):
     code, log, summary = run_review_step(tmp_path, exit_with)
     assert code == exit_with
-    for text in ("C3   fail   returns [] on a timeout", "not a complete review: F3: no answer"):   # stdout and stderr
+    for text in ("C3   fail   returns [] on a timeout", "not a complete review: F3: no answer"):  # stdout and stderr
         assert text in log and text in summary
     # One block, so the lines stay lines. Its fence is tildes, longer than any run of tildes in the report, so
     # neither a quoted ``` fence nor a line of tildes can close it.
@@ -743,17 +1113,17 @@ def test_a_report_too_big_for_the_summary_is_cut_there_and_whole_in_the_log(tmp_
     assert len(summary.encode()) < 1_000_000 and "report cut here" in summary and "the last line" not in summary
     assert "the last line" in log and "C3   fail" in summary
     lines = summary.splitlines()
-    assert set(lines[-1]) == {"~"} and lines[0] == lines[-1] + "text"   # still one closed block
+    assert set(lines[-1]) == {"~"} and lines[0] == lines[-1] + "text"  # still one closed block
 
 
-@pytest.mark.parametrize("char", ["é", "€", "𝄞"])   # two, three and four bytes: one of them is cut mid-character
+@pytest.mark.parametrize("char", ["é", "€", "𝄞"])  # two, three and four bytes: one of them is cut mid-character
 def test_a_cut_inside_a_character_leaves_a_valid_summary(tmp_path, char):
-    code, _, summary = run_review_step(tmp_path, 3, filler=600_000, char=char)   # run_review_step decodes it
+    code, _, summary = run_review_step(tmp_path, 3, filler=600_000, char=char)  # run_review_step decodes it
     assert code == 3 and "report cut here" in summary and len(summary.encode()) < 1_000_000
 
 
 def test_a_byte_that_is_not_utf8_shows_in_the_summary_and_is_not_dropped(tmp_path):
-    code, _, summary = run_review_step(tmp_path, 3, filler=1, char="\udcff")   # written as the lone byte 0xff
+    code, _, summary = run_review_step(tmp_path, 3, filler=1, char="\udcff")  # written as the lone byte 0xff
     assert code == 3 and "\ufffd" in summary and "the last line" in summary
 
 
@@ -779,7 +1149,7 @@ def test_a_long_run_of_tildes_is_cut_so_that_the_two_fences_fit_too(tmp_path):
     code, _, summary = run_review_step(tmp_path, 3, filler=500_000, char="~")
     assert code == 3 and "report cut here" in summary and fills_the_cap(summary)
     lines = summary.splitlines()
-    assert set(lines[-1]) == {"~"} and lines[0] == lines[-1] + "text"   # still one closed block
+    assert set(lines[-1]) == {"~"} and lines[0] == lines[-1] + "text"  # still one closed block
     assert all(len(run) < len(lines[-1]) for line in lines[1:-1] for run in re.findall("~+", line))
 
 
@@ -794,16 +1164,28 @@ def read_issue(tmp_path, gh_exit):
     """Run the step that fetches the issue, with the real script and a stand-in `gh` that prints an issue as JSON."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    issue = {"title": "t", "body": "the body", "comments": [
-        {"author": {"login": "a"}, "authorAssociation": "NONE", "body": "a comment"}]}
+    issue = {
+        "title": "t",
+        "body": "the body",
+        "comments": [{"author": {"login": "a"}, "authorAssociation": "NONE", "body": "a comment"}],
+    }
     (bin_dir / "gh").write_text(f"#!/bin/sh\ncat <<'JSON'\n{json.dumps(issue)}\nJSON\nexit {gh_exit}\n")
     (bin_dir / "gh").chmod(0o755)
     (tmp_path / "scripts").mkdir()
     shutil.copy(ROOT / "scripts" / "review.py", tmp_path / "scripts" / "review.py")
-    result = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", review_step("read the issue")["run"]],
-                            check=False, capture_output=True, text=True, cwd=tmp_path,
-                            env={"PATH": f"{bin_dir}:{pathlib.Path(shutil.which('python')).parent}:/usr/bin:/bin",
-                                 "ISSUE": "7", "BRANCH": "feat/x", "RUNNER_TEMP": str(tmp_path)})
+    result = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", review_step("read the issue")["run"]],
+        check=False,
+        capture_output=True,
+        text=True,
+        cwd=tmp_path,
+        env={
+            "PATH": f"{bin_dir}:{pathlib.Path(shutil.which('python')).parent}:/usr/bin:/bin",
+            "ISSUE": "7",
+            "BRANCH": "feat/x",
+            "RUNNER_TEMP": str(tmp_path),
+        },
+    )
     return result.returncode, (tmp_path / "issue.txt").read_text(), result.stderr
 
 
@@ -813,7 +1195,7 @@ def test_the_issue_step_writes_the_issue_with_its_comments_and_fails_when_gh_fai
     # A fetch that fails must fail the step: an issue with an empty comments section reads as "none" (C3).
     (tmp_path / "failed").mkdir()
     code, _, errors = read_issue(tmp_path / "failed", 1)
-    assert code == 1 and "CalledProcessError" in errors   # the script's own crash on gh failing, not another cause
+    assert code == 1 and "CalledProcessError" in errors  # the script's own crash on gh failing, not another cause
 
 
 def test_the_review_job_cannot_hang_or_pile_up():
@@ -840,7 +1222,7 @@ def test_hermes_is_installed_from_its_own_pins_before_the_tests_run():
 
 
 def test_every_pin_carries_a_hash_but_the_git_url_that_no_runner_installs():
-    pins = (ROOT / "hermes-requirements.txt").read_text(encoding="utf-8").replace("\\\n", "")   # one line per pin
+    pins = (ROOT / "hermes-requirements.txt").read_text(encoding="utf-8").replace("\\\n", "")  # one line per pin
     unhashed = [line for line in pins.splitlines() if line and not line.startswith(("#", " ")) and not hashed(line)]
     # A git URL cannot carry a hash, and pip refuses one under --require-hashes; it reads the line only where
     # its marker is true, which is on Android, so there the install fails and says so.
@@ -852,12 +1234,15 @@ def android_only_git_url(line):
     return bool(re.search(r" @ git\+\S+ ; (?:(?! or ).)* and sys_platform == 'android'$", line.strip()))
 
 
-@pytest.mark.parametrize("line", [
-    "foo @ git+https://example.com/foo@abc ; python_full_version >= '3.14' and sys_platform == 'linux'",
-    "foo @ git+https://example.com/foo@abc ; sys_platform == 'android' or sys_platform == 'linux'",
-    "foo @ git+https://example.com/foo@abc",
-    "foo==1.0 ; python_full_version >= '3.14' and sys_platform == 'android'",
-])
+@pytest.mark.parametrize(
+    "line",
+    [
+        "foo @ git+https://example.com/foo@abc ; python_full_version >= '3.14' and sys_platform == 'linux'",
+        "foo @ git+https://example.com/foo@abc ; sys_platform == 'android' or sys_platform == 'linux'",
+        "foo @ git+https://example.com/foo@abc",
+        "foo==1.0 ; python_full_version >= '3.14' and sys_platform == 'android'",
+    ],
+)
 def test_a_line_a_runner_would_read_is_not_exempt_from_the_hash_check(line):
     assert not android_only_git_url(line)
 
@@ -867,8 +1252,15 @@ def hashed(line):
     return bool(re.search(r" --hash=sha256:[0-9a-f]{64}(\s|$)", line))
 
 
-@pytest.mark.parametrize("line", ["foo==1.0 ; sys_platform == 'linux'", "foo==1.0 --hash=sha256:abc",
-                                  "foo==1.0 --hash=md5:" + "0" * 32, "foo==1.0 # --hash=sha256:" + "0" * 63])
+@pytest.mark.parametrize(
+    "line",
+    [
+        "foo==1.0 ; sys_platform == 'linux'",
+        "foo==1.0 --hash=sha256:abc",
+        "foo==1.0 --hash=md5:" + "0" * 32,
+        "foo==1.0 # --hash=sha256:" + "0" * 63,
+    ],
+)
 def test_a_pin_without_a_whole_sha256_hash_is_not_hashed(line):
     assert not hashed(line)
 
@@ -894,7 +1286,9 @@ def test_the_pins_are_checked_after_the_dev_tools_are_installed_and_before_the_t
 
 
 def test_a_pin_that_is_installed_at_its_version_passes(tmp_path):
-    code, output = run_pins_step(tmp_path, f"pytest=={INSTALLED_PYTEST} ; python_full_version >= '3.14' \\\n    --hash=sha256:{'0' * 64}\n")
+    code, output = run_pins_step(
+        tmp_path, f"pytest=={INSTALLED_PYTEST} ; python_full_version >= '3.14' \\\n    --hash=sha256:{'0' * 64}\n"
+    )
     assert code == 0, output
 
 
@@ -905,7 +1299,13 @@ def test_a_pin_that_was_moved_fails_and_names_both_versions(tmp_path):
 
 def test_a_moved_pin_written_as_the_real_file_writes_it_fails_too(tmp_path):
     # Every line of the real file has a marker and hash lines; a check that skipped such lines would pass it whole.
-    pins = "pytest==0.0.1 ; python_full_version >= '3.14' \\\n    --hash=sha256:" + "0" * 64 + " \\\n    --hash=sha256:" + "1" * 64 + "\n"
+    pins = (
+        "pytest==0.0.1 ; python_full_version >= '3.14' \\\n    --hash=sha256:"
+        + "0" * 64
+        + " \\\n    --hash=sha256:"
+        + "1" * 64
+        + "\n"
+    )
     code, output = run_pins_step(tmp_path, pins)
     assert code == 1 and f"pytest: pinned 0.0.1, installed {INSTALLED_PYTEST}" in output
 
@@ -916,9 +1316,11 @@ def test_a_pin_that_is_not_installed_fails(tmp_path):
 
 
 def test_a_pin_for_another_platform_and_a_git_url_are_not_checked(tmp_path):
-    pins = (f"pytest=={INSTALLED_PYTEST}\n"
-            "pytest==0.0.1 ; sys_platform == 'no-such-platform'\n"
-            "foo @ git+https://example.com/foo@" + "a" * 40 + " ; sys_platform == 'android'\n")
+    pins = (
+        f"pytest=={INSTALLED_PYTEST}\n"
+        "pytest==0.0.1 ; sys_platform == 'no-such-platform'\n"
+        "foo @ git+https://example.com/foo@" + "a" * 40 + " ; sys_platform == 'android'\n"
+    )
     code, output = run_pins_step(tmp_path, pins)
     assert code == 0, output
 
@@ -942,6 +1344,8 @@ def pinned(line):
     return bool(re.fullmatch(r"[\w.\[\]-]+==[\w.+!]+|[\w.-]+ @ git\+\S+@[0-9a-f]{40}", requirement))
 
 
-@pytest.mark.parametrize("line", ["foo ; sys_platform == 'linux'", "foo>=1.0", "foo @ git+https://example.com/foo@main"])
+@pytest.mark.parametrize(
+    "line", ["foo ; sys_platform == 'linux'", "foo>=1.0", "foo @ git+https://example.com/foo@main"]
+)
 def test_a_loose_pin_is_not_pinned(line):
     assert not pinned(line)

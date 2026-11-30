@@ -41,8 +41,9 @@ def copy_plugin(to):
 
 def hermes(tmp_path, home, *args):
     env = {"HERMES_HOME": str(home), "HOME": str(tmp_path), "PATH": "/usr/bin:/bin"}
-    return subprocess.run([sys.executable, "-c", *args], capture_output=True, text=True, env=env, cwd=tmp_path,
-                          timeout=120, check=False)
+    return subprocess.run(
+        [sys.executable, "-c", *args], capture_output=True, text=True, env=env, cwd=tmp_path, timeout=120, check=False
+    )
 
 
 def break_register(plugin_dir):
@@ -50,9 +51,12 @@ def break_register(plugin_dir):
     init = plugin_dir / "__init__.py"
     text = init.read_text(encoding="utf-8")
     assert "def register(ctx) -> None:\n" in text
-    init.write_text(text.replace("def register(ctx) -> None:\n",
-                                 "def register(ctx) -> None:\n    raise RuntimeError('broken on purpose')\n"),
-                    encoding="utf-8")
+    init.write_text(
+        text.replace(
+            "def register(ctx) -> None:\n", "def register(ctx) -> None:\n    raise RuntimeError('broken on purpose')\n"
+        ),
+        encoding="utf-8",
+    )
     return plugin_dir
 
 

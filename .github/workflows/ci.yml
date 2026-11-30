@@ -237,6 +237,26 @@ jobs:
           missing = sorted(set(run("git", "ls-files", "*.py")) - linted)
           sys.exit("tracked Python files that ruff does not lint:\n" + "\n".join(missing) if missing else 0)
           PY
+      - name: every Python file is formatted
+        shell: bash
+        run: |
+          # `ruff format` at the width in pyproject.toml, over Python files and the Python examples in
+          # Markdown files. It lists each file it would change.
+          set +e
+          out=$(ruff format --check --no-cache . 2>&1)
+          rc=$?
+          set -e
+          # 0 = every file is formatted; 1 = the files listed would change; anything else = ruff failed or is missing
+          [ "$rc" -eq 0 ] || { echo "$out"; echo "format check: the formatter exited $rc (1 = the files above are not formatted: run it without --check)"; exit 1; }
+          # A comment that switches the formatter off for a block or a line passes the check above: a Python
+          # comment, in a file or in a Markdown file's example, or an HTML comment before the example.
+          set +e
+          git grep -n -E '(#|<!--)[[:space:]]*(fmt:[[:space:]]*(off|skip)|yapf:[[:space:]]*disable|blacken-docs:[[:space:]]*off)' -- '*.py' '*.md'
+          rc=$?
+          set -e
+          # 1 = no such comment (pass); 0 = the comments printed above; anything else = git failed
+          [ "$rc" -ne 0 ] || { echo "format check: a comment switches the formatter off (the lines above)"; exit 1; }
+          [ "$rc" -eq 1 ] || { echo "format check: git exited $rc while searching for such comments"; exit 1; }
       - name: ruff configuration lives in the root pyproject.toml and narrows nothing
         shell: bash
         run: |
@@ -252,7 +272,9 @@ jobs:
           bad = [f"ruff configuration outside the root pyproject.toml: {f}" for f in tracked if f != "pyproject.toml"]
           ruff = tomllib.load(open("pyproject.toml", "rb")).get("tool", {}).get("ruff", {})
           bad += [f"extend: {ruff['extend']}"] if "extend" in ruff else []   # a second settings file the checks below never read
-          for section in (ruff, ruff.get("lint", {})):
+          # include replaces ruff's own list of file types, Markdown among them; extend-include only adds to it
+          bad += [f"include: {pattern}" for pattern in ruff.get("include", [])]
+          for section in (ruff, ruff.get("lint", {}), ruff.get("format", {})):   # the formatter has its own exclude
               for key in ("exclude", "extend-exclude"):
                   bad += [f"{key}: {pattern}" for pattern in section.get(key, [])]
               bad += [f"select: {c}" for c in section.get("select", [])]   # replaces the defaults; use extend-select (8.2)
