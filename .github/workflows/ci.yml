@@ -272,6 +272,8 @@ jobs:
           bad = [f"ruff configuration outside the root pyproject.toml: {f}" for f in tracked if f != "pyproject.toml"]
           ruff = tomllib.load(open("pyproject.toml", "rb")).get("tool", {}).get("ruff", {})
           bad += [f"extend: {ruff['extend']}"] if "extend" in ruff else []   # a second settings file the checks below never read
+          # include replaces ruff's own list of file types, Markdown among them; extend-include only adds to it
+          bad += [f"include: {pattern}" for pattern in ruff.get("include", [])]
           for section in (ruff, ruff.get("lint", {}), ruff.get("format", {})):   # the formatter has its own exclude
               for key in ("exclude", "extend-exclude"):
                   bad += [f"{key}: {pattern}" for pattern in section.get(key, [])]
