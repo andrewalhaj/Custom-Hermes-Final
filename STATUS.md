@@ -45,7 +45,7 @@ with work in it.
 | Secret scan | Pre-commit hook and CI | Nothing |
 | Branch protection on `main` (8.1) | On | Nothing |
 | Allow-list `.gitignore` | Tested in both directions | Nothing |
-| Separate database roles | `memory_agent`, with its refusals tested (#7) | The maintenance role. Two refusals on `schema_level` and the missing-database check (#57) |
+| Separate database roles | `memory_agent`, with its refusals tested on all three tables, and a store test run that fails without a database (#7, #57) | The maintenance role |
 | Dependency audit (8.2) | Nothing | `pip-audit`, and Hermes's pins with hashes (#5, #63) |
 
 ## OPERATIONS.md
