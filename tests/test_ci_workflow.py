@@ -720,6 +720,48 @@ def test_config_location_fails_when_git_is_missing(tmp_path):
     check(tmp_path, script, {"pyproject.toml": CONFIG}, "/nonexistent/git")
 
 
+# The type check: pyright in strict mode over custom_build, with the repository's own configuration.
+
+TYPE_STEP = "custom_build type-checks under pyright strict"
+TYPE_CASES = [
+    ("annotated", "def f(x: int) -> str:\n    return str(x)\n", None),
+    ("a type error", "def f(x: int) -> str:\n    return x\n", "reportReturnType"),
+]
+
+
+@pytest.mark.parametrize("label,source,expect", TYPE_CASES, ids=[c[0] for c in TYPE_CASES])
+def test_type_check(tmp_path, label, source, expect):
+    check(tmp_path, step_script(TYPE_STEP), {"pyproject.toml": CONFIG, "custom_build/a.py": source}, expect)
+
+
+def test_the_type_check_fails_when_pyright_is_missing(tmp_path):
+    result = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step_script(TYPE_STEP)],
+        check=False,
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path)},  # the system's own tools only: no pyright
+    )
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert "type check: pyright is not installed" in result.stdout
+
+
+def test_the_type_check_runs_after_the_lint_and_before_the_tests():
+    order = [s.get("name") or s.get("run", "") for s in steps()]
+    assert order.index("ruff check .") < order.index(TYPE_STEP) < order.index("python -m pytest -q")
+
+
+def test_pyright_is_pinned_and_strict_over_custom_build_with_nothing_excluded():
+    import tomllib
+
+    config = tomllib.loads(CONFIG)
+    assert [tool for tool in config["dependency-groups"]["dev"] if tool.startswith("pyright==")]
+    pyright = config["tool"]["pyright"]
+    assert pyright["typeCheckingMode"] == "strict" and pyright["include"] == ["custom_build"]
+    assert "exclude" not in pyright
+
+
 # The secret scan (CONTRIBUTING.md section 8, W13): gitleaks in CI over the whole history, and as a
 # pre-commit hook over what is staged.
 
