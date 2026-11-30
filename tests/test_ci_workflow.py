@@ -899,15 +899,28 @@ def test_the_hook_refuses_a_staged_file_ruff_cannot_read(tmp_path):
     assert code != 0 and "ruff format exited 2 on the staged a.py" in output, output
 
 
-def test_the_hook_refuses_when_git_cannot_list_what_is_staged(tmp_path):
-    # A git that fails only at listing the staged files: gitleaks has passed by then.
-    path = hook_path(tmp_path)
+def failing_git(path, when):
+    """Put a git first on `path` that exits 3 when its arguments hold `when`, and is the real git otherwise."""
     real = shutil.which("git")
     stub = pathlib.Path(path.split(":")[0]) / "git"
-    stub.write_text(f'#!/bin/sh\ncase " $* " in *" --name-only "*) exit 3 ;; esac\nexec {real} "$@"\n')
+    stub.write_text(f'#!/bin/sh\ncase " $* " in *"{when}"*) exit 3 ;; esac\nexec {real} "$@"\n')
     stub.chmod(0o755)
+
+
+def test_the_hook_refuses_when_git_cannot_list_what_is_staged(tmp_path):
+    # gitleaks has passed by then, so this is the formatting half's own refusal.
+    path = hook_path(tmp_path)
+    failing_git(path, " --name-only ")
     code, output = run_hook(tmp_path, path, {"a.py": CODE})
     assert code != 0 and "git could not list what is staged" in output, output
+
+
+def test_the_hook_refuses_when_git_cannot_read_a_staged_file(tmp_path):
+    # Without the file's staged text the formatter would be shown nothing, and nothing is always formatted.
+    path = hook_path(tmp_path)
+    failing_git(path, " show :")
+    code, output = run_hook(tmp_path, path, {"a.py": CODE})
+    assert code != 0 and "git could not read the staged a.py" in output, output
 
 
 def test_the_hook_reads_a_staged_file_whose_name_is_not_ascii(tmp_path):
