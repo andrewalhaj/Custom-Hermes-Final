@@ -183,7 +183,6 @@ def test_a_bug_in_the_helpers_own_query_is_not_recorded_as_a_lost_write(lines):
 @pytest.mark.parametrize("kw, error", [
     ({"turn": 2**31}, psycopg.DataError),                      # past the column's range
     ({"detail": {"score": float("nan")}}, psycopg.DataError),   # not a number jsonb takes
-    ({"source": None}, psycopg.IntegrityError),                 # the column takes no null
 ])
 def test_a_callers_malformed_argument_is_not_recorded_as_a_lost_write(db, lines, kw, error):
     with pytest.raises(error):

@@ -111,11 +111,12 @@ SHOWN_IN_TURN = frozenset()
 
 RESULTS = ("ok", "empty", "failed", "degraded")
 TEXT_LIMIT = 500   # characters kept of any text an event carries (rule L5)
-# What a store that is down, closed or refusing the row raises. A wrong query raises something else and crashes.
-STORE_ERRORS = (psycopg.OperationalError, psycopg.InterfaceError, psycopg.IntegrityError, psycopg.DataError,
-                psycopg.errors.InsufficientPrivilege)
+# What a store raises when it is down or closed, or refuses the row by its row policy. A wrong query or a
+# malformed argument raises something else and crashes.
+STORE_ERRORS = (psycopg.OperationalError, psycopg.errors.InsufficientPrivilege)
 _STATUS = psycopg.pq.TransactionStatus
-OPEN_TRANSACTION = (_STATUS.ACTIVE, _STATUS.INTRANS, _STATUS.INERROR)   # a closed connection is none of these
+# A connection that is only busy with another thread's command is not in this list: its insert waits its turn.
+OPEN_TRANSACTION = (_STATUS.INTRANS, _STATUS.INERROR)
 
 
 class UnknownCode(ValueError):
@@ -124,7 +125,10 @@ class UnknownCode(ValueError):
 
 def redact(text):
     """The recorder's forced redaction: Hermes's redactor with force on, which applies even on a host
-    that switched redaction off (ARCHITECTURE.md section 7). The two wrappers are to use it too."""
+    that switched redaction off (ARCHITECTURE.md section 7). The two wrappers are to use it too.
+
+    It masks the Supabase key formats only in a process where `register()` has handed Hermes the
+    build's patterns; a caller in a process that loads the plugin another way must see to that first."""
     # imported here, so the catalog can be read where Hermes is not installed
     from agent.redact import redact_sensitive_text
 
@@ -143,10 +147,12 @@ def _clean(value):
     return value
 
 
-def _lost(code, lost, source, why):
-    """The local fallback (rule F5): one ERROR line that names the event that did not reach the store."""
+def _lost(code, lost, source, why, error=None):
+    """The local fallback (rule F5): one ERROR line that names the event that did not reach the store, and
+    the type of the error that stopped it under its OpenTelemetry name (rule L3)."""
+    detail = {"lost": lost} if error is None else {"lost": lost, "error.type": type(error).__name__}
     logger.error(json.dumps({"code": code, "source": source, "project": None, "session_id": None, "turn": None,
-                             "result": "failed", "reason": why, "detail": {"lost": lost}}))
+                             "result": "failed", "reason": why, "detail": detail}))
 
 
 def record(conn, code, result, *, source, reason=None, project=None, session_id=None, turn=None, detail=None):
@@ -154,7 +160,7 @@ def record(conn, code, result, *, source, reason=None, project=None, session_id=
 
     `conn` is a psycopg connection in autocommit mode with no transaction open, so that True means the
     row is committed and not waiting on a caller's transaction; or None when the caller has none because
-    the store is down. `detail` holds IDs, counts, scores and hashes as values JSON can carry, never
+    the store is down. `detail` holds IDs, counts, scores and hashes as values JSON and jsonb can carry, never
     content. Every text value, the keys of `detail` among them, is redacted and then cut before it is
     logged or stored. A failure code, or a failed or
     degraded result, is logged at WARNING; any other event at INFO.
@@ -168,9 +174,10 @@ def record(conn, code, result, *, source, reason=None, project=None, session_id=
     - Hermes's redactor cannot be imported (ImportError): `redact.failed`, with the error's type and no
       text from the caller. Nothing of the event is logged or stored;
     - `conn` is None: the event's line is logged, then `events.write_failed`;
-    - the store cannot be reached or refuses the row (STORE_ERRORS): the event's line is logged, then
-      `events.write_failed` with the error's type and SQL state, never its message.
-    Any other error is not caught here: not one the redactor raises, and not one from a wrong query.
+    - the store is down or closed, or its row policy refuses the row (STORE_ERRORS): the event's line is
+      logged, then `events.write_failed` with the error's type and SQL state, never its message.
+    Any other error is not caught here: not one the redactor raises, not one from a wrong query, and not
+    one from an argument the table cannot take, such as a turn past the column's range.
     """
     if code not in CATALOG:
         raise UnknownCode(code)
@@ -184,7 +191,8 @@ def record(conn, code, result, *, source, reason=None, project=None, session_id=
         fields = _clean({"code": code, "source": source, "project": project, "session_id": session_id,
                          "turn": turn, "result": result, "reason": reason, "detail": detail or {}})
     except ImportError as exc:
-        _lost("redact.failed", code, None, type(exc).__name__)   # the source is unredacted here, so it is left out
+        # the source is unredacted here, so it is left out
+        _lost("redact.failed", code, None, "Hermes's redactor could not be imported", exc)
         return False
     failure = code in SEVERITY or result in ("failed", "degraded")
     logger.log(logging.WARNING if failure else logging.INFO, json.dumps(fields))
@@ -200,6 +208,7 @@ def record(conn, code, result, *, source, reason=None, project=None, session_id=
         )
     except STORE_ERRORS as exc:
         # psycopg's message can quote the row, so only the type and the SQL state are kept (rule L5)
-        _lost("events.write_failed", code, fields["source"], f"{type(exc).__name__} {exc.sqlstate or ''}".strip())
+        why = f"SQL state {exc.sqlstate}" if exc.sqlstate else "the store could not be reached"
+        _lost("events.write_failed", code, fields["source"], why, exc)
         return False
     return True
