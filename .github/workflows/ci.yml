@@ -29,8 +29,8 @@ jobs:
           # tests/test_plugin_load.py loads the plugin through Hermes itself. Hermes refuses to build a wheel
           # and its pyproject pins conflict, so: its locked pins, then Hermes editable at the tag's commit,
           # neither resolved again, and each pin checked against its hash in the file. The dev group, installed
-          # next, shares no package with the pins but packaging and pygments; Hermes reads YAML through
-          # ruamel-yaml, which is in its pins.
+          # next, finds every package it shares with the pins already at a version it accepts, so it moves
+          # none of them; Hermes reads YAML through ruamel-yaml, which is in its pins.
           git clone --quiet --depth 1 --branch v0.23.1 https://github.com/NousResearch/hermes-agent "$RUNNER_TEMP/hermes-agent"
           [ "$(git -C "$RUNNER_TEMP/hermes-agent" rev-parse HEAD)" = 3b421578588243f920886e6fe79a6faa87ea026e ] \
             || { echo "tag v0.23.1 no longer points at the pinned commit"; exit 1; }
@@ -231,6 +231,9 @@ jobs:
           sys.exit("\n".join(bad) if bad else 0)
           PY
       - run: python -m pytest -q
+      # The whole environment the tests ran in, Hermes's packages included (8.2). It exits 1 on a known
+      # vulnerability and names the package; a package that is not on the index, as Hermes itself, is skipped.
+      - run: pip-audit
   review:   # the independent review (CONTRIBUTING.md W6); not a required check
     # Only where the secret can be read: not a pull request from a fork, not one Dependabot opened.
     if: >-
