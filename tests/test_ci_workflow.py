@@ -90,6 +90,21 @@ def test_the_dev_tools_are_installed_from_the_pinned_group_before_they_run():
     assert commands.index(install) < commands.index("ruff check .") < commands.index("python -m pytest -q")
 
 
+# The dependency audit (8.2, #5): the plugin declares a package of its own, so the environment is audited.
+
+def test_the_environment_the_tests_ran_in_is_audited_after_them():
+    commands = [s.get("run", "") for s in steps()]
+    assert "pip-audit" in commands   # no arguments: the whole environment, Hermes's packages included
+    assert commands.index("python -m pytest -q") < commands.index("pip-audit")
+
+
+def test_the_audit_tool_is_pinned_with_the_other_dev_tools():
+    import tomllib
+
+    dev = tomllib.loads(CONFIG)["dependency-groups"]["dev"]
+    assert [tool for tool in dev if tool.startswith("pip-audit==")] and all("==" in tool for tool in dev)
+
+
 NOQA_STEP = "no noqa that can silence a protected rule"
 NOQA_CASES = [
     ("clean", {"a.py": CODE}, None),
