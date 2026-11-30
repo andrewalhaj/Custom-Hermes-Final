@@ -96,6 +96,13 @@ def test_a_connection_with_a_transaction_of_its_own_is_refused_before_anything_i
     assert lines() == [] and rows(db) == []
 
 
+def test_a_transaction_opened_on_an_autocommit_connection_is_refused_too(db, lines):
+    with psycopg.connect(db["agent"], autocommit=True) as conn, conn.transaction():
+        with pytest.raises(ValueError, match="transaction"):
+            failures.record(conn, "db.query", "failed", source=AGENT)
+    assert lines() == [] and rows(db) == []
+
+
 # A row that cannot be written (F5)
 
 def test_without_a_connection_the_failure_and_its_lost_write_are_both_in_the_log(lines):
@@ -115,6 +122,31 @@ def test_a_row_the_store_refuses_is_logged_as_a_lost_write_without_the_rows_text
     # psycopg's message can quote the failing row; only the error's type and SQL state are kept (L5)
     assert lost["reason"] == "InsufficientPrivilege 42501" and "private text" not in lost["reason"]
     assert rows(db) == []
+
+
+def test_a_connection_that_has_closed_is_a_lost_write(db, lines):
+    conn = psycopg.connect(db["agent"], autocommit=True)
+    conn.close()
+    assert failures.record(conn, "db.query", "failed", source=AGENT) is False
+    (_, original), (level, lost) = lines()
+    assert original["code"] == "db.query" and (level, lost["code"]) == ("ERROR", "events.write_failed")
+    assert lost["reason"].startswith("OperationalError")
+
+
+class WrongQuery:
+    """A connection whose insert fails the way a bug in the helper's own SQL would."""
+    autocommit = True
+    info = type("Info", (), {"transaction_status": psycopg.pq.TransactionStatus.IDLE})()
+
+    def execute(self, *args):
+        raise psycopg.errors.UndefinedColumn("column does not exist")
+
+
+def test_a_bug_in_the_helpers_own_query_is_not_recorded_as_a_lost_write(lines):
+    # Only what a store that is down or refusing can raise is expected; a wrong query must crash (C4).
+    with pytest.raises(psycopg.errors.UndefinedColumn):
+        failures.record(WrongQuery(), "db.query", "failed", source=AGENT)
+    assert [line["code"] for _, line in lines()] == ["db.query"]
 
 
 # Forced redaction (L4), and the secret-leak test of CONTRIBUTING.md section 8
@@ -189,8 +221,9 @@ class NoRedactor(ImportError):
     """Stands for Hermes's redactor not being importable."""
 
 
-@pytest.mark.parametrize("error", [NoRedactor("agent.redact"), re.error("bad pattern")])
-def test_when_the_redactor_fails_nothing_of_the_event_is_stored_and_the_log_says_so(db, lines, monkeypatch, error):
+def test_when_the_redactor_is_missing_nothing_of_the_event_is_stored_and_the_log_says_so(db, lines, monkeypatch):
+    error = NoRedactor("agent.redact")
+
     def broken(text):
         raise error
 
@@ -204,13 +237,15 @@ def test_when_the_redactor_fails_nothing_of_the_event_is_stored_and_the_log_says
     assert FAKE_BODY not in json.dumps(line) and rows(db) == []
 
 
-def test_an_error_the_helper_does_not_expect_from_the_redactor_is_not_caught(db, lines, monkeypatch):
+@pytest.mark.parametrize("error", [RuntimeError("not expected"), re.error("not expected")])
+def test_an_error_the_helper_does_not_expect_from_the_redactor_is_not_caught(db, lines, monkeypatch, error):
     # Only the two wrappers may catch everything (rule C2). Nothing was written, so nothing leaks.
+    # Hermes v0.23.1 compiles its patterns when they are registered, so its redactor has no pattern error to raise.
     def broken(text):
-        raise RuntimeError("not expected")
+        raise error
 
     monkeypatch.setattr(failures, "redact", broken)
-    with pytest.raises(RuntimeError, match="not expected"):
+    with pytest.raises(type(error), match="not expected"):
         record(db, "judge.error", "failed", reason="text")
     assert lines() == [] and rows(db) == []
 
