@@ -248,10 +248,10 @@ jobs:
           set -e
           # 0 = every file is formatted; 1 = the files listed would change; anything else = ruff failed or is missing
           [ "$rc" -eq 0 ] || { echo "$out"; echo "format check: the formatter exited $rc (1 = the files above are not formatted: run it without --check)"; exit 1; }
-          # A comment that switches the formatter off for a block or a line passes the check above, in a
-          # Python file and in a Markdown file's Python example alike.
+          # A comment that switches the formatter off for a block or a line passes the check above: a Python
+          # comment, in a file or in a Markdown file's example, or an HTML comment before the example.
           set +e
-          git grep -n -E '#[[:space:]]*(fmt:[[:space:]]*(off|skip)|yapf:[[:space:]]*disable)' -- '*.py' '*.md'
+          git grep -n -E '(#|<!--)[[:space:]]*(fmt:[[:space:]]*(off|skip)|yapf:[[:space:]]*disable|blacken-docs:[[:space:]]*off)' -- '*.py' '*.md'
           rc=$?
           set -e
           # 1 = no such comment (pass); 0 = the comments printed above; anything else = git failed

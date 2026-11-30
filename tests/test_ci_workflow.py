@@ -24,6 +24,7 @@ NOQA = "no" + "qa"  # kept apart so the noqa ban does not match this file
 CONFIG = (ROOT / "pyproject.toml").read_text()
 CODE = "x = 1\n"
 FMT = "fm" + "t"  # kept apart so the ban on formatter comments does not match this file
+DOCS = "blacken-" + "docs"  # the same, for the Markdown tool's comment
 
 
 def top(setting):
@@ -396,7 +397,7 @@ FORMAT_CASES = [
         "the other tool's comment in a guide",
         {
             "pyproject.toml": CONFIG,
-            "GUIDE.md": f"# Guide\n\n<!-- blacken-docs:off -->\n```python\nx  =  1\n```\n<!-- blacken-docs:on -->\n",
+            "GUIDE.md": f"# Guide\n\n<!-- {DOCS}:off -->\n```python\nx  =  1\n```\n<!-- {DOCS}:on -->\n",
         },
         "a comment switches the formatter off",
     ),
