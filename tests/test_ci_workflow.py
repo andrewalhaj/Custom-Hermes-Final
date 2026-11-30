@@ -323,13 +323,13 @@ FORMAT_CASES = [
         None,
     ),
     ("a line of 100 characters stays", {"pyproject.toml": CONFIG, "a.py": WIDE}, None),
-    ("a line over 120 is split", {"pyproject.toml": CONFIG, "a.py": TOO_WIDE}, "Would reformat: a.py"),
-    ("no spaces round an operator", {"pyproject.toml": CONFIG, "a.py": "x=1\n"}, "Would reformat: a.py"),
-    ("a nested file", {"pyproject.toml": CONFIG, "a.py": CODE, "pkg/b.py": "x=1\n"}, "Would reformat: pkg/b.py"),
+    ("a line over 120 is split", {"pyproject.toml": CONFIG, "a.py": TOO_WIDE}, "--> a.py:"),
+    ("no spaces round an operator", {"pyproject.toml": CONFIG, "a.py": "x=1\n"}, "--> a.py:"),
+    ("a nested file", {"pyproject.toml": CONFIG, "a.py": CODE, "pkg/b.py": "x=1\n"}, "--> pkg/b.py:"),
     (
         "a test file",
         {"pyproject.toml": CONFIG, "tests/test_c.py": "def f( a ):\n    return a\n"},
-        "Would reformat: tests/test_c.py",
+        "--> tests/test_c.py:",
     ),
     (
         "a block switched off",
@@ -349,6 +349,16 @@ FORMAT_CASES = [
     (
         "the word in prose",
         {"pyproject.toml": CONFIG, "a.py": '"""Ruff can skip a line, and a format can be off."""\n'},
+        None,
+    ),
+    (
+        "a Python example in a guide",
+        {"pyproject.toml": CONFIG, "a.py": CODE, "GUIDE.md": "# Guide\n\n```python\nx=1\n```\n"},
+        "--> GUIDE.md:",
+    ),
+    (
+        "a formatted example in a guide",
+        {"pyproject.toml": CONFIG, "GUIDE.md": "# Guide\n\n```python\nx = 1\n```\n"},
         None,
     ),
 ]
