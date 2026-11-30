@@ -692,7 +692,7 @@ def test_the_allow_list_admits_only_the_boundary_wrapper_by_its_qualified_name(t
     # The boundary wrapper wraps each function Hermes calls (ARCHITECTURE.md section 2), so it is a decorator
     # with the handler in an inner function; a method of the same name in a class is not the wrapper.
     script = step_script(HANDLER_STEP)
-    assert f'ALLOWED = {{"{BOUNDARY}"}}' in script  # the job wrapper joins it when it is written (C2)
+    assert f'ALLOWED = {{"{BOUNDARY}"}}' in script  # the job wrapper joins it when it is written
     decorator = (
         "def boundary(fn):\n    def contain(*a):\n        try:\n            return fn(*a)\n"
         "        except BaseException:\n            raise\n    return contain\n"
