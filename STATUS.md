@@ -1,102 +1,62 @@
 # Status
 
-What is built, what is applied where, and what comes next. The rules and the design are in
-[CONTRIBUTING.md](CONTRIBUTING.md), [ARCHITECTURE.md](ARCHITECTURE.md) and [OPERATIONS.md](OPERATIONS.md);
-those three describe the whole design, including parts that are not built yet, and say nothing about
-progress. This file is the only place that does.
+For each section of [CONTRIBUTING.md](CONTRIBUTING.md), [ARCHITECTURE.md](ARCHITECTURE.md) and
+[OPERATIONS.md](OPERATIONS.md): what is done and what is left. Nothing else belongs here. The three guides
+describe the whole design and say nothing about progress; this file is the only place that does.
 
-Update this file in the pull request that changes what it says. Issue and pull request numbers here are
-this repository's. No secrets and no deployment identifiers go in it.
+Update it in the pull request that changes what it says. Issue numbers here are this repository's. No
+secrets and no deployment identifiers go in it.
 
 Last updated: 2026-11-29.
 
-## Milestones
+## ARCHITECTURE.md
 
-| # | Milestone | State |
+| Section | Done | Left |
 |---|---|---|
-| 1 | One explicit fact saved and recalled in a new Hermes session, with a named failure visible to the user and the operator when the store is unavailable | In progress |
-| 2 | Extraction, reranking, the guard hooks and deployment to an agent host, each as its own change | Not started |
+| 1. Overview: one plugin, loaded twice | `custom_build/` with its manifest and a `register()` that registers nothing; CI loads it through Hermes v0.23.1 (#61) | Everything `register()` is to register: the hooks, the skills, the redaction patterns, the memory provider. The `kind: standalone` and provider-loader load tests (#62) |
+| 2. The memory-provider contract | Nothing | All of it |
+| 3. Retrieval (3.1 to 3.8) | Nothing | All of it: embedding, the write path, retrieval, delivery, the defaults, the eval set |
+| 4.1 Design rules | Followed by the two migrations that exist | Applies to each later migration |
+| 4.2 Schema | `facts` with explicit facts only (`id`, `body`, `basis`, `project`, `source`, `session_id`, `created_at`); `events` in full, without its two indexes; `schema_level` (#7) | On `facts`: the hash, kind, origin, turn, vector, search text and lifecycle columns, and its indexes. `transcript_chunks`. The two `events` indexes. The two search functions |
+| 4.3 Access and migrations | Schema not exposed through the Data API. `memory_agent`: select and insert on facts and events, each insert only under the login's own name; select on the level (#7, #25). Row level security on every table. The store level, set by each migration, with its test | Updates on `facts` for the lifecycle. `memory_maintenance`, retention and its cron job. The viewer role. The `set role` question (#70) |
+| 5. Guards (5.1 to 5.6) | Nothing | All of it: the four guards, the startup check, the heartbeat's bypass check |
+| 6.1 The failure catalog | The catalog with every code, a severity for each failure code, and `SHOWN_IN_TURN` (empty); a test holds it to the guide's table (#61) | The recording helper (#67). The boundary wrapper and the job wrapper (#68). The test that every handler emits a catalog code (#5) |
+| 6.2 Where a failure appears | The `events` table (#7) | Writing to `errors.log` and to `events` (#67). The notice in the turn. The daily failure report (#69) |
+| 6.3 Absence checks | Nothing | The job-health check and the heartbeat (#69) |
+| 7. Logging | Nothing of the build's own | The Supabase key patterns, forced redaction and the one helper (#67). Redaction of what is sent off the host, with the code that sends it |
 
-### Milestone 1, piece by piece
+## CONTRIBUTING.md
 
-| Piece | State | Where |
+Sections 1 to 7 and 9 are rules and reference: there is nothing in them to build. Section 8 is the part
+with work in it.
+
+| Section 8 guard | Done | Left |
 |---|---|---|
-| The store's tables and the agent role | Built and applied | #7, #25 |
-| The failure catalog | Built | #61 |
-| The recording helper with forced redaction | Not built | #67 |
-| A memory provider that saves and recalls one explicit fact | Not built | no issue yet |
-| The named failure shown in the turn when the store is down | Not built | no issue yet; needs #67 |
+| Lint over the whole repository | In CI, with its probes | Nothing |
+| Broad-handler check | In CI | A decision on how it names the wrappers (#53) |
+| Suppression ban | In CI | Nothing |
+| Tests in CI | In CI, with a throwaway Postgres 17 and Hermes v0.23.1 | Nothing |
+| Independent review on every pull request | In CI, not a required check | Three edge cases of the summary's size cap (#44) |
+| Actions pinned to a commit | Tested | Nothing |
+| Instruction-file contract | Tested | Nothing |
+| Plugin validation | Doctor, and the ordinary load with two failing cases (#61) | The `kind: standalone` case and the provider-loader load, which cannot fail until the plugin has a memory provider (#62) |
+| Failure-catalog test | The catalog is held to the guide (#61) | Over handlers, once a handler exists (#5) |
+| Secret-leak test | Nothing | All of it, with the recording helper (#5, #67) |
+| Secret scan | Pre-commit hook and CI | Nothing |
+| Branch protection on `main` (8.1) | On | Nothing |
+| Allow-list `.gitignore` | Tested in both directions | Nothing |
+| Separate database roles | `memory_agent`, with its refusals tested (#7) | The maintenance role. Two refusals on `schema_level` and the missing-database check (#57) |
+| Dependency audit (8.2) | Nothing | `pip-audit`, and Hermes's pins with hashes (#5, #63) |
 
-## What is built
+## OPERATIONS.md
 
-### Repository checks (CONTRIBUTING.md section 8)
-
-In place and running in CI on every pull request: the lint and its probes, the broad-handler check, the
-suppression ban, the tests, the secret scan, pinned actions, the instruction-file contract, the allow-list
-`.gitignore`, and the independent review job. Branch protection on `main` is on.
-
-Not in place yet:
-
-| Guard | Waits on | Issue |
+| Section | Done | Left |
 |---|---|---|
-| Failure-catalog test over handlers | The first handler that emits a code | #5 |
-| Secret-leak test | The recording helper | #5, #67 |
-| Dependency audit | A maintainer's decision; Hermes's pins are installed without hashes | #5, #63 |
-| The `kind: standalone` case of the plugin load test | A memory provider: until the plugin defines one, Hermes reads it as standalone with or without the line, so the case cannot fail | #62 |
-| The memory-provider loader half of the plugin load test | A memory provider | #62 |
-| Separate database role for maintenance | The retention migration | no issue yet |
-
-### The memory store (ARCHITECTURE.md section 4)
-
-- `migrations/0001_memory_store.sql` (#7): the `memory` schema; `facts` holding explicit facts only, with no
-  vectors; `events` without its two indexes; `schema_level`; the group role `memory_agent`, which reads and
-  inserts and nothing else, and inserts events only under its own login's name.
-- `migrations/0002_memory_facts_own_source.sql` (#25): facts are inserted only under the login's own name
-  too. The store level is 2.
-
-Not built, each to arrive as a forward migration with the code that uses it: vectors and the search
-functions, the fact lifecycle columns, session chunks, the two `events` indexes, `memory_maintenance` and
-retention, and the viewer role.
-
-### The plugin (ARCHITECTURE.md sections 1, 6 and 7)
-
-- `custom_build/` exists with a manifest and a `register()` that registers nothing (#61).
-- `custom_build/failures.py` holds the catalog of ARCHITECTURE.md 6.1: every code, a severity for each
-  failure code, and `SHOWN_IN_TURN`, which is empty because no code that runs in a turn is written.
-  `tests/test_failures.py` holds the catalog to the guide's table.
-- CI installs Hermes v0.23.1 and loads the plugin through it.
-
-Not built:
-
-| Part | Issue |
-|---|---|
-| The recording helper, forced redaction, and the Supabase key patterns | #67 |
-| The boundary wrapper and the job wrapper | #68 |
-| The daily failure report, the job-health check and the heartbeat | #69 |
-| The memory provider, retrieval, extraction, the digest and the judge (sections 2 and 3) | no issue yet |
-| The four guards and the startup check (section 5) | no issue yet |
-| Redaction of what is sent off the host | arrives with the code that sends it |
-
-## What is applied and deployed
-
-| Thing | State |
-|---|---|
-| Migrations `0001` and `0002` | Applied to the Supabase project on 2026-11-29; the store level there is 2 and both tables are empty (#13) |
-| The previous build's store on that project | Removed on 2026-11-29, after an export kept by the maintainer (#13) |
-| A login for an agent host in `memory_agent` | None yet |
-| The plugin on an agent host | Not deployed. No host runs this repository's build |
-| Scheduled jobs (OPERATIONS.md section 4) | None |
-
-## Open decisions
-
-| Decision | Issue |
-|---|---|
-| Whether a login may write rows as `memory_agent` through `set role` | #70 |
-| Whether the handler check stays tied to the attribute's name | #53 |
-| Whether Hermes's pins are installed with hashes | #63 |
-
-## Known gaps in the guides
-
-- ARCHITECTURE.md 4.3 and OPERATIONS.md section 7 mix this repository's migration numbers with the
-  previous repository's (#56).
-- Two refusals on `schema_level` and the missing-database check have no test (#57).
+| 1. Deployment values | Nothing | All of them |
+| 2. Where it runs | Nothing | No host runs this repository's build |
+| 3. Machine setup | Nothing | All of it, including a login in `memory_agent` for each agent host |
+| 4. Scheduled jobs | Nothing | All of them (#69 for the report, the job-health check and the heartbeat) |
+| 5. Upgrading Hermes | Hermes v0.23.1 pinned in CI from its own lock file (#61) | Nothing until the next Hermes version |
+| 6. Plugins from outside this repository | Nothing | Nothing is installed anywhere yet |
+| 7. Applying a migration | `0001` and `0002` applied to the Supabase project on 2026-11-29; the store level there is 2 (#13) | Each later migration, after its pull request merges |
+| 8. Deploying to an agent host | Nothing | `scripts/deploy.py` and the first deployment |
