@@ -97,9 +97,9 @@ def test_a_connection_with_a_transaction_of_its_own_is_refused_before_anything_i
 
 
 def test_a_transaction_opened_on_an_autocommit_connection_is_refused_too(db, lines):
-    with psycopg.connect(db["agent"], autocommit=True) as conn, conn.transaction():
-        with pytest.raises(ValueError, match="transaction"):
-            failures.record(conn, "db.query", "failed", source=AGENT)
+    with (psycopg.connect(db["agent"], autocommit=True) as conn, conn.transaction(),
+          pytest.raises(ValueError, match="transaction")):
+        failures.record(conn, "db.query", "failed", source=AGENT)
     assert lines() == [] and rows(db) == []
 
 

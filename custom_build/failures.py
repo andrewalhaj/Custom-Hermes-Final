@@ -8,7 +8,6 @@ in ARCHITECTURE.md 6.1, and tests/test_record.py drives each handler here to the
 
 import json
 import logging
-import re
 
 import psycopg
 from psycopg.types.json import Jsonb
@@ -112,6 +111,11 @@ SHOWN_IN_TURN = frozenset()
 
 RESULTS = ("ok", "empty", "failed", "degraded")
 TEXT_LIMIT = 500   # characters kept of any text an event carries (rule L5)
+# What a store that is down, closed or refusing the row raises. A wrong query raises something else and crashes.
+STORE_ERRORS = (psycopg.OperationalError, psycopg.InterfaceError, psycopg.IntegrityError, psycopg.DataError,
+                psycopg.errors.InsufficientPrivilege)
+_STATUS = psycopg.pq.TransactionStatus
+OPEN_TRANSACTION = (_STATUS.ACTIVE, _STATUS.INTRANS, _STATUS.INERROR)   # a closed connection is none of these
 
 
 class UnknownCode(ValueError):
@@ -129,7 +133,7 @@ def redact(text):
 
 def _clean(value):
     """Text redacted and then cut, in that order (rule L4); a mapping's keys and values and a list's items
-    walked; the rest as it is."""
+    walked; the rest as it is. Two keys that are the same once redacted and cut become one."""
     if isinstance(value, str):
         return redact(value)[:TEXT_LIMIT]
     if isinstance(value, dict):
@@ -148,24 +152,25 @@ def _lost(code, lost, source, why):
 def record(conn, code, result, *, source, reason=None, project=None, session_id=None, turn=None, detail=None):
     """Log one JSON line and write the matching memory.events row; return True when the row was written.
 
-    `conn` is a psycopg connection in autocommit mode, so that True means the row is committed and not
-    waiting on a caller's transaction; or None when the caller has none because the store is down.
-    `detail` holds IDs, counts, scores and hashes, never content. Every text value, the keys of `detail`
-    among them, is redacted and then cut before it is logged or stored. A failure code, or a failed or
+    `conn` is a psycopg connection in autocommit mode with no transaction open, so that True means the
+    row is committed and not waiting on a caller's transaction; or None when the caller has none because
+    the store is down. `detail` holds IDs, counts, scores and hashes as values JSON can carry, never
+    content. Every text value, the keys of `detail` among them, is redacted and then cut before it is
+    logged or stored. A failure code, or a failed or
     degraded result, is logged at WARNING; any other event at INFO.
 
     Raises, before anything is logged or written: UnknownCode for a code outside the catalog, and
-    ValueError for an unknown result or a connection that is not in autocommit mode. Each is a bug in
-    the caller.
+    ValueError for an unknown result, a connection that is not in autocommit mode, or one with a
+    transaction open. Each is a bug in the caller.
 
     Returns False in these three cases. The caller gets the same False for each; a reader of the log
     tells them apart by the code of the ERROR line:
-    - the redactor is missing or raises a pattern error (ImportError, re.error): `redact.failed`, with the
-      error's type and no text from the caller. Nothing of the event is logged or stored;
+    - Hermes's redactor cannot be imported (ImportError): `redact.failed`, with the error's type and no
+      text from the caller. Nothing of the event is logged or stored;
     - `conn` is None: the event's line is logged, then `events.write_failed`;
-    - the store fails or refuses the insert (psycopg.Error): the event's line is logged, then
+    - the store cannot be reached or refuses the row (STORE_ERRORS): the event's line is logged, then
       `events.write_failed` with the error's type and SQL state, never its message.
-    Any other error is not caught here.
+    Any other error is not caught here: not one the redactor raises, and not one from a wrong query.
     """
     if code not in CATALOG:
         raise UnknownCode(code)
@@ -173,10 +178,12 @@ def record(conn, code, result, *, source, reason=None, project=None, session_id=
         raise ValueError(f"result must be one of {RESULTS}, not {result!r}")
     if conn is not None and not conn.autocommit:
         raise ValueError("record needs a connection in autocommit mode, so that its row does not wait on a transaction")
+    if conn is not None and conn.info.transaction_status in OPEN_TRANSACTION:
+        raise ValueError("record needs a connection with no transaction open, so that its row is committed at once")
     try:
         fields = _clean({"code": code, "source": source, "project": project, "session_id": session_id,
                          "turn": turn, "result": result, "reason": reason, "detail": detail or {}})
-    except (ImportError, re.error) as exc:
+    except ImportError as exc:
         _lost("redact.failed", code, None, type(exc).__name__)   # the source is unredacted here, so it is left out
         return False
     failure = code in SEVERITY or result in ("failed", "degraded")
@@ -191,7 +198,7 @@ def record(conn, code, result, *, source, reason=None, project=None, session_id=
             (fields["source"], fields["project"], fields["session_id"], fields["turn"], code, result,
              fields["reason"], Jsonb(fields["detail"])),
         )
-    except psycopg.Error as exc:
+    except STORE_ERRORS as exc:
         # psycopg's message can quote the row, so only the type and the SQL state are kept (rule L5)
         _lost("events.write_failed", code, fields["source"], f"{type(exc).__name__} {exc.sqlstate or ''}".strip())
         return False
