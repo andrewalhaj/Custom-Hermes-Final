@@ -903,6 +903,13 @@ def test_a_pin_that_was_moved_fails_and_names_both_versions(tmp_path):
     assert code == 1 and f"pytest: pinned 0.0.1, installed {INSTALLED_PYTEST}" in output
 
 
+def test_a_moved_pin_written_as_the_real_file_writes_it_fails_too(tmp_path):
+    # Every line of the real file has a marker and hash lines; a check that skipped such lines would pass it whole.
+    pins = "pytest==0.0.1 ; python_full_version >= '3.14' \\\n    --hash=sha256:" + "0" * 64 + " \\\n    --hash=sha256:" + "1" * 64 + "\n"
+    code, output = run_pins_step(tmp_path, pins)
+    assert code == 1 and f"pytest: pinned 0.0.1, installed {INSTALLED_PYTEST}" in output
+
+
 def test_a_pin_that_is_not_installed_fails(tmp_path):
     code, output = run_pins_step(tmp_path, "no-such-package-here==1.0\n")
     assert code == 1 and "no-such-package-here: pinned 1.0, not installed" in output
