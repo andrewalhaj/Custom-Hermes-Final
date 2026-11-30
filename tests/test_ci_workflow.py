@@ -684,29 +684,32 @@ def test_handler_check(tmp_path, label, files, expect):
     check(tmp_path, step_script(HANDLER_STEP), files, expect)
 
 
-def test_the_allow_list_admits_only_a_named_wrapper_by_its_qualified_name(tmp_path):
+FAILURE_MODULE = "custom_build/failures.py"
+BOUNDARY = f"{FAILURE_MODULE}:boundary.contain"  # the function that holds the boundary wrapper's handler
+
+
+def test_the_allow_list_admits_only_the_boundary_wrapper_by_its_qualified_name(tmp_path):
     # The boundary wrapper wraps each function Hermes calls (ARCHITECTURE.md section 2), so it is a decorator
-    # whose inner function holds the handler; a method of the same name in a class is not the wrapper.
+    # with the handler in an inner function; a method of the same name in a class is not the wrapper.
     script = step_script(HANDLER_STEP)
-    assert "ALLOWED = set()" in script  # empty until the failure module's two wrappers exist (C2)
-    script = script.replace("ALLOWED = set()", 'ALLOWED = {"pkg/failures.py:boundary.wrapped"}')
+    assert f'ALLOWED = {{"{BOUNDARY}"}}' in script  # the job wrapper joins it when it is written (C2)
     decorator = (
-        "def boundary(fn):\n    def wrapped(*a):\n        try:\n            return fn(*a)\n"
-        "        except BaseException:\n            raise\n    return wrapped\n"
+        "def boundary(fn):\n    def contain(*a):\n        try:\n            return fn(*a)\n"
+        "        except BaseException:\n            raise\n    return contain\n"
     )
-    check(tmp_path, script, {"pkg/failures.py": decorator}, None)
+    check(tmp_path, script, {FAILURE_MODULE: decorator}, None)
     method = "class Other:\n    def boundary(self):\n        try:\n            x = 1\n        except Exception:\n            raise\n"
     check(
         tmp_path / "method",
         script,
-        {"pkg/failures.py": decorator + method},
-        "broad handler outside the wrappers: pkg/failures.py:12 in Other.boundary",
+        {FAILURE_MODULE: decorator + method},
+        f"broad handler outside the wrappers: {FAILURE_MODULE}:12 in Other.boundary",
     )
     check(
         tmp_path / "elsewhere",
         script,
-        {"pkg/other.py": decorator},  # the same name in another file is not it
-        "broad handler outside the wrappers: pkg/other.py:5 in boundary.wrapped",
+        {"custom_build/other.py": decorator},  # the same name in another file is not it
+        "broad handler outside the wrappers: custom_build/other.py:5 in boundary.contain",
     )
 
 
