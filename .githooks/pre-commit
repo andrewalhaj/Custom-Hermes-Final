@@ -1,5 +1,5 @@
 #!/bin/sh
-# Refuse a commit that carries a secret (CONTRIBUTING.md sections 4.4 and 8, rule W13).
+# Refuse a commit that carries a secret, or a file the formatter would change.
 # Fails closed: without gitleaks, or when gitleaks reports an error, nothing is committed.
 command -v gitleaks >/dev/null 2>&1 || {
     echo "pre-commit: gitleaks is not installed, so nothing was scanned; see CONTRIBUTING.md 4.4" >&2
@@ -19,5 +19,54 @@ fi
 rm -f "$errors"
 if [ "$code" -ne 0 ]; then
     echo "pre-commit: gitleaks found a secret in what is staged (above, redacted); nothing was committed" >&2
+    exit "$code"
 fi
-exit "$code"
+
+# Formatting, as CI checks it, so an unformatted file is caught here and not after a push. Like the scan, it
+# fails closed: without ruff nothing was checked.
+command -v ruff >/dev/null 2>&1 || {
+    echo "pre-commit: ruff is not installed, so the formatting was not checked; install the version pinned in pyproject.toml" >&2
+    exit 1
+}
+# What is staged is what the commit will hold. The file on disk can differ from it either way: fixed and not
+# added again, or changed after it was added.
+staged=$(mktemp) || exit 1
+blob=$(mktemp) || exit 1
+why=$(mktemp) || exit 1
+# quotePath off: git otherwise prints a name that is not ASCII quoted and escaped, which is no path to read.
+git -c core.quotePath=false diff --cached --name-only --diff-filter=ACMR -- '*.py' '*.md' >"$staged" || {
+    rm -f "$staged" "$blob" "$why"
+    echo "pre-commit: git could not list what is staged; nothing was committed" >&2
+    exit 1
+}
+unformatted=0
+while IFS= read -r file; do
+    git show ":$file" >"$blob" || {
+        rm -f "$staged" "$blob" "$why"
+        echo "pre-commit: git could not read the staged $file; nothing was committed" >&2
+        exit 1
+    }
+    # Reading from standard input, ruff does not print the file's name, so the hook does.
+    ruff format --check --no-cache --stdin-filename "$file" - <"$blob" >/dev/null 2>"$why"
+    code=$?
+    # 0 = formatted; 1 = it would change; anything else = ruff could not read it
+    case "$code" in
+        0) ;;
+        1)
+            echo "pre-commit: not formatted: $file" >&2
+            unformatted=1
+            ;;
+        *)
+            cat "$why" >&2   # ruff's own account: a syntax error with its line, or a broken configuration
+            rm -f "$staged" "$blob" "$why"
+            echo "pre-commit: ruff format exited $code on the staged $file; nothing was committed" >&2
+            exit 1
+            ;;
+    esac
+done <"$staged"
+rm -f "$staged" "$blob" "$why"
+if [ "$unformatted" -ne 0 ]; then
+    echo "pre-commit: run ruff format . and add the files above again; nothing was committed" >&2
+    exit 1
+fi
+exit 0
