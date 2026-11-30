@@ -284,6 +284,13 @@ jobs:
                   bad += [f"{key}: {glob}: {c}" for glob, codes in section.get(key, {}).items() for c in codes if covers(c)]
           sys.exit("\n".join(bad) if bad else 0)
           PY
+      - name: custom_build type-checks under pyright strict
+        shell: bash
+        run: |
+          # Hermes is installed editable, through an import hook pyright cannot follow, so pyright is given
+          # the checkout itself. Without it every import from Hermes is an error.
+          command -v pyright >/dev/null || { echo "type check: pyright is not installed"; exit 1; }
+          PYTHONPATH="$RUNNER_TEMP/hermes-agent" pyright
       - run: python -m pytest -q
       # The whole environment the tests ran in, Hermes's packages included (8.2). It exits 1 on a known
       # vulnerability and names the package; a package that is not on the index, as Hermes itself, is skipped.

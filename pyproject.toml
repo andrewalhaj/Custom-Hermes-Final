@@ -1,5 +1,16 @@
 [dependency-groups]
-dev = ["ruff==0.17.4", "pytest==9.2.0", "pyyaml==6.0.3", "psycopg[binary]==3.3.9", "pip-audit==2.10.1"]
+dev = ["ruff==0.17.4", "pytest==9.2.0", "pyyaml==6.0.3", "psycopg[binary]==3.3.9", "pip-audit==2.10.1", "pyright==1.1.414"]
+
+# Strict, over the plugin only. A comment cannot silence it: CI refuses one, and pyright reads none.
+[tool.pyright]
+include = ["custom_build"]
+pythonVersion = "3.14"
+typeCheckingMode = "strict"
+enableTypeIgnoreComments = false
+reportUnnecessaryTypeIgnoreComment = "error"
+# Hermes ships no stubs and no py.typed marker. With this off, pyright reads the hints in Hermes's own source,
+# so a call the plugin makes into Hermes is still checked against the signature Hermes has.
+reportMissingTypeStubs = false
 
 # The width `ruff format` uses, for Python files and the Python examples in Markdown. CI fails on anything it would change.
 [tool.ruff]
