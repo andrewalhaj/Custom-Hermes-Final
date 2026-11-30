@@ -796,7 +796,22 @@ def test_every_pin_carries_a_hash_but_the_git_url_that_no_runner_installs():
     unhashed = [line for line in pins.splitlines() if line and not line.startswith(("#", " ")) and not hashed(line)]
     # A git URL cannot carry a hash, and pip refuses one under --require-hashes; it reads the line only where
     # its marker is true, which is on Android, so there the install fails and says so.
-    assert [line for line in unhashed if not re.search(r" @ git\+\S+ ; .*sys_platform == 'android'", line)] == []
+    assert [line for line in unhashed if not android_only_git_url(line)] == []
+
+
+def android_only_git_url(line):
+    """True for a git URL whose marker ends by limiting it to Android, so no runner reads the line."""
+    return bool(re.search(r" @ git\+\S+ ; (?:(?! or ).)* and sys_platform == 'android'$", line.strip()))
+
+
+@pytest.mark.parametrize("line", [
+    "foo @ git+https://example.com/foo@abc ; python_full_version >= '3.14' and sys_platform == 'linux'",
+    "foo @ git+https://example.com/foo@abc ; sys_platform == 'android' or sys_platform == 'linux'",
+    "foo @ git+https://example.com/foo@abc",
+    "foo==1.0 ; python_full_version >= '3.14' and sys_platform == 'android'",
+])
+def test_a_line_a_runner_would_read_is_not_exempt_from_the_hash_check(line):
+    assert not android_only_git_url(line)
 
 
 def hashed(line):
