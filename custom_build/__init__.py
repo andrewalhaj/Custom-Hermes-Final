@@ -1,13 +1,67 @@
-"""custom_build: one Hermes plugin (ARCHITECTURE.md section 1).
+"""custom_build: one Hermes plugin, which Hermes loads twice (ARCHITECTURE.md section 1).
 
-So far it holds the failure module (`failures`) and the settings (`settings`), and `register()` hands
-Hermes the key formats its redactor does not cover.
+`register()` runs under both loads: the ordinary one, from `plugins.enabled`, and the memory-provider
+one, from `memory.provider`. Both hand Hermes the key formats its redactor does not cover, so the
+provider never writes without them; only the provider load registers the provider. The package also
+holds the failure module (`failures`) and the settings (`settings`).
 """
+
+from agent.memory_provider import MemoryProvider
+
+from . import failures, settings
 
 # Supabase API key formats (ARCHITECTURE.md section 7; rule L4).
 REDACTION_PATTERNS = (r"sb_secret_[A-Za-z0-9_-]{20,}", r"sb_publishable_[A-Za-z0-9_-]{20,}")
+# What a turn is told when prefetch() crashed. It says the notes are unknown, so that the turn does not
+# read a crash as "nothing found".
+RECALL_CRASHED = (
+    "Recall failed (unhandled): memory could not be searched this turn, so its notes are unknown, not empty."
+)
+
+
+def _read_settings():
+    """The machine's name and the store's connection string, or settings.Unusable, as `settings.read` gives them."""
+    # The provider load's own context forwards registration calls only and has no `get_config`, so the
+    # settings are read through a full context, built the way Hermes builds the one it forwards them to.
+    from hermes_cli.plugins import PluginContext, PluginManifest, get_plugin_manager
+
+    return settings.read(PluginContext(PluginManifest(name="custom_build", key="custom_build"), get_plugin_manager()))
+
+
+class CustomBuildProvider(MemoryProvider):
+    """The memory provider Hermes selects with `memory.provider`.
+
+    A skeleton: it recalls nothing and offers no tools, and every method not defined here is Hermes's
+    default. Each method Hermes calls goes through the boundary wrapper, so an unexpected exception is
+    recorded as `unhandled`; prefetch() then returns RECALL_CRASHED, and any other method raises it again.
+    """
+
+    @property
+    def name(self) -> str:
+        return "custom_build"
+
+    @failures.boundary(_read_settings)
+    def is_available(self) -> bool:
+        return True
+
+    @failures.boundary(_read_settings)
+    def initialize(self, session_id: str, **kwargs) -> None:
+        """Nothing to set up yet."""
+
+    @failures.boundary(_read_settings, note=RECALL_CRASHED)
+    def prefetch(self, query: str, *, session_id: str = "") -> str:
+        """The recalled notes for the coming turn: none yet, which Hermes takes as the empty string."""
+        return ""
+
+    @failures.boundary(_read_settings)
+    def get_tool_schemas(self) -> list:
+        return []
 
 
 def register(ctx) -> None:
     """Called by Hermes on each load of the plugin."""
     ctx.register_redaction_patterns(REDACTION_PATTERNS)
+    # Only the provider load's context has no `state`. Looked for on the class: reading it from the
+    # ordinary load's context would build the plugin's state store as a side effect.
+    if not hasattr(type(ctx), "state"):
+        ctx.register_memory_provider(CustomBuildProvider())
