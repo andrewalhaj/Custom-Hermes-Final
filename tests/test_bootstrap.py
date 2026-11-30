@@ -279,21 +279,41 @@ def test_a_banned_instruction_file_fails(path):
 
 # The three guides are instructions and playbooks only; what is built, applied and planned is in STATUS.md (#73).
 STATUS_FILE = "STATUS.md"
-STATUS_MARK = "**Status.**"
+# A paragraph, list item or quote that opens with a bold "Status" label: **Status.**, **Status:**, **Status**.
+STATUS_LABEL = re.compile(r"\s*(?:[-*+]\s+|\d+\.\s+|>\s*)*\*\*Status\b[.:]?\*\*", re.IGNORECASE)
 
 
 def status_paragraphs(text):
-    return [line[:40] for line in text.splitlines() if line.lstrip().startswith(STATUS_MARK)]
+    return [line.strip()[:40] for line in text.splitlines() if STATUS_LABEL.match(line)]
 
 
-def test_a_status_paragraph_is_found():
-    # The failing case for the test below.
-    assert status_paragraphs("Intro.\n\n**Status.** Built.\n\nNo status here.\n") == ["**Status.** Built."]
+@pytest.mark.parametrize("line", [
+    "**Status.** Built.",
+    "**Status:** built",
+    "**Status** built",
+    "- **Status.** Built.",
+    "3. **Status.** Built.",
+    "> **Status.** Built.",
+    "   **status.** built",
+])
+def test_a_status_paragraph_is_found(line):
+    # The failing cases for test_a_guide_holds_no_status_paragraph.
+    assert status_paragraphs(f"Intro.\n\n{line}\n\nNo status here.\n") == [line.strip()]
+
+
+@pytest.mark.parametrize("line", ["The status of a job is in `events`.", "**Statusline.** Not a label.", "A `**Status.**` in code."])
+def test_a_line_that_only_mentions_status_is_not_one(line):
+    assert status_paragraphs(line) == []
 
 
 @pytest.mark.parametrize("guide", GUIDES)
 def test_a_guide_holds_no_status_paragraph(guide):
     assert status_paragraphs((ROOT / guide).read_text(encoding="utf-8")) == []
+
+
+def test_the_status_file_exists():
+    # The pointer tests below only look for the link's text.
+    assert (ROOT / STATUS_FILE).is_file()
 
 
 def points_to_status(text):
