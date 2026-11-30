@@ -1,5 +1,5 @@
 #!/bin/sh
-# Refuse a commit that carries a secret (CONTRIBUTING.md sections 4.4 and 8, rule W13).
+# Refuse a commit that carries a secret, or a file the formatter would change.
 # Fails closed: without gitleaks, or when gitleaks reports an error, nothing is committed.
 command -v gitleaks >/dev/null 2>&1 || {
     echo "pre-commit: gitleaks is not installed, so nothing was scanned; see CONTRIBUTING.md 4.4" >&2
@@ -19,5 +19,21 @@ fi
 rm -f "$errors"
 if [ "$code" -ne 0 ]; then
     echo "pre-commit: gitleaks found a secret in what is staged (above, redacted); nothing was committed" >&2
+    exit "$code"
 fi
-exit "$code"
+
+# Formatting, as CI checks it, so an unformatted file is caught here and not after a push. Like the scan, it
+# fails closed: without ruff nothing was checked. It reads the working tree, not what is staged, so a file
+# changed after `git add` is judged as it now stands.
+command -v ruff >/dev/null 2>&1 || {
+    echo "pre-commit: ruff is not installed, so the formatting was not checked; install the version pinned in pyproject.toml" >&2
+    exit 1
+}
+out=$(ruff format --check --no-cache . 2>&1)
+code=$?
+if [ "$code" -ne 0 ]; then
+    echo "$out" >&2
+    echo "pre-commit: ruff format exited $code (1 = the files above are not formatted: run ruff format .); nothing was committed" >&2
+    exit 1
+fi
+exit 0
