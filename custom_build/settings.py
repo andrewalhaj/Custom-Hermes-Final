@@ -1,0 +1,57 @@
+"""The build's settings (ARCHITECTURE.md section 5.5; rule C3).
+
+Two so far: the machine's name and the store's connection string. Each other setting arrives with the
+code that reads it. This module reads and checks; it records nothing and opens no connection.
+"""
+
+import psycopg
+from agent.secret_scope import get_secret
+
+# In the profile's config.yaml, under plugins.entries.custom_build.settings.
+MACHINE_NAME = "machine_name"
+# A secret, in the profile's .env.
+DATABASE_URL = "CUSTOM_BUILD_DATABASE_URL"
+
+
+class Unusable(Exception):
+    """One or both settings are missing or unusable.
+
+    `names` lists each as a person sets it; `code` is the catalog code the caller records. The message
+    holds the code and the names, never a setting's value.
+    """
+
+    def __init__(self, code, names):
+        super().__init__(f"{code}: {', '.join(names)}")
+        self.code, self.names = code, names
+
+
+def _is_text(value):
+    """Text with more than whitespace in it. YAML reads an unquoted number or date as something else."""
+    return isinstance(value, str) and bool(value.strip())
+
+
+def read(ctx):
+    """The machine's name and the store's connection string, as Hermes v0.23.1 gives them to a plugin.
+
+    `ctx` is the context Hermes passes to `register()`. The name comes from its `get_config`; the
+    connection string from Hermes's `get_secret`, which reads the profile's `.env` as the `hermes`
+    command loaded it into the process, or a variable the service set.
+
+    Raises Unusable, with code `config.missing` and the name of each setting at fault, when the machine's
+    name or the connection string is not set, is not text or is blank, or when PostgreSQL's client
+    library cannot parse the connection string. Whether the string can reach a store is not checked.
+    Anything else is not caught: an error from Hermes's own reading of its configuration, or the
+    UnscopedSecretError `get_secret` raises in a gateway that serves several profiles.
+    """
+    machine_name, database_url = ctx.get_config(MACHINE_NAME), get_secret(DATABASE_URL)
+    names = [name for name, value in ((f"plugins.entries.custom_build.settings.{MACHINE_NAME}", machine_name),
+                                      (DATABASE_URL, database_url)) if not _is_text(value)]
+    if DATABASE_URL not in names:
+        try:
+            psycopg.conninfo.conninfo_to_dict(database_url)
+        except psycopg.ProgrammingError:
+            # psycopg's message quotes the string, which is a secret, so the error is not passed on (rule L5)
+            raise Unusable("config.missing", [*names, DATABASE_URL]) from None
+    if names:
+        raise Unusable("config.missing", names)
+    return machine_name, database_url
