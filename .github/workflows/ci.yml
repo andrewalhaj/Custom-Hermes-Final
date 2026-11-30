@@ -240,7 +240,7 @@ jobs:
       - name: every Python file is formatted
         shell: bash
         run: |
-          # `ruff format` at the width in pyproject.toml (8.2), over Python files and the Python examples in
+          # `ruff format` at the width in pyproject.toml, over Python files and the Python examples in
           # Markdown files. It lists each file it would change.
           set +e
           out=$(ruff format --check --no-cache . 2>&1)
