@@ -371,7 +371,7 @@ Hermes owns logging for code that runs inside it: the log files, rotation and re
 
 ## 8. Repository guards and CI
 
-The bootstrap `tests` job checks the guide links, the instruction-file contract, the allow-list and action pins, and scans the Git history. The table records the requirements for every check. Prove each with its own failing case before relying on it (rule C6).
+The bootstrap `tests` job checks the guide links, the instruction-file contract, the allow-list and action pins, and scans the Git history. The table records the requirements for every check; which of them are in place, and which wait on later code, is in [STATUS.md](STATUS.md). Prove each with its own failing case before relying on it (rule C6).
 
 | Guard | Rules | Where it lives | The failing case that proves it |
 |---|---|---|---|
