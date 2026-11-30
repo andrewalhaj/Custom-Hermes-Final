@@ -286,7 +286,7 @@ The memory store is a Supabase project: Postgres with the `pgvector` extension. 
 
 ### 4.2 Schema
 
-The files in `migrations/` are the source of truth for what a store holds. The block below is the full schema of the design, kept for reading in one place; it is not a record of what a store holds, and it is not rewritten as migrations land. A new migration creates only what earlier ones did not.
+The files in `migrations/` are the source of truth for what a store holds. The block below is the full schema of the design, kept for reading in one place; it is not a record of what a store holds. A new migration creates only what earlier ones did not.
 
 ```sql
 create extension if not exists vector;

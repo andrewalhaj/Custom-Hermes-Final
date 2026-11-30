@@ -55,7 +55,7 @@ with work in it.
 | 1. Deployment values | Nothing | All of them |
 | 2. Where it runs | Nothing | No host runs this repository's build |
 | 3. Machine setup | Nothing | All of it, including a login in `memory_agent` for each agent host |
-| 4. Scheduled jobs | Nothing | All of them (#69 for the report, the job-health check and the heartbeat) |
+| 4. Scheduled jobs | `pg_cron` is installed on the Supabase project, with no job scheduled | All of them (#69 for the report, the job-health check and the heartbeat). The report of the write gate's "always" answers, with the write gate |
 | 5. Upgrading Hermes | Hermes v0.23.1 pinned in CI from its own lock file (#61) | Nothing until the next Hermes version |
 | 6. Plugins from outside this repository | Nothing | Nothing is installed anywhere yet. No plugin release of this repository has been installed and tested (section 3) |
 | 7. Applying a migration | `0001` and `0002` applied to the Supabase project on 2026-11-29; the store level there is 2 (#13) | Each later migration, after its pull request merges |
