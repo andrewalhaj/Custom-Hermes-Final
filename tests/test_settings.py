@@ -34,7 +34,7 @@ ctx = PluginContext(loaded.manifest, manager)   # as Hermes's loader builds it f
 try:
     print(json.dumps({"read": list(settings.read(ctx))}))
 except settings.Unusable as exc:
-    print(json.dumps({"code": exc.code, "names": exc.names, "text": f"{exc} {exc!r} {exc.__cause__!r}"}))
+    print(json.dumps({"code": exc.code, "names": exc.names, "text": f"{exc} {exc!r} {exc.__cause__!r} {exc.__context__!r}"}))
 """
 
 
