@@ -386,7 +386,7 @@ def test_format(tmp_path, label, files, expect):
 
 @pytest.mark.parametrize(
     "old,expect",
-    [("ruff format", "format check: ruff format exited 127"), ("git grep", "format check: git grep failed: exit 127")],
+    [("ruff format", "format check: the formatter exited 127"), ("git grep", "format check: git exited 127")],
 )
 def test_format_fails_when_a_tool_is_missing(tmp_path, old, expect):
     # "Nothing to reformat" and "the tool did not run" must not look alike, and each names the tool that failed.

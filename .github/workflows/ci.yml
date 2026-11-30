@@ -240,20 +240,23 @@ jobs:
       - name: every Python file is formatted
         shell: bash
         run: |
-          # `ruff format` at the width in pyproject.toml (8.2). It lists each file it would change.
+          # `ruff format` at the width in pyproject.toml (8.2), over Python files and the Python examples in
+          # Markdown files. It lists each file it would change.
           set +e
           out=$(ruff format --check --no-cache . 2>&1)
           rc=$?
           set -e
           # 0 = every file is formatted; 1 = the files listed would change; anything else = ruff failed or is missing
-          [ "$rc" -eq 0 ] || { echo "$out"; echo "format check: ruff format exited $rc (1 = the files above are not formatted: run ruff format)"; exit 1; }
-          # A comment that switches the formatter off for a block or a line would pass the check above.
+          [ "$rc" -eq 0 ] || { echo "$out"; echo "format check: the formatter exited $rc (1 = the files above are not formatted: run it without --check)"; exit 1; }
+          # A comment that switches the formatter off for a block or a line passes the check above, in a
+          # Python file and in a Markdown file's Python example alike.
           set +e
-          git grep -n -E '#[[:space:]]*(fmt:[[:space:]]*(off|skip)|yapf:[[:space:]]*disable)' -- '*.py'
+          git grep -n -E '#[[:space:]]*(fmt:[[:space:]]*(off|skip)|yapf:[[:space:]]*disable)' -- '*.py' '*.md'
           rc=$?
           set -e
           # 1 = no such comment (pass); 0 = the comments printed above; anything else = git failed
-          [ "$rc" -eq 1 ] || { echo "format check: a comment switches the formatter off (0 = the lines above), or git grep failed: exit $rc"; exit 1; }
+          [ "$rc" -ne 0 ] || { echo "format check: a comment switches the formatter off (the lines above)"; exit 1; }
+          [ "$rc" -eq 1 ] || { echo "format check: git exited $rc while searching for such comments"; exit 1; }
       - name: ruff configuration lives in the root pyproject.toml and narrows nothing
         shell: bash
         run: |
