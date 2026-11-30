@@ -52,7 +52,7 @@ with work in it.
 
 | Section | Done | Left |
 |---|---|---|
-| 1. Deployment values | The plugin reads `<machine-name>` from the profile's `config.yaml` (#87) | No host sets any of them. The plugin reads none of the others yet |
+| 1. Deployment values | The settings module can read `<machine-name>` from the profile's `config.yaml`; nothing calls it yet (#87) | No host sets any of them. The plugin reads none of the others yet |
 | 2. Where it runs | Nothing | No host runs this repository's build |
 | 3. Machine setup | Nothing | All of it, including a login in `memory_agent` for each agent host. No plugin release of this repository has been installed and tested (item 6) |
 | 4. Scheduled jobs | `pg_cron` is installed on the Supabase project, with no job scheduled | All of them (#69 for the report, the job-health check and the heartbeat). The report of the write gate's "always" answers, with the write gate |
