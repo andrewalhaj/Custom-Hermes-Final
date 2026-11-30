@@ -36,7 +36,7 @@ with work in it.
 | Broad-handler check | In CI; its list of wrappers is empty, because neither wrapper exists | The two wrappers named in it (#68), by attribute name or another way (#53) |
 | Suppression ban | In CI | Nothing |
 | Tests in CI | In CI, with a throwaway Postgres 17 and Hermes v0.23.1 | Nothing |
-| Independent review on every pull request | In CI, not a required check | Three edge cases of the summary's size cap (#44) |
+| Independent review on every pull request | In CI, not a required check. The summary's size cap counts what is written, fences included (#44) | Nothing |
 | Actions pinned to a commit | Tested | Nothing |
 | Instruction-file contract | Tested | Nothing |
 | Plugin validation | Doctor, and the ordinary load with two failing cases (#61) | The `kind: standalone` case and the provider-loader load, which cannot fail until the plugin has a memory provider (#62) |
@@ -45,7 +45,7 @@ with work in it.
 | Secret scan | Pre-commit hook and CI | Nothing |
 | Branch protection on `main` (8.1) | On | Nothing |
 | Allow-list `.gitignore` | Tested in both directions | Nothing |
-| Separate database roles | `memory_agent`, with its refusals tested (#7) | The maintenance role. Two refusals on `schema_level` and the missing-database check (#57) |
+| Separate database roles | `memory_agent`, with its refusals tested on all three tables, and a store test run that fails without a database (#7, #57) | The maintenance role |
 | Dependency audit (8.2) | Hermes's pins carry hashes and CI requires them (#63) | `pip-audit` (#5) |
 
 ## OPERATIONS.md

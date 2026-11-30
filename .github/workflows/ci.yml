@@ -306,16 +306,24 @@ jobs:
           cat "$RUNNER_TEMP/review.txt"
           echo "::$token::"
           # The job summary gets the report as one text block. GitHub refuses a summary over about 1 MiB, so a
-          # longer report is cut there; the log above has all of it.
+          # longer report is cut there; the log above has all of it. The cap is on what is written: the block as
+          # UTF-8, its two fences included.
           python - "$RUNNER_TEMP/review.txt" >> "$GITHUB_STEP_SUMMARY" <<'PY'
-          import re, sys
-          data = open(sys.argv[1], "rb").read()
-          text = data[:900000].decode("utf-8", errors="replace")   # a byte that is not UTF-8 shows as U+FFFD
-          if len(data) > 900000:
-              text = text.rstrip("\ufffd")   # the cut may fall inside a character
-              text += "\n[report cut here: it is too long for a job summary; the job log has all of it]"
-          fence = "~" * (max(map(len, re.findall("~+", text)), default=7) + 1)   # nothing in the report can close it
-          sys.stdout.buffer.write(f"{fence}text\n{text.rstrip(chr(10))}\n{fence}\n".encode("utf-8"))
+          import bisect, re, sys
+          LIMIT = 900000
+          NOTE = "\n[report cut here: it is too long for a job summary; the job log has all of it]"
+          def block(text):
+              fence = "~" * (max(map(len, re.findall("~+", text)), default=7) + 1)   # nothing in the report can close it
+              return f"{fence}text\n{text.rstrip(chr(10))}\n{fence}\n".encode("utf-8")
+          # A byte that is not UTF-8 shows as U+FFFD. The whole report is decoded first, so a cut falls between
+          # characters, never inside one.
+          text = open(sys.argv[1], "rb").read().decode("utf-8", errors="replace")
+          out = block(text)
+          if len(out) > LIMIT:
+              # A longer start of the report never makes a smaller block, so search for the longest that fits.
+              fits = bisect.bisect_right(range(len(text)), LIMIT, key=lambda n: len(block(text[:n] + NOTE))) - 1
+              out = block(text[:fits] + NOTE)
+          sys.stdout.buffer.write(out)
           PY
           # 0 = ship; 3 = fix first; 4 = an incomplete report; 5 = the tool-limit check failed (a tool
           # beyond reading, or the read tools not all listed); anything else = the review did not run
