@@ -877,6 +877,51 @@ def test_a_pin_with_a_sha256_hash_is_hashed():
     assert hashed("foo==1.0 ; sys_platform == 'linux' --hash=sha256:" + "0" * 64)
 
 
+PINS_STEP = "Hermes's pins are still the versions installed"
+INSTALLED_PYTEST = __import__("importlib.metadata").metadata.version("pytest")
+
+
+def run_pins_step(tmp_path, pins):
+    """The step run in a repository whose pins file is `pins`, against the interpreter running the tests."""
+    return run_in_repo(tmp_path, step_script(PINS_STEP), {"hermes-requirements.txt": pins, "code.py": CODE})
+
+
+def test_the_pins_are_checked_after_the_dev_tools_are_installed_and_before_the_tests():
+    # The dev group resolves its own dependencies afresh, and could move a package Hermes pinned (#5).
+    commands = [s.get("run", "") for s in steps()]
+    script = step_script(PINS_STEP)
+    assert commands.index("pip install --group dev") < commands.index(script) < commands.index("python -m pytest -q")
+
+
+def test_a_pin_that_is_installed_at_its_version_passes(tmp_path):
+    code, output = run_pins_step(tmp_path, f"pytest=={INSTALLED_PYTEST} ; python_full_version >= '3.14' \\\n    --hash=sha256:{'0' * 64}\n")
+    assert code == 0, output
+
+
+def test_a_pin_that_was_moved_fails_and_names_both_versions(tmp_path):
+    code, output = run_pins_step(tmp_path, "pytest==0.0.1 \\\n    --hash=sha256:" + "0" * 64 + "\n")
+    assert code == 1 and f"pytest: pinned 0.0.1, installed {INSTALLED_PYTEST}" in output
+
+
+def test_a_pin_that_is_not_installed_fails(tmp_path):
+    code, output = run_pins_step(tmp_path, "no-such-package-here==1.0\n")
+    assert code == 1 and "no-such-package-here: pinned 1.0, not installed" in output
+
+
+def test_a_pin_for_another_platform_and_a_git_url_are_not_checked(tmp_path):
+    pins = (f"pytest=={INSTALLED_PYTEST}\n"
+            "pytest==0.0.1 ; sys_platform == 'no-such-platform'\n"
+            "foo @ git+https://example.com/foo@" + "a" * 40 + " ; sys_platform == 'android'\n")
+    code, output = run_pins_step(tmp_path, pins)
+    assert code == 0, output
+
+
+def test_a_pins_file_with_no_pin_in_it_fails(tmp_path):
+    # A file the step cannot read a single pin from would otherwise pass as "nothing moved".
+    code, output = run_pins_step(tmp_path, "# nothing here\n")
+    assert code == 1 and "no pin was read" in output
+
+
 def test_the_pins_file_names_the_commit_the_workflow_installs_and_pins_every_package_exactly():
     pins = (ROOT / "hermes-requirements.txt").read_text(encoding="utf-8")
     assert HERMES_COMMIT in pins.splitlines()[1]
