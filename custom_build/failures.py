@@ -1,8 +1,19 @@
-"""The failure module. So far: the catalog of codes (ARCHITECTURE.md section 6.1; rules F1 and F6).
+"""The failure module: the catalog of codes and the one recording helper (ARCHITECTURE.md sections 6.1
+and 7; rules F1 to F6 and L3 to L5).
 
-The recording helper and the two wrappers are not written yet. tests/test_failures.py holds the catalog
-to the table in ARCHITECTURE.md 6.1.
+Every event is logged as one JSON line and written to memory.events with the same fields, through
+`record`. The two wrappers are not written yet. tests/test_failures.py holds the catalog to the table
+in ARCHITECTURE.md 6.1, and tests/test_record.py drives each handler here to the code it emits.
 """
+
+import json
+import logging
+import re
+
+import psycopg
+from psycopg.types.json import Jsonb
+
+logger = logging.getLogger(__name__)
 
 # Every code an event can carry, with a short form of what it means; the table in ARCHITECTURE.md 6.1
 # is the full meaning. A text that starts "Not a failure" marks an event that is recorded but is not a
@@ -98,3 +109,82 @@ SEVERITY = {
 
 # The codes the build shows in a turn. None yet: no code that runs in a turn is written.
 SHOWN_IN_TURN = frozenset()
+
+RESULTS = ("ok", "empty", "failed", "degraded")
+TEXT_LIMIT = 500   # characters kept of any text an event carries (rule L5)
+
+
+class UnknownCode(ValueError):
+    """A code that is not in the catalog: a bug in the caller (rule F6)."""
+
+
+def redact(text):
+    """The recorder's forced redaction: Hermes's redactor with force on, which applies even on a host
+    that switched redaction off (ARCHITECTURE.md section 7). The two wrappers are to use it too."""
+    # imported here, so the catalog can be read where Hermes is not installed
+    from agent.redact import redact_sensitive_text
+
+    return redact_sensitive_text(text, force=True)
+
+
+def _clean(value):
+    """Text redacted and then cut, in that order (rule L4); a mapping or a list walked; the rest as it is."""
+    if isinstance(value, str):
+        return redact(value)[:TEXT_LIMIT]
+    if isinstance(value, dict):
+        return {key: _clean(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_clean(item) for item in value]
+    return value
+
+
+def _lost(code, lost, source, why):
+    """The local fallback (rule F5): one ERROR line that names the event that did not reach the store."""
+    logger.error(json.dumps({"code": code, "source": source, "project": None, "session_id": None, "turn": None,
+                             "result": "failed", "reason": why, "detail": {"lost": lost}}))
+
+
+def record(conn, code, result, *, source, reason=None, project=None, session_id=None, turn=None, detail=None):
+    """Log one JSON line and write the matching memory.events row; return True when the row was written.
+
+    `conn` is a psycopg connection, or None when the caller has none because the store is down. `detail`
+    holds IDs, counts, scores and hashes, never content. Every text value is redacted and then cut before
+    it is logged or stored.
+
+    Raises UnknownCode for a code outside the catalog and ValueError for an unknown result, before
+    anything is logged or written. Returns False, and never raises, in these three cases, each logged at
+    ERROR with its own code so a caller and a reader can tell them apart:
+    - the redactor is missing or raises a pattern error (ImportError, re.error): `redact.failed`, with the
+      error's type only. Nothing of the event is logged or stored;
+    - `conn` is None: the event's line is logged, then `events.write_failed`;
+    - the store fails or refuses the insert (psycopg.Error): the event's line is logged, then
+      `events.write_failed` with the error's type and SQL state, never its message.
+    Any other error is not caught here.
+    """
+    if code not in CATALOG:
+        raise UnknownCode(code)
+    if result not in RESULTS:
+        raise ValueError(f"result must be one of {RESULTS}, not {result!r}")
+    try:
+        fields = _clean({"code": code, "source": source, "project": project, "session_id": session_id,
+                         "turn": turn, "result": result, "reason": reason, "detail": detail or {}})
+    except (ImportError, re.error) as exc:
+        _lost("redact.failed", code, source, type(exc).__name__)
+        return False
+    logger.log(logging.WARNING if result in ("failed", "degraded") else logging.INFO, json.dumps(fields))
+    if conn is None:
+        _lost("events.write_failed", code, source, "no connection to the store")
+        return False
+    try:
+        with conn.transaction():
+            conn.execute(
+                "insert into memory.events (source, project, session_id, turn, code, result, reason, detail)"
+                " values (%s, %s, %s, %s, %s, %s, %s, %s)",
+                (fields["source"], fields["project"], fields["session_id"], fields["turn"], code, result,
+                 fields["reason"], Jsonb(fields["detail"])),
+            )
+    except psycopg.Error as exc:
+        # psycopg's message can quote the row, so only the type and the SQL state are kept (rule L5)
+        _lost("events.write_failed", code, source, f"{type(exc).__name__} {exc.sqlstate or ''}".strip())
+        return False
+    return True

@@ -115,7 +115,7 @@ def everything_written(db, caplog):
 @pytest.mark.parametrize("key", [FAKE_SECRET, FAKE_PUBLISHABLE])
 def test_a_key_in_any_text_field_reaches_neither_the_log_nor_the_row(db, caplog, key):
     caplog.set_level(logging.DEBUG)
-    assert record(db, "judge.error", "failed", reason=f"refused {key}", project=f"p-{key}", session_id=f"s {key}",
+    assert record(db, "judge.error", "failed", reason=f"refused {key}", project=f"p/{key}", session_id=f"s {key}",
                   detail={"note": f"sent {key}", "nested": {"list": [f"again {key}", 7]}}) is True
     written = everything_written(db, caplog)
     assert FAKE_BODY not in written and "sb_" in written   # masked, not dropped
@@ -143,9 +143,16 @@ def test_redaction_is_forced_on_a_host_that_switched_redaction_off(db, caplog, m
 def test_text_is_redacted_before_it_is_cut(db, caplog):
     # A key that straddles the cut would otherwise leave its first half behind, unmasked.
     caplog.set_level(logging.DEBUG)
-    record(db, "judge.error", "failed", reason="x" * (failures.TEXT_LIMIT - 20) + FAKE_SECRET)
+    record(db, "judge.error", "failed", reason="x" * (failures.TEXT_LIMIT - 21) + " " + FAKE_SECRET)
     (row,) = rows(db)
     assert len(row["reason"]) <= failures.TEXT_LIMIT and FAKE_BODY[:8] not in everything_written(db, caplog)
+
+
+@pytest.mark.parametrize("before", ["x", "-", "_", "9"])
+def test_hermes_leaves_a_key_that_follows_a_word_character_unmasked(before):
+    # A limit of Hermes v0.23.1's redactor that the build inherits: it masks a key only where the key
+    # starts a word. Recorded so an upgrade that changes it is noticed; re-check on every Hermes upgrade.
+    assert FAKE_BODY in failures.redact(before + FAKE_SECRET) and FAKE_BODY not in failures.redact(" " + FAKE_SECRET)
 
 
 def test_long_text_is_cut_in_every_field(db):
