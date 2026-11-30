@@ -15,7 +15,7 @@ Last updated: 2026-11-29.
 |---|---|---|
 | 1. Overview: one plugin, loaded twice | `custom_build/` with its manifest and a `register()` that registers nothing; CI loads it through Hermes v0.23.1 (#61) | Everything `register()` is to register: the hooks, the skills, the redaction patterns, the memory provider. The `kind: standalone` and provider-loader load tests (#62) |
 | 2. The memory-provider contract | Nothing | All of it |
-| 3. Retrieval (3.1 to 3.8) | Nothing | All of it: embedding, the write path, retrieval, delivery, the defaults, the eval set |
+| 3. Retrieval (3.1 to 3.8) | Nothing | All of it: embedding, the write path, retrieval with its recency term, delivery, the defaults, the eval set |
 | 4.1 Design rules | Followed by the two migrations that exist | Applies to each later migration |
 | 4.2 Schema | `facts` with explicit facts only (`id`, `body`, `basis`, `project`, `source`, `session_id`, `created_at`); `events` in full, without its two indexes; `schema_level` (#7) | On `facts`: the hash, kind, origin, turn, vector, search text and lifecycle columns, and its indexes. `transcript_chunks`. The two `events` indexes. The two search functions |
 | 4.3 Access and migrations | Schema not exposed through the Data API. `memory_agent`: select and insert on facts and events, each insert only under the login's own name; select on the level (#7, #25). Row level security on every table. The store level, set by each migration, with its test | Updates on `facts` for the lifecycle. `memory_maintenance`, retention and its cron job. The viewer role. The `set role` question (#70) |
@@ -33,7 +33,7 @@ with work in it.
 | Section 8 guard | Done | Left |
 |---|---|---|
 | Lint over the whole repository | In CI, with its probes | Nothing |
-| Broad-handler check | In CI | A decision on how it names the wrappers (#53) |
+| Broad-handler check | In CI; its list of wrappers is empty, because neither wrapper exists | The two wrappers named in it (#68). A decision on how it names them (#53) |
 | Suppression ban | In CI | Nothing |
 | Tests in CI | In CI, with a throwaway Postgres 17 and Hermes v0.23.1 | Nothing |
 | Independent review on every pull request | In CI, not a required check | Three edge cases of the summary's size cap (#44) |
@@ -57,6 +57,6 @@ with work in it.
 | 3. Machine setup | Nothing | All of it, including a login in `memory_agent` for each agent host |
 | 4. Scheduled jobs | Nothing | All of them (#69 for the report, the job-health check and the heartbeat) |
 | 5. Upgrading Hermes | Hermes v0.23.1 pinned in CI from its own lock file (#61) | Nothing until the next Hermes version |
-| 6. Plugins from outside this repository | Nothing | Nothing is installed anywhere yet |
+| 6. Plugins from outside this repository | Nothing | Nothing is installed anywhere yet. No plugin release of this repository has been installed and tested (section 3) |
 | 7. Applying a migration | `0001` and `0002` applied to the Supabase project on 2026-11-29; the store level there is 2 (#13) | Each later migration, after its pull request merges |
 | 8. Deploying to an agent host | Nothing | `scripts/deploy.py` and the first deployment |
