@@ -1,16 +1,22 @@
-"""The failure module: the catalog of codes and the one recording helper (ARCHITECTURE.md sections 6.1
-and 7; rules F1 to F6 and L3 to L5).
+"""The failure module: the catalog of codes, the one recording helper and the boundary wrapper
+(ARCHITECTURE.md sections 2, 6.1 and 7).
 
 Every event is logged as one JSON line and written to memory.events with the same fields, through
-`record`. The two wrappers are not written yet. tests/test_failures.py holds the catalog to the table
-in ARCHITECTURE.md 6.1, and tests/test_record.py drives each handler here to the code it emits.
+`record`. `boundary` wraps each method Hermes calls on the memory provider; the job wrapper is not
+written yet. tests/test_failures.py holds the catalog to the table in ARCHITECTURE.md 6.1,
+tests/test_record.py drives each handler in the helper to the code it emits, and tests/test_boundary.py
+does the same for the wrapper.
 """
 
+import functools
 import json
 import logging
+import traceback
 
 import psycopg
 from psycopg.types.json import Jsonb
+
+from . import settings
 
 logger = logging.getLogger(__name__)
 
@@ -106,8 +112,9 @@ SEVERITY = {
     "unhandled": "high",
 }
 
-# The codes the build shows in a turn. None yet: no code that runs in a turn is written.
-SHOWN_IN_TURN = frozenset()
+# The codes the build shows in a turn. `unhandled` is shown for a crash in prefetch() only: a crash in any
+# other provider method is raised to Hermes.
+SHOWN_IN_TURN = frozenset({"unhandled"})
 
 RESULTS = ("ok", "empty", "failed", "degraded")
 TEXT_LIMIT = 500  # characters kept of any text an event carries (rule L5)
@@ -129,7 +136,7 @@ def redact(text):
 
     It masks the Supabase key formats only in a process where `register()` has handed Hermes the
     build's patterns; a caller in a process that loads the plugin another way must see to that first."""
-    # imported here, so the catalog can be read where Hermes is not installed
+    # imported here, so that a redactor that cannot be imported is a failure of the write, not of the load
     from agent.redact import redact_sensitive_text
 
     return redact_sensitive_text(text, force=True)
@@ -243,3 +250,89 @@ def record(conn, code, result, *, source, reason=None, project=None, session_id=
         _lost("events.write_failed", code, fields["source"], why, exc)
         return False
     return True
+
+
+def _locations(exc):
+    """`exc`'s type and where it passed, as "Type at file:line in function; ...", innermost frame first so
+    that a cut keeps where it was raised. Never its message, a source line or a local variable: any of
+    them can hold content or a secret."""
+    frames = reversed(traceback.extract_tb(exc.__traceback__))
+    where = f"{type(exc).__name__} at " + "; ".join(f"{f.filename}:{f.lineno} in {f.name}" for f in frames)
+    return where[:TEXT_LIMIT]
+
+
+def _record_crash(code, where, read_settings, session_id):
+    """Record a crash no handler caught, under the machine's name; True when its row was written.
+
+    Raises whatever the redactor, `read_settings` or `record` raises, apart from settings.Unusable."""
+    reason = redact(where)
+    try:
+        machine_name, _ = read_settings()
+    except settings.Unusable as unusable:
+        # Without the machine's name there is no source to record under, so the helper is not called. The
+        # error's text names the settings at fault and never holds a value.
+        _lost("events.write_failed", code, None, f"{unusable}; the crash was: {reason}", unusable)
+        return False
+    # No connection: the wrapper has no store to give yet, so the helper logs the event and its lost write.
+    return record(None, code, "failed", source=machine_name, reason=reason, session_id=session_id)
+
+
+def boundary(read_settings, *, note=None):
+    """Decorator for a method Hermes calls on the memory provider: the boundary wrapper.
+
+    The wrapped method returns what the method returns. When the method raises an Exception of any type,
+    the wrapper records `unhandled` as failed and then, with `note` given (prefetch), returns `note`, which
+    must say that recall failed and carry the code; with no `note` (any other method), raises the same
+    exception again.
+
+    `read_settings()` gives the machine's name and the store's connection string, as `settings.read`
+    does, or raises settings.Unusable. It is called only when the method has raised.
+
+    The event's reason is the sanitized diagnostic: the exception's type and its stack locations (file,
+    line, function), never its message, through the forced redaction. Its session is the `session_id`
+    keyword the method was called with, if any. The wrapper opens no connection to the store, so the
+    helper is given none: the event's line is logged at WARNING and an `events.write_failed` line at
+    ERROR, and no row is written.
+
+    Recording never changes what the wrapper returns or raises. When the event cannot be handed to the
+    helper, one `events.write_failed` line is logged at ERROR, with no source, that names `unhandled` as
+    lost, the type of the error that stopped it, and the diagnostic:
+    - the settings are unusable (settings.Unusable): the line also names the settings at fault;
+    - the redactor, `read_settings` or the helper raises anything else, a caller's bug among them: the
+      diagnostic in the line is then not redacted. It still holds the type and the locations only;
+    - the diagnostic itself cannot be built: the line holds the crash's type alone.
+    """
+
+    def contain(call, crashed, answer):
+        # The build's one catch-everything handler. The wrapper runs the method through it, and then its
+        # own recording, so that a recorder that raises cannot replace the failure being recorded.
+        try:
+            return call()
+        except Exception as exc:
+            crashed("unhandled", exc)
+            if answer is None:
+                raise
+            return answer
+
+    def wrap(method):
+        @functools.wraps(method)
+        def wrapped(*args, **kwargs):
+            def crashed(code, exc):
+                where = type(exc).__name__  # what the fallback line says if the diagnostic cannot be built
+
+                def recording():
+                    nonlocal where
+                    where = _locations(exc)
+                    session_id = kwargs.get("session_id") or None  # Hermes passes "" for no session
+                    return _record_crash(code, where, read_settings, session_id)
+
+                def not_recorded(code, broken):
+                    _lost("events.write_failed", code, None, f"recording raised; the crash was: {where}", broken)
+
+                contain(recording, not_recorded, False)
+
+            return contain(lambda: method(*args, **kwargs), crashed, note)
+
+        return wrapped
+
+    return wrap
