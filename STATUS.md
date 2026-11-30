@@ -33,6 +33,7 @@ with work in it.
 | Section 8 guard | Done | Left |
 |---|---|---|
 | Lint over the whole repository | In CI, with its probes | Nothing |
+| Formatting | In CI: `ruff format --check` at 120 columns over Python files and the Python examples in the guides (#96) | Nothing |
 | Broad-handler check | In CI; its list of wrappers is empty, because neither wrapper exists | The two wrappers named in it (#68), by attribute name or another way (#53) |
 | Suppression ban | In CI | Nothing |
 | Tests in CI | In CI, with a throwaway Postgres 17 and Hermes v0.23.1 | Nothing |
