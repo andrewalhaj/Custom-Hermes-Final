@@ -1,0 +1,62 @@
+# Status
+
+For each section of [CONTRIBUTING.md](CONTRIBUTING.md), [ARCHITECTURE.md](ARCHITECTURE.md) and
+[OPERATIONS.md](OPERATIONS.md): what is done and what is left. Nothing else belongs here. The three guides
+describe the whole design and say nothing about progress; this file is the only place that does.
+
+Update it in the pull request that changes what it says. Issue numbers here are this repository's. No
+secrets and no deployment identifiers go in it.
+
+Last updated: 2026-11-29.
+
+## ARCHITECTURE.md
+
+| Section | Done | Left |
+|---|---|---|
+| 1. Overview: one plugin, loaded twice | `custom_build/` with its manifest and a `register()` that registers nothing; CI loads it through Hermes v0.23.1 (#61) | Everything `register()` is to register: the hooks, the skills, the redaction patterns, the memory provider. The `kind: standalone` and provider-loader load tests (#62) |
+| 2. The memory-provider contract | Nothing | All of it |
+| 3. Retrieval (3.1 to 3.8) | Nothing | All of it: embedding, the write path, retrieval with its recency term, delivery, the defaults, the eval set |
+| 4.1 Design rules | Followed by the two migrations that exist | Applies to each later migration |
+| 4.2 Schema | `facts` with explicit facts only (`id`, `body`, `basis`, `project`, `source`, `session_id`, `created_at`); `events` in full, without its two indexes; `schema_level` (#7) | On `facts`: the hash, kind, origin, turn, vector, search text and lifecycle columns, and its indexes. `transcript_chunks`. The two `events` indexes. The two search functions |
+| 4.3 Access and migrations | Schema not exposed through the Data API. `memory_agent`: select and insert on facts and events, each insert only under the login's own name; select on the level (#7, #25). Row level security on every table. The store level, set by each migration, with its test | Updates on `facts` for the lifecycle. `memory_maintenance`, retention and its cron job. The viewer role. Closing or keeping the `set role` route into `memory_agent` (#70). The plugin's own level number, and the test that fails a plugin whose number is not the newest migration's |
+| 5. Guards (5.1 to 5.6) | Nothing | All of it: the four guards, the startup check, the provider's check that the guards loaded with its serving-process test, the heartbeat's bypass check |
+| 6.1 The failure catalog | The catalog with every code, a severity for each failure code, and `SHOWN_IN_TURN` (empty); a test holds it to the guide's table (#61) | The recording helper (#67). The boundary wrapper and the job wrapper (#68). The test that every handler emits a catalog code (#5) |
+| 6.2 Where a failure appears | The `events` table (#7) | Writing to `errors.log` and to `events` (#67). The notice in the turn. The daily failure report (#69) |
+| 6.3 Absence checks | Nothing | The job-health check and the heartbeat (#69) |
+| 7. Logging | Nothing of the build's own | The Supabase key patterns, forced redaction and the one helper (#67). Redaction of what is sent off the host, with the code that sends it |
+
+## CONTRIBUTING.md
+
+Sections 1 to 7 and 9 are rules and reference: there is nothing in them to build. Section 8 is the part
+with work in it.
+
+| Section 8 guard | Done | Left |
+|---|---|---|
+| Lint over the whole repository | In CI, with its probes | Nothing |
+| Broad-handler check | In CI; its list of wrappers is empty, because neither wrapper exists | The two wrappers named in it (#68), by attribute name or another way (#53) |
+| Suppression ban | In CI | Nothing |
+| Tests in CI | In CI, with a throwaway Postgres 17 and Hermes v0.23.1 | Nothing |
+| Independent review on every pull request | In CI, not a required check | Three edge cases of the summary's size cap (#44) |
+| Actions pinned to a commit | Tested | Nothing |
+| Instruction-file contract | Tested | Nothing |
+| Plugin validation | Doctor, and the ordinary load with two failing cases (#61) | The `kind: standalone` case and the provider-loader load, which cannot fail until the plugin has a memory provider (#62) |
+| Failure-catalog test | The catalog is held to the guide (#61) | Over handlers, once a handler exists (#5) |
+| Secret-leak test | Nothing | All of it, with the recording helper (#5, #67) |
+| Secret scan | Pre-commit hook and CI | Nothing |
+| Branch protection on `main` (8.1) | On | Nothing |
+| Allow-list `.gitignore` | Tested in both directions | Nothing |
+| Separate database roles | `memory_agent`, with its refusals tested (#7) | The maintenance role. Two refusals on `schema_level` and the missing-database check (#57) |
+| Dependency audit (8.2) | Nothing | `pip-audit`, and Hermes's pins with hashes (#5, #63) |
+
+## OPERATIONS.md
+
+| Section | Done | Left |
+|---|---|---|
+| 1. Deployment values | Nothing | All of them |
+| 2. Where it runs | Nothing | No host runs this repository's build |
+| 3. Machine setup | Nothing | All of it, including a login in `memory_agent` for each agent host. No plugin release of this repository has been installed and tested (item 6) |
+| 4. Scheduled jobs | `pg_cron` is installed on the Supabase project, with no job scheduled | All of them (#69 for the report, the job-health check and the heartbeat). The report of the write gate's "always" answers, with the write gate |
+| 5. Upgrading Hermes | Hermes v0.23.1 pinned in CI from its own lock file (#61) | Nothing until the next Hermes version |
+| 6. Plugins from outside this repository | Nothing | Nothing is installed anywhere yet |
+| 7. Applying a migration | `0001` and `0002` applied to the Supabase project on 2026-11-29; the store level there is 2 (#13) | Each later migration, after its pull request merges |
+| 8. Deploying to an agent host | Nothing | `scripts/deploy.py` and the first deployment |

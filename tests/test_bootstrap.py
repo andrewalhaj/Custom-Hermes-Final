@@ -114,6 +114,7 @@ VISIBLE = [
     "CONTRIBUTING.md",
     "OPERATIONS.md",
     "pyproject.toml",
+    "STATUS.md",
     ".github/dependabot.yml",
     ".github/workflows/ci.yml",
     ".github/workflows/new.yml",
@@ -274,3 +275,53 @@ def test_a_changed_rule_fails_in_either_file():
 ])
 def test_a_banned_instruction_file_fails(path):
     assert competing_instruction_files([AGENT_GUIDE, "tests/test_bootstrap.py", path]) == [path]
+
+
+# The three guides are instructions and playbooks only; what is built, applied and planned is in STATUS.md (#73).
+STATUS_FILE = "STATUS.md"
+# A paragraph, list item or quote that opens with a bold "Status" label: **Status.**, **Status:**, **Status**.
+STATUS_LABEL = re.compile(r"\s*(?:[-*+]\s+|\d+\.\s+|>\s*)*\*\*Status\b[.:]?\*\*", re.IGNORECASE)
+
+
+def status_paragraphs(text):
+    return [line.strip()[:40] for line in text.splitlines() if STATUS_LABEL.match(line)]
+
+
+@pytest.mark.parametrize("line", [
+    "**Status.** Built.",
+    "**Status:** built",
+    "**Status** built",
+    "- **Status.** Built.",
+    "3. **Status.** Built.",
+    "> **Status.** Built.",
+    "   **status.** built",
+])
+def test_a_status_paragraph_is_found(line):
+    # The failing cases for test_a_guide_holds_no_status_paragraph.
+    assert status_paragraphs(f"Intro.\n\n{line}\n\nNo status here.\n") == [line.strip()]
+
+
+@pytest.mark.parametrize("line", ["The status of a job is in `events`.", "**Statusline.** Not a label.", "A `**Status.**` in code."])
+def test_a_line_that_only_mentions_status_is_not_one(line):
+    assert status_paragraphs(line) == []
+
+
+@pytest.mark.parametrize("guide", GUIDES)
+def test_a_guide_holds_no_status_paragraph(guide):
+    assert status_paragraphs((ROOT / guide).read_text(encoding="utf-8")) == []
+
+
+def points_to_status(text):
+    # The link's text only; test_every_relative_link_and_anchor_in_the_guide_resolves fails when the file is missing.
+    return f"]({STATUS_FILE})" in text
+
+
+def test_a_guide_without_the_pointer_is_found():
+    # The failing case for the test below.
+    assert not points_to_status("Progress is tracked somewhere. See STATUS.md.\n")
+    assert points_to_status("What is done is in [STATUS.md](STATUS.md).\n")
+
+
+@pytest.mark.parametrize("guide", GUIDES)
+def test_each_guide_points_to_the_status_file(guide):
+    assert points_to_status((ROOT / guide).read_text(encoding="utf-8"))
