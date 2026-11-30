@@ -493,6 +493,8 @@ CONFIG_CASES = [
     ("extend loads another settings file", {"pyproject.toml": top('extend = "base.toml"')}, "extend: base.toml"),
     ("select narrows the rules", {"pyproject.toml": CONFIG + 'select = ["E", "G004"]\n'}, "select: E"),
     ("top-level select", {"pyproject.toml": top('select = ["G004"]')}, "select: G004"),
+    ("include leaves Markdown out", {"pyproject.toml": top('include = ["*.py"]')}, "include: *.py"),
+    ("extend-include adds a file type", {"pyproject.toml": top('extend-include = ["*.pyw"]')}, None),
     (
         "the formatter excludes a folder",
         {"pyproject.toml": '[tool.ruff.format]\nexclude = ["pkg/"]\n' + CONFIG},
