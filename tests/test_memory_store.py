@@ -151,15 +151,10 @@ def test_migrations_are_numbered_from_one_without_gaps():
 
 def test_without_a_database_url_the_store_tests_fail_and_do_not_skip(monkeypatch, request):
     # #57: a skip here would let the whole file pass with no database. Drives the fixture itself, which
-    # fails before it connects to anything. A skip raised by the fixture would skip this test too, so it
-    # is caught by name and turned into a failure.
+    # fails before it connects to anything. A skip raised by the fixture would skip this test too, so both
+    # outcomes are expected by name and only the failure passes.
     monkeypatch.delenv("TEST_DATABASE_URL", raising=False)
-    try:
+    with pytest.raises((pytest.fail.Exception, pytest.skip.Exception)) as outcome:
         request.getfixturevalue("db")
-    except pytest.skip.Exception:
-        outcome = "skipped"
-    except pytest.fail.Exception as failure:
-        outcome = str(failure)
-    else:
-        outcome = "ran"
-    assert "TEST_DATABASE_URL is not set" in outcome
+    assert isinstance(outcome.value, pytest.fail.Exception), "the db fixture skipped where it must fail"
+    assert "TEST_DATABASE_URL is not set" in str(outcome.value)
