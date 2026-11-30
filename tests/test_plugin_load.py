@@ -15,13 +15,21 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 PLUGIN = ROOT / "custom_build"
+# Shaped like Supabase's documented keys. Fake values, put together at run time so that no key-shaped
+# literal sits in the repository for a secret scanner to flag.
+FAKE_BODY = "N7UNd0UgjKTV-Uodkm0Hg0_xSvQ7d3m"
+FAKE_SECRET = "sb_" + "secret_" + FAKE_BODY
+FAKE_PUBLISHABLE = "sb_" + "publishable_" + FAKE_BODY
 
 SCENARIO = r"""
-import json
+import json, sys
 from hermes_cli.plugins import discover_plugins, get_plugin_manager
 
+from agent.redact import redact_sensitive_text
+
 discover_plugins()
-print(json.dumps(next((p for p in get_plugin_manager().list_plugins() if p["name"] == "custom_build"), None)))
+entry = next((p for p in get_plugin_manager().list_plugins() if p["name"] == "custom_build"), None)
+print(json.dumps({**(entry or {}), "found": entry is not None, "redacted": redact_sensitive_text(" ".join(sys.argv[1:]))}))
 """
 DOCTOR = "import sys; from hermes_cli.main import main; sys.argv = ['hermes', *sys.argv[1:]]; main()"
 
@@ -56,7 +64,7 @@ def load(tmp_path, *, enabled=True, broken=False):
         break_register(plugin)
     names = "\n    - custom_build\n" if enabled else " []\n"
     (home / "config.yaml").write_text(f"plugins:\n  enabled:{names}", encoding="utf-8")
-    result = hermes(tmp_path, home, SCENARIO)
+    result = hermes(tmp_path, home, SCENARIO, FAKE_SECRET, FAKE_PUBLISHABLE)
     assert result.returncode == 0, result.stderr[-2000:]
     return json.loads(result.stdout.strip().splitlines()[-1])
 
@@ -67,7 +75,7 @@ def ordinary_load_ok(entry):
     The `kind` part cannot fail yet: Hermes reads this plugin as standalone with or without the manifest's
     line, until it defines a memory provider (#62).
     """
-    return entry is not None and entry["error"] is None and entry["enabled"] and entry["kind"] == "standalone"
+    return entry["found"] and entry["error"] is None and entry["enabled"] and entry["kind"] == "standalone"
 
 
 def doctor(tmp_path, plugin_dir):
@@ -89,6 +97,24 @@ def test_a_plugin_whose_register_raises_fails_the_load_check(tmp_path):
 def test_a_plugin_that_is_not_enabled_fails_the_load_check(tmp_path):
     entry = load(tmp_path, enabled=False)
     assert not ordinary_load_ok(entry) and "not enabled" in entry["error"]
+
+
+def test_the_ordinary_load_registers_the_supabase_key_patterns(tmp_path):
+    # ARCHITECTURE.md section 7: Hermes's redactor has no pattern for these two key formats.
+    assert FAKE_BODY not in load(tmp_path)["redacted"]
+
+
+def test_without_the_plugin_hermes_leaves_those_keys_in_the_text(tmp_path):
+    # The failing case for the test above.
+    redacted = load(tmp_path, enabled=False)["redacted"]
+    assert FAKE_SECRET in redacted and FAKE_PUBLISHABLE in redacted
+
+
+def test_hermes_reads_the_packages_the_plugin_declares():
+    from pm.plugin_declarations import read_python_declaration
+
+    declaration = read_python_declaration(PLUGIN)
+    assert declaration.installs_packages and list(declaration.install_requirements) == ["psycopg[binary]>=3.2,<4"]
 
 
 def test_doctor_passes_the_plugin(tmp_path):
