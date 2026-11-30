@@ -100,6 +100,8 @@ def test_an_event_needs_one_of_the_four_results(db):
     "truncate memory.events",
     "update memory.schema_level set level = 99",
     "delete from memory.schema_level",
+    "truncate memory.schema_level",   # truncate is not subject to row level security (#57)
+    "insert into memory.schema_level (only_row, level) values (false, 99)",
     "alter table memory.facts add column extra text",
     "alter table memory.events drop column detail",
     "drop table memory.facts",
@@ -145,3 +147,14 @@ def migration_number(path):
 def test_migrations_are_numbered_from_one_without_gaps():
     # With test_the_agent_reads_the_store_level, this fails the newest migration when it forgets to set the level.
     assert [migration_number(p) for p in MIGRATIONS] == list(range(1, len(MIGRATIONS) + 1))
+
+
+def test_without_a_database_url_the_store_tests_fail_and_do_not_skip(monkeypatch, request):
+    # #57: a skip here would let the whole file pass with no database. Drives the fixture itself, which
+    # fails before it connects to anything. A skip raised by the fixture would skip this test too, so both
+    # outcomes are expected by name and only the failure passes.
+    monkeypatch.delenv("TEST_DATABASE_URL", raising=False)
+    with pytest.raises((pytest.fail.Exception, pytest.skip.Exception)) as outcome:
+        request.getfixturevalue("db")
+    assert isinstance(outcome.value, pytest.fail.Exception), "the db fixture skipped where it must fail"
+    assert "TEST_DATABASE_URL is not set" in str(outcome.value)
