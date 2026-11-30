@@ -51,6 +51,8 @@ issue. Facts about Hermes are for v0.23.1; re-check before relying on them with 
 - C8 Retrieval changes report eval-set numbers before and after.
 - C9 Code from elsewhere meets these rules in the same pull request.
 - C10 A migration must work with the plugin deployed before it.
+- C11 Comments say what the code can't: why, what breaks, what must change with it. No rule, section or issue
+  tags; a docstring is the caller's contract.
 - F1 to F6: every failure has a code from the catalog; failed, empty and degraded differ; each is logged at
   WARNING or above and written to `events` through the one helper; a failure that changed the answer shows in
   the turn; the catalog is enforced by a test.
