@@ -4,7 +4,7 @@ Ported from the previous repository under rule C9 (issue #3). Each test takes a 
 workflow and runs it the way GitHub runs `shell: bash` (`bash --noprofile --norc -eo pipefail`) inside a
 throwaway git repository built for the case. A failing case passes only if the step fails with the message
 that names its cause, so a step that breaks for some other reason cannot pass a test by accident.
-Needs `git`, `ruff`, `gitleaks` and `python` on PATH, as the CI job has them.
+Needs `git`, `ruff`, `gitleaks`, `pyright` and `python` on PATH, as the CI job has them.
 """
 
 import json
@@ -763,6 +763,8 @@ TYPE_STEP = "custom_build type-checks under pyright strict"
 TYPE_CASES = [
     ("annotated", "def f(x: int) -> str:\n    return str(x)\n", None),
     ("a type error", "def f(x: int) -> str:\n    return x\n", "reportReturnType"),
+    # Basic mode accepts this one, so it is the case that proves strict mode is what runs.
+    ("no annotations", "def f(x):\n    return x\n", "reportMissingParameterType"),
 ]
 
 
