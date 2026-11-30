@@ -4,7 +4,7 @@ This document describes how the custom build is put together: the memory provide
 
 Facts about Hermes itself are stated for **Hermes v0.23.1**, read from its documentation and source. Re-check them before upgrading Hermes.
 
-**Status.** This guide carries forward the design and historical measurements from [the previous Hermes repository](https://github.com/andrewalhaj/Custom-Hermes-Agent-Final). Bare issue numbers in this guide refer to that project. A description below does not establish that this repository ships it. The first milestone is one explicit fact saved and recalled in a new Hermes session against disposable Postgres, with a named failure visible to the user and operator when the store is unavailable. Extraction, reranking, guard hooks and deployment follow in separate changes.
+This guide describes the design, carried forward with its historical measurements from [the previous Hermes repository](https://github.com/andrewalhaj/Custom-Hermes-Agent-Final). Bare issue numbers in this guide refer to that project. It describes the whole design and does not say which parts are built: that is in [STATUS.md](STATUS.md).
 
 **Contents**
 
@@ -164,7 +164,7 @@ Retrieval is hybrid, with a rerank stage. A search by meaning and a search by wo
 | References | Cosine over chunks | BM25 over the same chunks, in application code | Rank fusion | No |
 | Sessions | Cosine over chunks | Postgres full-text | Rank fusion | No |
 
-The following facts-retrieval flow describes the previous implementation. This repository has no retrieval yet.
+The following facts-retrieval flow describes the previous implementation.
 
 For the previous facts store:
 
@@ -275,17 +275,6 @@ No ranking change ships without numbers from the eval set.
 
 The memory store is a Supabase project: Postgres with the `pgvector` extension. It holds the facts, the session chunks and the events, and runs the hybrid search inside SQL functions.
 
-**Status.** `migrations/0001_memory_store.sql` (#7 in this repository) creates the `memory` schema with three tables and one role:
-
-- `memory.facts`: explicit facts only, with no vectors (`id`, `body`, `basis`, `project`, `source`, `session_id`, `created_at`);
-- `memory.events`, as in 4.2 but without its two indexes, which arrive with the code that queries events;
-- `memory.schema_level`, set to 1;
-- the group role `memory_agent`, with the access in 4.3: select and insert on facts, select on the level, and select and insert on events only under its own login's name. It has no update, delete or schema rights.
-
-`migrations/0002_memory_facts_own_source.sql` (#25 in this repository) makes the role insert facts only under its own login's name too, and sets the level to 2.
-
-Both have been applied to throwaway Postgres 17 only, not to Supabase. `0001` also ships what the previous build added in its `0006` (the store level) and `0007` (events only under the login's own name). The rest of this section is the plan, carried over from the previous build: vectors, word search, the fact lifecycle, session chunks, `memory_maintenance`, retention and the viewer role. The migration numbers it names are the previous build's; here each part arrives as a forward migration with the code that uses it (rule 5).
-
 ### 4.1 Design rules
 
 1. **One meaning for each column.** What a row is, where it came from, which project and session it belongs to and which machine wrote it are columns, never tags or fields in a shared blob.
@@ -297,7 +286,7 @@ Both have been applied to throwaway Postgres 17 only, not to Supabase. `0001` al
 
 ### 4.2 Schema
 
-`migrations/0001_memory_store.sql` is the source of truth for what ships (section 4, Status). The block below is the planned full schema from the previous build, kept for reading in one place; it is not what is applied. Each table's migration file becomes its source of truth when it merges, and this section is updated to match. A new migration creates only what earlier ones did not.
+The files in `migrations/` are the source of truth for what a store holds. The block below is the full schema of the design, kept for reading in one place. Each table's migration file becomes its source of truth when it merges, and this section is updated to match. A new migration creates only what earlier ones did not.
 
 ```sql
 create extension if not exists vector;
@@ -548,8 +537,6 @@ Hermes's memory tool enforces the size limits of `MEMORY.md` and `USER.md` itsel
 
 Every point of failure has a name, and a failure, an empty result and a fallback can always be told apart. The rules are F1–F6 in CONTRIBUTING.md; this section describes the mechanism.
 
-**Status.** `custom_build/failures.py` holds the catalog below, with `SEVERITY` and `SHOWN_IN_TURN` (#61 in this repository), and `tests/test_failures.py` holds it to the table in 6.1. `SHOWN_IN_TURN` is empty, because no code that runs in a turn is written, and a code the table in 6.1 marks "Not a failure" has no severity; the gates' decision codes are among them. Nothing else in this section is built yet: the recording helper, the two wrappers, the daily report and the absence checks are planned.
-
 ### 6.1 The failure catalog
 
 The catalog is one module in the package. It lists every failure code; beside it, `SEVERITY` gives each failure code's severity (high, medium or low) and `SHOWN_IN_TURN` names the codes the build shows in a turn, and the daily report prints both (#35). A test fails the build if a failure code has no severity. The catalog also lists the events that are not failures, such as `host.heartbeat`, because the recording helper takes only codes in the catalog (CONTRIBUTING.md rules L3 and F6). A test fails the build if any handler or fallback emits a code that is not in it, or emits none.
@@ -617,8 +604,6 @@ Some failures raise nothing. A daily check flags any scheduled job other than th
 ## 7. Logging
 
 Hermes owns logging for everything that runs inside it.[14]
-
-**Status.** The first list below describes Hermes v0.23.1. Of the second list, only the `events` table exists (`migrations/0001_memory_store.sql`), and nothing writes to it yet. The key patterns, the forced redaction of every value before it is stored, and the one helper are planned together (#67 in this repository); redaction of what is sent off the host arrives with the code that sends it. The lint enforces part of rule L1 on new code, and review covers the rest (CONTRIBUTING.md 5.4 and 8.2).
 
 - It writes `agent.log`, `errors.log` (WARNING and above) and, in gateway mode, `gateway.log` under `~/.hermes/logs/`.
 - It rotates them: 5 MB and 3 backups by default, set by `logging.max_size_mb` and `logging.backup_count`.

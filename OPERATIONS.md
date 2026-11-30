@@ -4,7 +4,7 @@ This document describes where the build runs and what must be configured for it 
 
 Facts about Hermes are stated for **Hermes v0.23.1**. Re-check them before upgrading Hermes.
 
-**Status.** Sections 1–8 preserve the deployment reference from [the previous Hermes repository](https://github.com/andrewalhaj/Custom-Hermes-Agent-Final). Bare issue numbers refer to that project. This repository has no deployment yet. Use disposable infrastructure for the first milestone and rehearse migration and rollback there before connecting it to the shared store.
+Sections 1–8 are the deployment reference, carried forward from [the previous Hermes repository](https://github.com/andrewalhaj/Custom-Hermes-Agent-Final). Bare issue numbers refer to that project. Rehearse a migration and its rollback on disposable infrastructure before running either against the shared store. What is applied and deployed is in [STATUS.md](STATUS.md).
 
 ## 1. Deployment values
 
