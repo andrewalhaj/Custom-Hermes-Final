@@ -376,6 +376,30 @@ FORMAT_CASES = [
         {"pyproject.toml": CONFIG, "GUIDE.md": f"# Guide\n\nDo not write `{FMT}: off` or `{FMT}: skip`.\n"},
         None,
     ),
+    (
+        "an example switched off by the guide's own comment",
+        {
+            "pyproject.toml": CONFIG,
+            "GUIDE.md": f"# Guide\n\n<!-- {FMT}:off -->\n```python\nx  =  1\n```\n<!-- {FMT}:on -->\n",
+        },
+        "a comment switches the formatter off",
+    ),
+    (
+        "the same with a space",
+        {
+            "pyproject.toml": CONFIG,
+            "GUIDE.md": f"# Guide\n\n<!-- {FMT}: off -->\n```python\nx  =  1\n```\n<!-- {FMT}: on -->\n",
+        },
+        "a comment switches the formatter off",
+    ),
+    (
+        "the other tool's comment in a guide",
+        {
+            "pyproject.toml": CONFIG,
+            "GUIDE.md": f"# Guide\n\n<!-- blacken-docs:off -->\n```python\nx  =  1\n```\n<!-- blacken-docs:on -->\n",
+        },
+        "a comment switches the formatter off",
+    ),
 ]
 
 
