@@ -20,6 +20,8 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
 
 NOQA = "no" + "qa"  # kept apart so the noqa ban does not match this file
+TYPE_IGNORE = "type: " + "ignore"  # kept apart for the same reason, as is the next
+PYRIGHT = "pyright" + ":"
 # The repository's own configuration. It ends inside [tool.ruff.lint], so a case can append keys to that table.
 CONFIG = (ROOT / "pyproject.toml").read_text()
 CODE = "x = 1\n"
@@ -136,6 +138,18 @@ NOQA_CASES = [
     ("names a LOG code, no space", {"a.py": f"x = 1  # {NOQA}:LOG015\n"}, "git grep exited 0"),
     ("names TID251 after another rule", {"a.py": f"x = 1  # {NOQA}: F401,TID251\n"}, "git grep exited 0"),
     ("another rule that only ends like a code", {"a.py": f"x = 1  # {NOQA}: PLC0415, RUF100\n"}, None),
+    # The same step refuses a comment that silences pyright, on a line or for a whole file.
+    ("a type comment that ignores nothing", {"a.py": "x = []  # type: list[int]\n"}, None),
+    ("a type-ignore comment", {"a.py": f"x = 1  # {TYPE_IGNORE}\n"}, "git grep exited 0"),
+    (
+        "a type-ignore comment naming a rule",
+        {"a.py": f"x = 1  #{TYPE_IGNORE.upper()}[assignment]\n"},
+        "git grep exited 0",
+    ),
+    ("a comment that only mentions pyright", {"a.py": "x = 1  # pyright checks this in strict mode\n"}, None),
+    ("a pyright ignore comment", {"a.py": f"x = 1  # {PYRIGHT} ignore[reportReturnType]\n"}, "git grep exited 0"),
+    ("a file-level pyright mode", {"a.py": f"# {PYRIGHT} basic\nx = 1\n"}, "git grep exited 0"),
+    ("a file-level pyright rule switch", {"a.py": f"#{PYRIGHT} reportReturnType=false\nx = 1\n"}, "git grep exited 0"),
 ]
 
 
