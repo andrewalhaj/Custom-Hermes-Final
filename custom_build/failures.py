@@ -128,11 +128,12 @@ def redact(text):
 
 
 def _clean(value):
-    """Text redacted and then cut, in that order (rule L4); a mapping or a list walked; the rest as it is."""
+    """Text redacted and then cut, in that order (rule L4); a mapping's keys and values and a list's items
+    walked; the rest as it is."""
     if isinstance(value, str):
         return redact(value)[:TEXT_LIMIT]
     if isinstance(value, dict):
-        return {key: _clean(item) for key, item in value.items()}
+        return {_clean(key): _clean(item) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
         return [_clean(item) for item in value]
     return value
@@ -147,15 +148,20 @@ def _lost(code, lost, source, why):
 def record(conn, code, result, *, source, reason=None, project=None, session_id=None, turn=None, detail=None):
     """Log one JSON line and write the matching memory.events row; return True when the row was written.
 
-    `conn` is a psycopg connection, or None when the caller has none because the store is down. `detail`
-    holds IDs, counts, scores and hashes, never content. Every text value is redacted and then cut before
-    it is logged or stored.
+    `conn` is a psycopg connection in autocommit mode, so that True means the row is committed and not
+    waiting on a caller's transaction; or None when the caller has none because the store is down.
+    `detail` holds IDs, counts, scores and hashes, never content. Every text value, the keys of `detail`
+    among them, is redacted and then cut before it is logged or stored. A failure code, or a failed or
+    degraded result, is logged at WARNING; any other event at INFO.
 
-    Raises UnknownCode for a code outside the catalog and ValueError for an unknown result, before
-    anything is logged or written. Returns False, and never raises, in these three cases, each logged at
-    ERROR with its own code so a caller and a reader can tell them apart:
+    Raises, before anything is logged or written: UnknownCode for a code outside the catalog, and
+    ValueError for an unknown result or a connection that is not in autocommit mode. Each is a bug in
+    the caller.
+
+    Returns False in these three cases. The caller gets the same False for each; a reader of the log
+    tells them apart by the code of the ERROR line:
     - the redactor is missing or raises a pattern error (ImportError, re.error): `redact.failed`, with the
-      error's type only. Nothing of the event is logged or stored;
+      error's type and no text from the caller. Nothing of the event is logged or stored;
     - `conn` is None: the event's line is logged, then `events.write_failed`;
     - the store fails or refuses the insert (psycopg.Error): the event's line is logged, then
       `events.write_failed` with the error's type and SQL state, never its message.
@@ -165,26 +171,28 @@ def record(conn, code, result, *, source, reason=None, project=None, session_id=
         raise UnknownCode(code)
     if result not in RESULTS:
         raise ValueError(f"result must be one of {RESULTS}, not {result!r}")
+    if conn is not None and not conn.autocommit:
+        raise ValueError("record needs a connection in autocommit mode, so that its row does not wait on a transaction")
     try:
         fields = _clean({"code": code, "source": source, "project": project, "session_id": session_id,
                          "turn": turn, "result": result, "reason": reason, "detail": detail or {}})
     except (ImportError, re.error) as exc:
-        _lost("redact.failed", code, source, type(exc).__name__)
+        _lost("redact.failed", code, None, type(exc).__name__)   # the source is unredacted here, so it is left out
         return False
-    logger.log(logging.WARNING if result in ("failed", "degraded") else logging.INFO, json.dumps(fields))
+    failure = code in SEVERITY or result in ("failed", "degraded")
+    logger.log(logging.WARNING if failure else logging.INFO, json.dumps(fields))
     if conn is None:
-        _lost("events.write_failed", code, source, "no connection to the store")
+        _lost("events.write_failed", code, fields["source"], "no connection to the store")
         return False
     try:
-        with conn.transaction():
-            conn.execute(
-                "insert into memory.events (source, project, session_id, turn, code, result, reason, detail)"
-                " values (%s, %s, %s, %s, %s, %s, %s, %s)",
-                (fields["source"], fields["project"], fields["session_id"], fields["turn"], code, result,
-                 fields["reason"], Jsonb(fields["detail"])),
-            )
+        conn.execute(
+            "insert into memory.events (source, project, session_id, turn, code, result, reason, detail)"
+            " values (%s, %s, %s, %s, %s, %s, %s, %s)",
+            (fields["source"], fields["project"], fields["session_id"], fields["turn"], code, result,
+             fields["reason"], Jsonb(fields["detail"])),
+        )
     except psycopg.Error as exc:
         # psycopg's message can quote the row, so only the type and the SQL state are kept (rule L5)
-        _lost("events.write_failed", code, source, f"{type(exc).__name__} {exc.sqlstate or ''}".strip())
+        _lost("events.write_failed", code, fields["source"], f"{type(exc).__name__} {exc.sqlstate or ''}".strip())
         return False
     return True
