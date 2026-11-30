@@ -26,7 +26,7 @@ def report(**changes):
 
 
 def test_the_checklist_holds_every_code_failure_and_logging_rule_in_the_guide():
-    expected = [f"C{n}" for n in range(1, 11)] + [f"F{n}" for n in range(1, 7)] + [f"L{n}" for n in range(1, 6)]
+    expected = [f"C{n}" for n in range(1, 12)] + [f"F{n}" for n in range(1, 7)] + [f"L{n}" for n in range(1, 6)]
     assert [key for key in ITEMS if key[0] in "CFL"] == expected
     assert ITEMS["C2"].startswith("No catch-everything blocks")
 
@@ -37,8 +37,8 @@ def test_the_checklist_has_one_item_each_for_sections_8_and_9_and_no_workflow_ru
 
 
 def test_a_rule_added_to_the_guide_joins_the_checklist():
-    grown = GUIDE.replace("\n## 6. Failure rules", "- **C11. A new rule.** Its text.\n\n## 6. Failure rules")
-    assert review.checklist(grown)["C11"] == "A new rule."
+    grown = GUIDE.replace("\n## 6. Failure rules", "- **C99. A new rule.** Its text.\n\n## 6. Failure rules")
+    assert review.checklist(grown)["C99"] == "A new rule."
 
 
 def test_a_guide_without_its_rules_is_an_error_not_an_empty_checklist():
@@ -47,7 +47,7 @@ def test_a_guide_without_its_rules_is_an_error_not_an_empty_checklist():
 
 
 @pytest.mark.parametrize(
-    "line", ["- **C11.** A rule in another format.", "- **C11** No full stop.", "**C11. Not a list item.**"]
+    "line", ["- **C99.** A rule in another format.", "- **C99** No full stop.", "**C99. Not a list item.**"]
 )
 def test_a_rule_the_parser_cannot_read_is_an_error_not_a_silent_gap(line):
     with pytest.raises(ValueError, match="rule IDs in the guide"):
