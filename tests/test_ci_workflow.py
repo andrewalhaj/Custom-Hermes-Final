@@ -825,7 +825,8 @@ def test_ci_installs_a_pinned_gitleaks_checked_against_its_checksum_before_the_t
 def run_hook(cwd, path, files=None):
     if files is not None:
         subprocess.run(["git", "init", "-q", str(cwd)], check=True)
-        for name, body in files.items():
+        # every repository the hook runs in pins its formatter; a case that needs another pin gives its own
+        for name, body in {"pyproject.toml": pin(installed_ruff()), **files}.items():
             (cwd / name).write_text(body)
             git(cwd, "add", "-f", name)
     result = subprocess.run(
@@ -841,7 +842,8 @@ def tools_path(tmp_path, *tools):
     for tool in tools:
         found = shutil.which(tool)
         assert found, f"{tool} is not on PATH; install it as CONTRIBUTING.md 4.4 says"
-        (bin_dir / tool).symlink_to(found)
+        if not (bin_dir / tool).exists():  # a test that runs the hook twice asks for the same tools twice
+            (bin_dir / tool).symlink_to(found)
     return f"{bin_dir}:/usr/bin:/bin"
 
 
@@ -867,12 +869,12 @@ def test_the_hook_refuses_when_gitleaks_is_missing(tmp_path):
 
 def test_the_hook_refuses_a_file_the_formatter_would_change_and_names_it(tmp_path):
     code, output = run_hook(tmp_path, hook_path(tmp_path), {"a.py": CODE, "b.py": "x=1\n"})
-    assert code != 0 and "--> b.py:" in output and "nothing was committed" in output, output
+    assert code != 0 and "not formatted: b.py" in output and "nothing was committed" in output, output
 
 
 def test_the_hook_refuses_an_unformatted_example_in_a_guide(tmp_path):
     code, output = run_hook(tmp_path, hook_path(tmp_path), {"GUIDE.md": "# Guide\n\n```python\nx=1\n```\n"})
-    assert code != 0 and "--> GUIDE.md:" in output, output
+    assert code != 0 and "not formatted: GUIDE.md" in output, output
 
 
 def test_the_hook_judges_what_is_staged_not_what_is_on_disk(tmp_path):
@@ -880,7 +882,7 @@ def test_the_hook_judges_what_is_staged_not_what_is_on_disk(tmp_path):
     run_hook(tmp_path, hook_path(tmp_path), {"a.py": "x=1\n"})
     (tmp_path / "a.py").write_text(CODE)
     code, output = run_hook(tmp_path, hook_path(tmp_path))
-    assert code != 0 and "a.py" in output and "nothing was committed" in output, output
+    assert code != 0 and "not formatted: a.py" in output and "nothing was committed" in output, output
 
 
 def test_the_hook_leaves_a_file_that_is_not_staged_alone(tmp_path):
@@ -928,7 +930,7 @@ def test_the_hook_refuses_when_ruff_is_missing(tmp_path):
 def test_the_hook_reports_a_secret_before_it_looks_at_formatting(tmp_path):
     files = {TOKEN_FILE: f'token = "{fake_token()}"\n', "b.py": "x=1\n"}
     code, output = run_hook(tmp_path, hook_path(tmp_path), files)
-    assert code != 0 and "gitleaks found a secret" in output and "--> b.py:" not in output, output
+    assert code != 0 and "gitleaks found a secret" in output and "not formatted" not in output, output
 
 
 def test_the_hook_refuses_when_git_cannot_read_what_is_staged(tmp_path):
