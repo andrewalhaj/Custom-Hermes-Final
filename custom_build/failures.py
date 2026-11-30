@@ -1,5 +1,5 @@
 """The failure module: the catalog of codes, the one recording helper and the boundary wrapper
-(ARCHITECTURE.md sections 2, 6.1 and 7; rules C2, F1 to F6 and L3 to L5).
+(ARCHITECTURE.md sections 2, 6.1 and 7).
 
 Every event is logged as one JSON line and written to memory.events with the same fields, through
 `record`. `boundary` wraps each method Hermes calls on the memory provider; the job wrapper is not
@@ -15,6 +15,8 @@ import traceback
 
 import psycopg
 from psycopg.types.json import Jsonb
+
+from . import settings
 
 logger = logging.getLogger(__name__)
 
@@ -110,9 +112,9 @@ SEVERITY = {
     "unhandled": "high",
 }
 
-# The codes the build shows in a turn. None yet: `unhandled` reaches a turn only from a crash in
-# prefetch(), not from one anywhere else, so it is not listed as shown.
-SHOWN_IN_TURN = frozenset()
+# The codes the build shows in a turn. `unhandled` is shown for a crash in prefetch() only: a crash in any
+# other provider method is raised to Hermes.
+SHOWN_IN_TURN = frozenset({"unhandled"})
 
 RESULTS = ("ok", "empty", "failed", "degraded")
 TEXT_LIMIT = 500  # characters kept of any text an event carries (rule L5)
@@ -134,7 +136,7 @@ def redact(text):
 
     It masks the Supabase key formats only in a process where `register()` has handed Hermes the
     build's patterns; a caller in a process that loads the plugin another way must see to that first."""
-    # imported here, so the catalog can be read where Hermes is not installed
+    # imported here, so that a redactor that cannot be imported is a failure of the write, not of the load
     from agent.redact import redact_sensitive_text
 
     return redact_sensitive_text(text, force=True)
@@ -255,16 +257,14 @@ def _locations(exc):
     that a cut keeps where it was raised. Never its message, a source line or a local variable: any of
     them can hold content or a secret."""
     frames = reversed(traceback.extract_tb(exc.__traceback__))
-    return f"{type(exc).__name__} at " + "; ".join(f"{f.filename}:{f.lineno} in {f.name}" for f in frames)
+    where = f"{type(exc).__name__} at " + "; ".join(f"{f.filename}:{f.lineno} in {f.name}" for f in frames)
+    return where[:TEXT_LIMIT]
 
 
 def _record_crash(code, where, read_settings, session_id):
     """Record a crash no handler caught, under the machine's name; True when its row was written.
 
     Raises whatever the redactor, `read_settings` or `record` raises, apart from settings.Unusable."""
-    # imported here, so the catalog can be read where Hermes is not installed
-    from . import settings
-
     reason = redact(where)
     try:
         machine_name, _ = read_settings()
@@ -299,7 +299,8 @@ def boundary(read_settings, *, note=None):
     lost, the type of the error that stopped it, and the diagnostic:
     - the settings are unusable (settings.Unusable): the line also names the settings at fault;
     - the redactor, `read_settings` or the helper raises anything else, a caller's bug among them: the
-      diagnostic in the line is then not redacted. It still holds the type and the locations only.
+      diagnostic in the line is then not redacted. It still holds the type and the locations only;
+    - the diagnostic itself cannot be built: the line holds the crash's type alone.
     """
 
     def contain(call, crashed, answer):
@@ -317,13 +318,18 @@ def boundary(read_settings, *, note=None):
         @functools.wraps(method)
         def wrapped(*args, **kwargs):
             def crashed(code, exc):
-                where = _locations(exc)
+                where = type(exc).__name__  # what the fallback line says if the diagnostic cannot be built
+
+                def recording():
+                    nonlocal where
+                    where = _locations(exc)
+                    session_id = kwargs.get("session_id") or None  # Hermes passes "" for no session
+                    return _record_crash(code, where, read_settings, session_id)
 
                 def not_recorded(code, broken):
                     _lost("events.write_failed", code, None, f"recording raised; the crash was: {where}", broken)
 
-                session_id = kwargs.get("session_id") or None  # Hermes passes "" for no session
-                contain(lambda: _record_crash(code, where, read_settings, session_id), not_recorded, False)
+                contain(recording, not_recorded, False)
 
             return contain(lambda: method(*args, **kwargs), crashed, note)
 
