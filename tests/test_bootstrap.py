@@ -325,3 +325,12 @@ def test_a_guide_without_the_pointer_is_found():
 @pytest.mark.parametrize("guide", GUIDES)
 def test_each_guide_points_to_the_status_file(guide):
     assert points_to_status((ROOT / guide).read_text(encoding="utf-8"))
+
+
+# The agent guide holds no status either, and points to STATUS.md in place of a README that does not exist (#77).
+
+def test_the_agent_guide_points_to_the_status_file_and_holds_no_status():
+    text = (ROOT / AGENT_GUIDE).read_text(encoding="utf-8")
+    assert points_to_status(text)
+    assert status_paragraphs(text) == []
+    assert "README.md" not in text and "milestone" not in text
