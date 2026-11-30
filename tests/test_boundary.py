@@ -1,4 +1,5 @@
-"""The boundary wrapper (issue #103; ARCHITECTURE.md sections 2 and 6.1; rules C2, F3, F5, L4 and L5).
+"""The boundary wrapper: what each entry point does after a crash, what the diagnostic holds, and that
+recording never replaces the failure.
 
 `failures.boundary` wraps a method Hermes calls on the memory provider. These tests wrap stand-in methods
 and read what the failure module logged, with Hermes v0.23.1's own redactor and the build's key patterns
@@ -70,7 +71,7 @@ def outcome(method, crash):
         return "raised", raised is crash
 
 
-# What each entry point does (ARCHITECTURE.md section 2's table)
+# What each entry point does
 
 
 def test_a_crash_in_prefetch_returns_the_note_and_records_unhandled(lines):
@@ -105,7 +106,7 @@ def test_a_method_that_does_not_raise_is_untouched(lines):
     assert (prefetch.__name__, prefetch.__doc__) == ("prefetch", "The recalled notes.")
 
 
-# The sanitized diagnostic (rule L5)
+# The sanitized diagnostic
 
 
 def test_the_diagnostic_holds_the_type_and_the_stack_locations(lines):
@@ -160,7 +161,7 @@ def test_the_diagnostic_is_redacted_before_it_is_logged(caplog, recorded, monkey
     assert FAKE_BODY in everything(caplog, recorded)
 
 
-# Recording must not replace the failure (rule F5)
+# Recording must not replace the failure
 
 ENTRY_POINTS = [({"note": NOTE}, ("returned", NOTE)), ({}, ("raised", True))]
 ENTRY_IDS = ["prefetch", "another method"]
