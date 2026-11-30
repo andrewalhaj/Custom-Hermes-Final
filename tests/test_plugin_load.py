@@ -192,8 +192,7 @@ def test_the_provider_defines_only_what_the_interface_requires_and_prefetch():
 
 def crash(tmp_path, *, machine_name):
     """A provider loaded by Hermes whose prefetch() and initialize() are each made to raise: prefetch's
-    answer, and the events the failure module logged. With no logging set up, Python prints a line at
-    WARNING or above on the error stream."""
+    answer, and the (level, event) lines the failure module left in Hermes's own `errors.log`."""
     home = tmp_path / "home"
     copy_plugin(home / "plugins" / "custom_build")
     setting = f"  entries:\n    custom_build:\n      settings:\n        machine_name: {machine_name}\n"
@@ -202,7 +201,9 @@ def crash(tmp_path, *, machine_name):
     (home / ".env").write_text(f"CUSTOM_BUILD_DATABASE_URL={DATABASE_URL}\n", encoding="utf-8")
     result = hermes(tmp_path, home, CRASH)
     assert result.returncode == 0, result.stderr[-2000:]
-    events = [json.loads(line) for line in result.stderr.splitlines() if line.startswith('{"code"')]
+    # Hermes writes "<date> <time> <level> <logger>: <message>", and the message is the event's JSON object.
+    logged = (home / "logs" / "errors.log").read_text(encoding="utf-8").splitlines()
+    events = [(line.split()[2], json.loads(line[line.index('{"code"') :])) for line in logged if '{"code"' in line]
     return json.loads(result.stdout.strip().splitlines()[-1])["note"], events
 
 
@@ -210,20 +211,20 @@ def test_a_crash_in_the_loaded_provider_is_recorded_under_the_machines_name(tmp_
     # The provider load's context cannot read settings, so this also proves the context the provider builds.
     note, events = crash(tmp_path, machine_name="host-a")
     assert note == custom_build.RECALL_CRASHED and "Recall failed" in note and "unhandled" in note
-    assert [(event["code"], event["source"]) for event in events] == [
-        ("unhandled", "host-a"),
-        ("events.write_failed", "host-a"),
+    assert [(level, event["code"], event["source"]) for level, event in events] == [
+        ("WARNING", "unhandled", "host-a"),
+        ("ERROR", "events.write_failed", "host-a"),
     ] * 2
-    assert events[0]["reason"].startswith("TypeError at ") and events[2]["reason"].startswith("TypeError at ")
+    assert events[0][1]["reason"].startswith("TypeError at ") and events[2][1]["reason"].startswith("TypeError at ")
 
 
 def test_a_crash_with_no_machine_name_is_still_answered_and_logged(tmp_path):
     note, events = crash(tmp_path, machine_name=None)
     assert note == custom_build.RECALL_CRASHED
-    assert [(event["code"], event["source"], event["detail"]) for event in events] == [
-        ("events.write_failed", None, {"lost": "unhandled", "error.type": "Unusable"})
+    assert [(level, event["code"], event["source"], event["detail"]) for level, event in events] == [
+        ("ERROR", "events.write_failed", None, {"lost": "unhandled", "error.type": "Unusable"})
     ] * 2
-    assert all(f"config.missing: {MACHINE_NAME}" in event["reason"] for event in events)
+    assert all(f"config.missing: {MACHINE_NAME}" in event["reason"] for _, event in events)
 
 
 def test_the_ordinary_load_registers_the_supabase_key_patterns(tmp_path):
