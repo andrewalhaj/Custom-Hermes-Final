@@ -825,8 +825,7 @@ def test_ci_installs_a_pinned_gitleaks_checked_against_its_checksum_before_the_t
 def run_hook(cwd, path, files=None):
     if files is not None:
         subprocess.run(["git", "init", "-q", str(cwd)], check=True)
-        # every repository the hook runs in pins its formatter; a case that needs another pin gives its own
-        for name, body in {"pyproject.toml": pin(installed_ruff()), **files}.items():
+        for name, body in files.items():
             (cwd / name).write_text(body)
             git(cwd, "add", "-f", name)
     result = subprocess.run(
@@ -894,31 +893,29 @@ def test_the_hook_leaves_a_file_that_is_not_staged_alone(tmp_path):
     assert code == 0, output
 
 
-def installed_ruff():
-    return subprocess.run(["ruff", "--version"], check=True, capture_output=True, text=True).stdout.split()[1]
+def test_the_hook_refuses_a_staged_file_ruff_cannot_read(tmp_path):
+    # A formatter that could not read the file has not checked it.
+    code, output = run_hook(tmp_path, hook_path(tmp_path), {"a.py": "def f(:\n"})
+    assert code != 0 and "ruff format exited 2 on the staged a.py" in output, output
 
 
-def pin(version):
-    return f'[dependency-groups]\ndev = ["ruff=={version}", "pytest==9.2.0"]\n'
+def test_the_hook_refuses_when_git_cannot_list_what_is_staged(tmp_path):
+    # A git that fails only at listing the staged files: gitleaks has passed by then.
+    path = hook_path(tmp_path)
+    real = shutil.which("git")
+    stub = pathlib.Path(path.split(":")[0]) / "git"
+    stub.write_text(f'#!/bin/sh\ncase " $* " in *" --name-only "*) exit 3 ;; esac\nexec {real} "$@"\n')
+    stub.chmod(0o755)
+    code, output = run_hook(tmp_path, path, {"a.py": CODE})
+    assert code != 0 and "git could not list what is staged" in output, output
 
 
-def test_the_hook_refuses_a_ruff_that_is_not_the_pinned_version(tmp_path):
-    # Another version formats differently, so the hook and CI would disagree.
-    code, output = run_hook(tmp_path, hook_path(tmp_path), {"pyproject.toml": pin("0.0.1"), "a.py": CODE})
-    assert code != 0 and f"ruff {installed_ruff()} is installed" in output and "pins 0.0.1" in output, output
-
-
-def test_the_hook_accepts_the_pinned_version(tmp_path):
-    code, output = run_hook(tmp_path, hook_path(tmp_path), {"pyproject.toml": pin(installed_ruff()), "a.py": CODE})
+def test_the_hook_reads_a_staged_file_whose_name_is_not_ascii(tmp_path):
+    # git prints such a name quoted and escaped unless it is told not to, and the quoted name is no path.
+    code, output = run_hook(tmp_path, hook_path(tmp_path), {"caf\u00e9.py": CODE})
     assert code == 0, output
-
-
-def test_the_hook_refuses_when_the_pin_cannot_be_read(tmp_path):
-    # A pyproject.toml with no ruff pin in it: the version cannot be checked, which must not pass as a match.
-    code, output = run_hook(
-        tmp_path, hook_path(tmp_path), {"pyproject.toml": "[tool.ruff]\nline-length = 120\n", "a.py": CODE}
-    )
-    assert code != 0 and "no ruff pin" in output, output
+    code, output = run_hook(tmp_path, hook_path(tmp_path), {"na\u00efve.py": "x=1\n"})
+    assert code != 0 and "not formatted: na\u00efve.py" in output, output
 
 
 def test_the_hook_refuses_when_ruff_is_missing(tmp_path):
