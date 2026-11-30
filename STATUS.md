@@ -45,7 +45,7 @@ with work in it.
 | Secret scan | Pre-commit hook and CI | Nothing |
 | Branch protection on `main` (8.1) | On | Nothing |
 | Allow-list `.gitignore` | Tested in both directions | Nothing |
-| Separate database roles | `memory_agent`, with its refusals tested on all three tables, and a store test run that fails without a database (#7, #57). `memory_maintenance`, with its refusals tested: nothing on facts or the level, no event but retention's own success, and no machine's login may run retention (#84) | Nothing |
+| Separate database roles | `memory_agent`, with its refusals tested on all three tables, and a store test run that fails without a database (#7, #57). `memory_maintenance`, with its refusals tested: nothing on facts or the level, no event but retention's own success, and no machine's login may run retention (#84) | The maintenance role is on the Supabase project only once `0003` is applied (#88) |
 | Dependency audit (8.2) | Hermes's pins carry hashes and CI requires them (#63). `pip-audit` runs in CI over the environment the tests ran in, and a moved pin fails the job (#5) | Whether a package the audit cannot look up should fail it, and what to do about an advisory that cannot be fixed (#85) |
 
 ## OPERATIONS.md
