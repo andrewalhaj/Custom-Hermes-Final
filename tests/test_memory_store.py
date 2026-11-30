@@ -100,6 +100,8 @@ def test_an_event_needs_one_of_the_four_results(db):
     "truncate memory.events",
     "update memory.schema_level set level = 99",
     "delete from memory.schema_level",
+    "truncate memory.schema_level",   # truncate is not subject to row level security (#57)
+    "insert into memory.schema_level (only_row, level) values (false, 99)",
     "alter table memory.facts add column extra text",
     "alter table memory.events drop column detail",
     "drop table memory.facts",
@@ -145,3 +147,19 @@ def migration_number(path):
 def test_migrations_are_numbered_from_one_without_gaps():
     # With test_the_agent_reads_the_store_level, this fails the newest migration when it forgets to set the level.
     assert [migration_number(p) for p in MIGRATIONS] == list(range(1, len(MIGRATIONS) + 1))
+
+
+def test_without_a_database_url_the_store_tests_fail_and_do_not_skip(monkeypatch):
+    # #57: a skip here would let the whole file pass with no database.
+    import conftest
+
+    monkeypatch.delenv("TEST_DATABASE_URL", raising=False)
+    with pytest.raises(pytest.fail.Exception, match="TEST_DATABASE_URL is not set"):
+        conftest.database_url()
+
+
+def test_with_a_database_url_it_is_returned(monkeypatch):
+    import conftest
+
+    monkeypatch.setenv("TEST_DATABASE_URL", "postgresql://example.invalid/db")
+    assert conftest.database_url() == "postgresql://example.invalid/db"
