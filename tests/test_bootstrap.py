@@ -311,12 +311,8 @@ def test_a_guide_holds_no_status_paragraph(guide):
     assert status_paragraphs((ROOT / guide).read_text(encoding="utf-8")) == []
 
 
-def test_the_status_file_exists():
-    # The pointer tests below only look for the link's text.
-    assert (ROOT / STATUS_FILE).is_file()
-
-
 def points_to_status(text):
+    # The link's text only; test_every_relative_link_and_anchor_in_the_guide_resolves fails when the file is missing.
     return f"]({STATUS_FILE})" in text
 
 

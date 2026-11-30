@@ -18,7 +18,7 @@ Last updated: 2026-11-29.
 | 3. Retrieval (3.1 to 3.8) | Nothing | All of it: embedding, the write path, retrieval with its recency term, delivery, the defaults, the eval set |
 | 4.1 Design rules | Followed by the two migrations that exist | Applies to each later migration |
 | 4.2 Schema | `facts` with explicit facts only (`id`, `body`, `basis`, `project`, `source`, `session_id`, `created_at`); `events` in full, without its two indexes; `schema_level` (#7) | On `facts`: the hash, kind, origin, turn, vector, search text and lifecycle columns, and its indexes. `transcript_chunks`. The two `events` indexes. The two search functions |
-| 4.3 Access and migrations | Schema not exposed through the Data API. `memory_agent`: select and insert on facts and events, each insert only under the login's own name; select on the level (#7, #25). Row level security on every table. The store level, set by each migration, with its test | Updates on `facts` for the lifecycle. `memory_maintenance`, retention and its cron job. The viewer role. Closing or keeping the `set role` route into `memory_agent` (#70) |
+| 4.3 Access and migrations | Schema not exposed through the Data API. `memory_agent`: select and insert on facts and events, each insert only under the login's own name; select on the level (#7, #25). Row level security on every table. The store level, set by each migration, with its test | Updates on `facts` for the lifecycle. `memory_maintenance`, retention and its cron job. The viewer role. Closing or keeping the `set role` route into `memory_agent` (#70). The plugin's own level number, and the test that fails a plugin whose number is not the newest migration's |
 | 5. Guards (5.1 to 5.6) | Nothing | All of it: the four guards, the startup check, the provider's check that the guards loaded with its serving-process test, the heartbeat's bypass check |
 | 6.1 The failure catalog | The catalog with every code, a severity for each failure code, and `SHOWN_IN_TURN` (empty); a test holds it to the guide's table (#61) | The recording helper (#67). The boundary wrapper and the job wrapper (#68). The test that every handler emits a catalog code (#5) |
 | 6.2 Where a failure appears | The `events` table (#7) | Writing to `errors.log` and to `events` (#67). The notice in the turn. The daily failure report (#69) |
@@ -54,9 +54,9 @@ with work in it.
 |---|---|---|
 | 1. Deployment values | Nothing | All of them |
 | 2. Where it runs | Nothing | No host runs this repository's build |
-| 3. Machine setup | Nothing | All of it, including a login in `memory_agent` for each agent host |
+| 3. Machine setup | Nothing | All of it, including a login in `memory_agent` for each agent host. No plugin release of this repository has been installed and tested (item 6) |
 | 4. Scheduled jobs | `pg_cron` is installed on the Supabase project, with no job scheduled | All of them (#69 for the report, the job-health check and the heartbeat). The report of the write gate's "always" answers, with the write gate |
 | 5. Upgrading Hermes | Hermes v0.23.1 pinned in CI from its own lock file (#61) | Nothing until the next Hermes version |
-| 6. Plugins from outside this repository | Nothing | Nothing is installed anywhere yet. No plugin release of this repository has been installed and tested (section 3) |
+| 6. Plugins from outside this repository | Nothing | Nothing is installed anywhere yet |
 | 7. Applying a migration | `0001` and `0002` applied to the Supabase project on 2026-11-29; the store level there is 2 (#13) | Each later migration, after its pull request merges |
 | 8. Deploying to an agent host | Nothing | `scripts/deploy.py` and the first deployment |
