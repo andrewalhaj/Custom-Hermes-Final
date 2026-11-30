@@ -103,6 +103,35 @@ def test_a_transaction_opened_on_an_autocommit_connection_is_refused_too(db, lin
     assert lines() == [] and rows(db) == []
 
 
+def test_a_transaction_that_has_already_failed_is_refused_too(db, lines):
+    # A caller recording its own failed query from inside its transaction: the commonest way to get here.
+    with psycopg.connect(db["agent"], autocommit=True) as conn, conn.transaction():
+        with pytest.raises(psycopg.errors.UndefinedTable):
+            conn.execute("select 1 from memory.no_such_table")
+        assert conn.info.transaction_status == psycopg.pq.TransactionStatus.INERROR
+        with pytest.raises(ValueError, match="transaction"):
+            failures.record(conn, "db.query", "failed", source=AGENT)
+        raise psycopg.Rollback   # leaves the failed block quietly
+    assert lines() == [] and rows(db) == []
+
+
+class Busy:
+    """A connection another thread is running a command on: psycopg makes the insert wait its turn."""
+    autocommit = True
+    info = type("Info", (), {"transaction_status": psycopg.pq.TransactionStatus.ACTIVE})()
+
+    def __init__(self):
+        self.ran = []
+
+    def execute(self, query, params):
+        self.ran.append(params)
+
+
+def test_a_connection_that_is_busy_is_not_refused(lines):
+    conn = Busy()
+    assert failures.record(conn, "db.query", "failed", source=AGENT) is True and len(conn.ran) == 1
+
+
 # A row that cannot be written (F5)
 
 def test_without_a_connection_the_failure_and_its_lost_write_are_both_in_the_log(lines):
@@ -111,6 +140,7 @@ def test_without_a_connection_the_failure_and_its_lost_write_are_both_in_the_log
     (first, original), (second, lost) = lines()
     assert (first, original["code"], original["reason"]) == ("WARNING", "db.unreachable", "connect timed out")
     assert (second, lost["code"], lost["result"], lost["detail"]) == ("ERROR", "events.write_failed", "failed", {"lost": "db.unreachable"})
+    assert lost["reason"] == "no connection to the store"
 
 
 def test_a_row_the_store_refuses_is_logged_as_a_lost_write_without_the_rows_text(db, lines):
@@ -118,9 +148,10 @@ def test_a_row_the_store_refuses_is_logged_as_a_lost_write_without_the_rows_text
     assert record(db, "judge.error", "failed", source="host-b", reason="the judge said: private text") is False
     (_, original), (level, lost) = lines()
     assert original["code"] == "judge.error"
-    assert (level, lost["code"], lost["detail"]) == ("ERROR", "events.write_failed", {"lost": "judge.error"})
     # psycopg's message can quote the failing row; only the error's type and SQL state are kept (L5)
-    assert lost["reason"] == "InsufficientPrivilege 42501" and "private text" not in lost["reason"]
+    assert (level, lost["code"]) == ("ERROR", "events.write_failed")
+    assert lost["detail"] == {"lost": "judge.error", "error.type": "InsufficientPrivilege"} and lost["reason"] == "SQL state 42501"
+    assert "private text" not in json.dumps(lost)
     assert rows(db) == []
 
 
@@ -130,7 +161,7 @@ def test_a_connection_that_has_closed_is_a_lost_write(db, lines):
     assert failures.record(conn, "db.query", "failed", source=AGENT) is False
     (_, original), (level, lost) = lines()
     assert original["code"] == "db.query" and (level, lost["code"]) == ("ERROR", "events.write_failed")
-    assert lost["reason"].startswith("OperationalError")
+    assert lost["detail"] == {"lost": "db.query", "error.type": "OperationalError"}
 
 
 class WrongQuery:
@@ -147,6 +178,17 @@ def test_a_bug_in_the_helpers_own_query_is_not_recorded_as_a_lost_write(lines):
     with pytest.raises(psycopg.errors.UndefinedColumn):
         failures.record(WrongQuery(), "db.query", "failed", source=AGENT)
     assert [line["code"] for _, line in lines()] == ["db.query"]
+
+
+@pytest.mark.parametrize("kw, error", [
+    ({"turn": 2**31}, psycopg.DataError),                      # past the column's range
+    ({"detail": {"score": float("nan")}}, psycopg.DataError),   # not a number jsonb takes
+    ({"source": None}, psycopg.IntegrityError),                 # the column takes no null
+])
+def test_a_callers_malformed_argument_is_not_recorded_as_a_lost_write(db, lines, kw, error):
+    with pytest.raises(error):
+        record(db, "db.query", "failed", **kw)
+    assert "events.write_failed" not in [line["code"] for _, line in lines()] and rows(db) == []
 
 
 # Forced redaction (L4), and the secret-leak test of CONTRIBUTING.md section 8
@@ -233,7 +275,7 @@ def test_when_the_redactor_is_missing_nothing_of_the_event_is_stored_and_the_log
     ((level, line),) = lines()
     # no caller text at all: the source is unredacted here, so it is left out too
     assert (level, line["code"], line["result"], line["source"]) == ("ERROR", "redact.failed", "failed", None)
-    assert line["reason"] == type(error).__name__ and line["detail"] == {"lost": "judge.error"}
+    assert line["detail"] == {"lost": "judge.error", "error.type": "NoRedactor"}
     assert FAKE_BODY not in json.dumps(line) and rows(db) == []
 
 
