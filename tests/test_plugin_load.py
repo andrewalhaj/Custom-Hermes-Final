@@ -1,10 +1,8 @@
 """Load custom_build the way an agent host does (ARCHITECTURE.md section 1; CONTRIBUTING.md 8 and 8.2).
 
-Each case copies the plugin into a throwaway Hermes home and runs Hermes v0.23.1's ordinary discovery, or
-`hermes plugins doctor --ci`, in a process of its own, because Hermes keeps its plugin registry per process.
-Needs Hermes importable from the interpreter that runs the tests. The memory-provider loader is not run
-yet: the plugin has no provider. For the same reason nothing here proves `kind: standalone`: Hermes
-reads a plugin without that line as standalone unless its code defines a memory provider.
+Each case copies the plugin into a throwaway Hermes home and runs Hermes v0.23.1's ordinary discovery, its
+memory-provider loader, or `hermes plugins doctor --ci`, in a process of its own, because Hermes keeps its
+plugin registry per process. Needs Hermes importable from the interpreter that runs the tests.
 """
 
 import json
@@ -13,6 +11,8 @@ import shutil
 import subprocess
 import sys
 
+import custom_build
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 PLUGIN = ROOT / "custom_build"
 # Shaped like Supabase's documented keys. Fake values, put together at run time so that no key-shaped
@@ -20,16 +20,58 @@ PLUGIN = ROOT / "custom_build"
 FAKE_BODY = "N7UNd0UgjKTV-Uodkm0Hg0_xSvQ7d3m"
 FAKE_SECRET = "sb_" + "secret_" + FAKE_BODY
 FAKE_PUBLISHABLE = "sb_" + "publishable_" + FAKE_BODY
+MACHINE_NAME = "plugins.entries.custom_build.settings.machine_name"
+# No password in it, so that no credential-shaped literal sits in the repository.
+DATABASE_URL = "postgresql://host-a@db.example.test:5432/postgres?sslmode=require"
 
 SCENARIO = r"""
 import json, sys
-from hermes_cli.plugins import discover_plugins, get_plugin_manager
+import plugins.memory
+from hermes_cli.plugins_context import PluginContext
 
+# Only register() may supply the provider: Hermes otherwise instantiates any MemoryProvider subclass it
+# finds in the module, which would hide a register() that skips the provider.
+assert hasattr(plugins.memory, "_instantiate_subclass"), "Hermes renamed its provider fallback; re-check this patch"
+plugins.memory._instantiate_subclass = lambda namespace: None
+ordinary_provider_calls = []
+_original = PluginContext.register_memory_provider
+def _counted(self, provider):
+    ordinary_provider_calls.append(type(provider).__name__)
+    return _original(self, provider)
+PluginContext.register_memory_provider = _counted
+
+from hermes_cli.plugins import discover_plugins, get_plugin_manager
+from agent.memory_provider import MemoryProvider
 from agent.redact import redact_sensitive_text
 
 discover_plugins()
 entry = next((p for p in get_plugin_manager().list_plugins() if p["name"] == "custom_build"), None)
-print(json.dumps({**(entry or {}), "found": entry is not None, "redacted": redact_sensitive_text(" ".join(sys.argv[1:]))}))
+provider = plugins.memory.load_memory_provider("custom_build") if sys.argv[1] == "provider" else None
+print(json.dumps({
+    **(entry or {}),
+    "found": entry is not None,
+    "provider": isinstance(provider, MemoryProvider) and {
+        "name": provider.name,
+        "available": provider.is_available(),
+        "notes": provider.prefetch("anything", session_id="s1"),
+        "schemas": provider.get_tool_schemas(),
+    },
+    "ordinary_provider_calls": ordinary_provider_calls,
+    "redacted": redact_sensitive_text(" ".join(sys.argv[2:])),
+}))
+"""
+# A provider method called wrongly raises a TypeError inside the boundary wrapper, with nothing stood in.
+CRASH = r"""
+import json
+import hermes_cli.main   # what the `hermes` command runs: importing it loads the profile's .env
+import plugins.memory
+import pytest
+
+provider = plugins.memory.load_memory_provider("custom_build")
+note = provider.prefetch()
+with pytest.raises(TypeError, match="session_id"):
+    provider.initialize()
+print(json.dumps({"note": note}))
 """
 DOCTOR = "import sys; from hermes_cli.main import main; sys.argv = ['hermes', *sys.argv[1:]]; main()"
 
@@ -46,39 +88,45 @@ def hermes(tmp_path, home, *args):
     )
 
 
+def change(path, old, new):
+    """Replace the one place `old` stands in a file of the copy."""
+    text = path.read_text(encoding="utf-8")
+    assert text.count(old) == 1, f"expected {old!r} once in {path.name}"
+    path.write_text(text.replace(old, new), encoding="utf-8")
+
+
+REGISTER = "def register(ctx) -> None:\n"
+ONLY_ON_THE_PROVIDER_LOAD = 'if not hasattr(type(ctx), "state"):'
+REGISTERS_THE_PROVIDER = "ctx.register_memory_provider(CustomBuildProvider())"
+
+
 def break_register(plugin_dir):
     """Make the copy's register() raise."""
-    init = plugin_dir / "__init__.py"
-    text = init.read_text(encoding="utf-8")
-    assert "def register(ctx) -> None:\n" in text
-    init.write_text(
-        text.replace(
-            "def register(ctx) -> None:\n", "def register(ctx) -> None:\n    raise RuntimeError('broken on purpose')\n"
-        ),
-        encoding="utf-8",
-    )
+    change(plugin_dir / "__init__.py", REGISTER, REGISTER + "    raise RuntimeError('broken on purpose')\n")
     return plugin_dir
 
 
-def load(tmp_path, *, enabled=True, broken=False):
-    """Hermes's entry for the plugin after ordinary discovery in a throwaway home."""
+def load(tmp_path, *, enabled=True, broken=False, provider=False, init=None, manifest=None):
+    """Hermes's entry for the plugin after ordinary discovery in a throwaway home, and, with `provider`,
+    what its memory-provider loader gave. `init` and `manifest` are each an (old, new) change to the copy."""
     home = tmp_path / "home"
     plugin = copy_plugin(home / "plugins" / "custom_build")
     if broken:
         break_register(plugin)
+    if init:
+        change(plugin / "__init__.py", *init)
+    if manifest:
+        change(plugin / "plugin.yaml", *manifest)
     names = "\n    - custom_build\n" if enabled else " []\n"
-    (home / "config.yaml").write_text(f"plugins:\n  enabled:{names}", encoding="utf-8")
-    result = hermes(tmp_path, home, SCENARIO, FAKE_SECRET, FAKE_PUBLISHABLE)
+    config = f"memory:\n  provider: custom_build\nplugins:\n  enabled:{names}"
+    (home / "config.yaml").write_text(config, encoding="utf-8")
+    result = hermes(tmp_path, home, SCENARIO, "provider" if provider else "ordinary", FAKE_SECRET, FAKE_PUBLISHABLE)
     assert result.returncode == 0, result.stderr[-2000:]
     return json.loads(result.stdout.strip().splitlines()[-1])
 
 
 def ordinary_load_ok(entry):
-    """The ordinary load happened, without an error, as the standalone plugin custom_build.
-
-    The `kind` part cannot fail yet: Hermes reads this plugin as standalone with or without the manifest's
-    line, until it defines a memory provider (#62).
-    """
+    """The ordinary load happened, without an error, as the standalone plugin custom_build."""
     return entry["found"] and entry["error"] is None and entry["enabled"] and entry["kind"] == "standalone"
 
 
@@ -103,13 +151,94 @@ def test_a_plugin_that_is_not_enabled_fails_the_load_check(tmp_path):
     assert not ordinary_load_ok(entry) and "not enabled" in entry["error"]
 
 
+def test_a_manifest_without_kind_standalone_fails_the_load_check(tmp_path):
+    # Hermes reads a directory whose code defines a memory provider as a provider only, and skips its
+    # ordinary load, unless the manifest says otherwise.
+    entry = load(tmp_path, manifest=("kind: standalone\n", ""))
+    assert not ordinary_load_ok(entry) and entry["kind"] == "exclusive"
+
+
+def test_the_plugin_loads_through_hermes_memory_provider_loader(tmp_path):
+    entry = load(tmp_path, provider=True)
+    assert ordinary_load_ok(entry) and entry["provider"]["name"] == "custom_build"
+
+
+def test_a_register_that_skips_the_provider_fails_the_provider_load(tmp_path):
+    # The failing case for the test above. It fails only because the scenario switches off Hermes's
+    # fallback, which would build a provider from the class without register().
+    assert load(tmp_path, provider=True, init=(REGISTERS_THE_PROVIDER, "pass"))["provider"] is False
+
+
+def test_only_the_provider_load_registers_the_provider(tmp_path):
+    assert load(tmp_path, provider=True)["ordinary_provider_calls"] == []
+
+
+def test_a_register_that_does_not_tell_the_loads_apart_registers_the_provider_on_both(tmp_path):
+    # The failing case for the test above.
+    entry = load(tmp_path, provider=True, init=(ONLY_ON_THE_PROVIDER_LOAD, "if True:"))
+    assert entry["ordinary_provider_calls"] == ["CustomBuildProvider"]
+
+
+def test_the_provider_recalls_nothing_and_offers_no_tools(tmp_path):
+    provider = load(tmp_path, provider=True)["provider"]
+    assert (provider["available"], provider["notes"], provider["schemas"]) == (True, "", [])
+
+
+def test_the_provider_defines_only_what_the_interface_requires_and_prefetch():
+    # Every other method is Hermes's default.
+    defined = {name for name in vars(custom_build.CustomBuildProvider) if not name.startswith("_")}
+    assert defined == {"name", "is_available", "initialize", "get_tool_schemas", "prefetch"}
+
+
+def crash(tmp_path, *, machine_name):
+    """A provider loaded by Hermes whose prefetch() and initialize() are each made to raise: prefetch's
+    answer, and the events the failure module logged. With no logging set up, Python prints a line at
+    WARNING or above on the error stream."""
+    home = tmp_path / "home"
+    copy_plugin(home / "plugins" / "custom_build")
+    setting = f"  entries:\n    custom_build:\n      settings:\n        machine_name: {machine_name}\n"
+    config = f"memory:\n  provider: custom_build\nplugins:\n  enabled:\n    - custom_build\n{setting if machine_name else ''}"
+    (home / "config.yaml").write_text(config, encoding="utf-8")
+    (home / ".env").write_text(f"CUSTOM_BUILD_DATABASE_URL={DATABASE_URL}\n", encoding="utf-8")
+    result = hermes(tmp_path, home, CRASH)
+    assert result.returncode == 0, result.stderr[-2000:]
+    events = [json.loads(line) for line in result.stderr.splitlines() if line.startswith('{"code"')]
+    return json.loads(result.stdout.strip().splitlines()[-1])["note"], events
+
+
+def test_a_crash_in_the_loaded_provider_is_recorded_under_the_machines_name(tmp_path):
+    # The provider load's context cannot read settings, so this also proves the context the provider builds.
+    note, events = crash(tmp_path, machine_name="host-a")
+    assert note == custom_build.RECALL_CRASHED and "Recall failed" in note and "unhandled" in note
+    assert [(event["code"], event["source"]) for event in events] == [
+        ("unhandled", "host-a"),
+        ("events.write_failed", "host-a"),
+    ] * 2
+    assert events[0]["reason"].startswith("TypeError at ") and events[2]["reason"].startswith("TypeError at ")
+
+
+def test_a_crash_with_no_machine_name_is_still_answered_and_logged(tmp_path):
+    note, events = crash(tmp_path, machine_name=None)
+    assert note == custom_build.RECALL_CRASHED
+    assert [(event["code"], event["source"], event["detail"]) for event in events] == [
+        ("events.write_failed", None, {"lost": "unhandled", "error.type": "Unusable"})
+    ] * 2
+    assert all(f"config.missing: {MACHINE_NAME}" in event["reason"] for event in events)
+
+
 def test_the_ordinary_load_registers_the_supabase_key_patterns(tmp_path):
     # ARCHITECTURE.md section 7: Hermes's redactor has no pattern for these two key formats.
     assert FAKE_BODY not in load(tmp_path)["redacted"]
 
 
+def test_the_provider_load_alone_registers_the_supabase_key_patterns(tmp_path):
+    # So the provider never writes without them, even where the ordinary load did not happen.
+    entry = load(tmp_path, enabled=False, provider=True)
+    assert not ordinary_load_ok(entry) and entry["provider"] and FAKE_BODY not in entry["redacted"]
+
+
 def test_without_the_plugin_hermes_leaves_those_keys_in_the_text(tmp_path):
-    # The failing case for the test above.
+    # The failing case for the two tests above.
     redacted = load(tmp_path, enabled=False)["redacted"]
     assert FAKE_SECRET in redacted and FAKE_PUBLISHABLE in redacted
 
