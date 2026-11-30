@@ -1,7 +1,8 @@
 [dependency-groups]
 dev = ["ruff==0.17.4", "pytest==9.2.0", "pyyaml==6.0.3", "psycopg[binary]==3.3.9", "pip-audit==2.10.1", "pyright==1.1.414"]
 
-# Strict, over the plugin only. A comment cannot silence it: CI refuses one, and pyright reads none.
+# Strict, over the plugin only. The setting below makes pyright disregard a type-ignore comment; its own
+# `pyright:` comments it still honours, so the CI step that refuses both forms is the guard for those.
 [tool.pyright]
 include = ["custom_build"]
 pythonVersion = "3.14"

@@ -63,6 +63,7 @@ def read(ctx: SettingsContext) -> tuple[str, str]:
     ]
     if not any(name == DATABASE_URL for _, name in faults):
         try:
+            # The cast: no fault names the connection string, so it passed `_is_text`.
             psycopg.conninfo.conninfo_to_dict(cast(str, database_url))
         except psycopg.ProgrammingError:
             # Noted here and raised below, outside this handler: psycopg's message quotes the string, which
