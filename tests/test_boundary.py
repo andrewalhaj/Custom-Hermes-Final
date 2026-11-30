@@ -259,6 +259,19 @@ def test_the_code_the_recall_note_carries_is_listed_as_shown_in_a_turn():
     assert carried == {"unhandled"} and carried <= failures.SHOWN_IN_TURN
 
 
+def test_every_method_the_provider_defines_goes_through_the_wrapper():
+    assert unwrapped(custom_build.CustomBuildProvider) == []
+
+    class Bare:
+        @failures.boundary(read_settings)
+        def prefetch(self): ...
+
+        def sync_turn(self): ...
+
+    # the failing case: a method added without the wrapper
+    assert unwrapped(Bare) == ["sync_turn"]
+
+
 def unwrapped(cls):
     """The public methods `cls` defines that do not go through a wrapper."""
     return sorted(
