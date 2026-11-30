@@ -16,9 +16,9 @@ Last updated: 2026-11-30.
 | 1. Overview: one plugin, loaded twice | `custom_build/` with its manifest; `register()` hands Hermes the redaction patterns; CI loads it through Hermes v0.23.1 (#61, #67) | The rest of what `register()` is to register: the hooks, the skills, the memory provider, and the patterns again on the provider load. The `kind: standalone` and provider-loader load tests (#62) |
 | 2. The memory-provider contract | Nothing | All of it |
 | 3. Retrieval (3.1 to 3.8) | Nothing | All of it: embedding, the write path, retrieval with its recency term, delivery, the defaults, the eval set |
-| 4.1 Design rules | Followed by the two migrations that exist | Applies to each later migration |
+| 4.1 Design rules | Followed by the three migrations that exist | Applies to each later migration |
 | 4.2 Schema | `facts` with explicit facts only (`id`, `body`, `basis`, `project`, `source`, `session_id`, `created_at`); `events` in full, without its two indexes; `schema_level` (#7) | On `facts`: the hash, kind, origin, turn, vector, search text and lifecycle columns, and its indexes. `transcript_chunks`. The two `events` indexes. The two search functions |
-| 4.3 Access and migrations | Schema not exposed through the Data API. `memory_agent`: select and insert on facts and events, each insert only under the login's own name; select on the level (#7, #25). Row level security on every table. The store level, set by each migration, with its test | Updates on `facts` for the lifecycle. `memory_maintenance`, retention and its cron job. The viewer role. Closing or keeping the `set role` route into `memory_agent` (#70). The plugin's own level number, and the test that fails a plugin whose number is not the newest migration's |
+| 4.3 Access and migrations | Schema not exposed through the Data API. `memory_agent`: select and insert on facts and events, each insert only under the login's own name; select on the level (#7, #25). Row level security on every table. The store level, set by each migration, with its test. `memory_maintenance`, which no login joins, and `memory.retain_events()`, which it owns and only the role that applied the migration may run, tested on a throwaway Postgres, as a role with CREATEROLE alone too (#84) | Updates on `facts` for the lifecycle. Retention of session chunks, with their table. Retention's `pg_cron` job, which a maintainer schedules once `0003` is applied (OPERATIONS.md section 4). The viewer role. Closing or keeping the `set role` route into `memory_agent` (#70). The plugin's own level number, and the test that fails a plugin whose number is not the newest migration's |
 | 5. Guards (5.1 to 5.6) | Nothing | All of it: the four guards, the startup check, the provider's check that the guards loaded with its serving-process test, the heartbeat's bypass check |
 | 6.1 The failure catalog | The catalog with every code, a severity for each failure code, and `SHOWN_IN_TURN` (empty); a test holds it to the guide's table (#61). The recording helper, which takes only codes in the catalog, and the test that every handler in the plugin emits a catalog code (#67) | The boundary wrapper and the job wrapper (#68) |
 | 6.2 Where a failure appears | The `events` table (#7). The helper logs each event as one line, at WARNING or above for a failed or degraded result, and writes its row; a row that cannot be written is logged locally as `events.write_failed` (#67) | The notice in the turn. The daily failure report (#69). Nothing calls the helper yet |
@@ -45,7 +45,7 @@ with work in it.
 | Secret scan | Pre-commit hook and CI | Nothing |
 | Branch protection on `main` (8.1) | On | Nothing |
 | Allow-list `.gitignore` | Tested in both directions | Nothing |
-| Separate database roles | `memory_agent`, with its refusals tested on all three tables, and a store test run that fails without a database (#7, #57) | The maintenance role, with retention (#84) |
+| Separate database roles | `memory_agent`, with its refusals tested on all three tables, and a store test run that fails without a database (#7, #57). `memory_maintenance`, with its refusals tested: nothing on facts or the level, no event but retention's own success, and no machine's login may run retention (#84) | Nothing |
 | Dependency audit (8.2) | Hermes's pins carry hashes and CI requires them (#63). `pip-audit` runs in CI over the environment the tests ran in, and a moved pin fails the job (#5) | Whether a package the audit cannot look up should fail it, and what to do about an advisory that cannot be fixed (#85) |
 
 ## OPERATIONS.md
@@ -55,8 +55,8 @@ with work in it.
 | 1. Deployment values | Nothing | All of them |
 | 2. Where it runs | Nothing | No host runs this repository's build |
 | 3. Machine setup | Nothing | All of it, including a login in `memory_agent` for each agent host. No plugin release of this repository has been installed and tested (item 6) |
-| 4. Scheduled jobs | `pg_cron` is installed on the Supabase project, with no job scheduled | All of them (#69 for the report, the job-health check and the heartbeat). The report of the write gate's "always" answers, with the write gate |
+| 4. Scheduled jobs | `pg_cron` is installed on the Supabase project, with no job scheduled. Retention's function is in migration `0003`, run under no `pg_cron` yet (#84) | All of them: retention's `pg_cron` job, which a maintainer schedules once `0003` is applied; the report, the job-health check and the heartbeat (#69). The report of the write gate's "always" answers, with the write gate |
 | 5. Upgrading Hermes | Hermes v0.23.1 pinned in CI from its own lock file (#61) | Nothing until the next Hermes version |
 | 6. Plugins from outside this repository | Nothing | Nothing is installed anywhere yet |
-| 7. Applying a migration | `0001` and `0002` applied to the Supabase project on 2026-11-29; the store level there is 2 (#13) | Each later migration, after its pull request merges |
+| 7. Applying a migration | `0001` and `0002` applied to the Supabase project on 2026-11-29; the store level there is 2 (#13) | `0003`, after its pull request merges (#84), then each later migration |
 | 8. Deploying to an agent host | Nothing | `scripts/deploy.py` and the first deployment |
