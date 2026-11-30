@@ -17,7 +17,8 @@ say nothing about progress. When they disagree with the code, the code is the fa
 issue. Facts about Hermes are for v0.23.1; re-check before relying on them with another version.
 
 ## Start of a task
-- `git config core.hooksPath .githooks` once per clone (gitleaks pre-commit; never `--no-verify`).
+- `git config core.hooksPath .githooks` once per clone (the pre-commit hook needs gitleaks and ruff on
+  `PATH`; never `--no-verify`).
 - `git fetch --prune`, `git switch main`, `git merge --ff-only origin/main`, then branch `<type>/<short-name>`.
 - Stage by path. Never `git add -A`, `git add .` or `git add -f`. The `.gitignore` is an allow-list: a new
   path it does not list needs a line in the same pull request, with a case in `tests/test_bootstrap.py`.
