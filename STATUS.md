@@ -7,7 +7,7 @@ describe the whole design and say nothing about progress; this file is the only 
 Update it in the pull request that changes what it says. Issue numbers here are this repository's. No
 secrets and no deployment identifiers go in it.
 
-Last updated: 2026-11-29.
+Last updated: 2026-11-30.
 
 ## ARCHITECTURE.md
 
@@ -36,7 +36,7 @@ with work in it.
 | Broad-handler check | In CI; its list of wrappers is empty, because neither wrapper exists | The two wrappers named in it (#68), by attribute name or another way (#53) |
 | Suppression ban | In CI | Nothing |
 | Tests in CI | In CI, with a throwaway Postgres 17 and Hermes v0.23.1 | Nothing |
-| Independent review on every pull request | In CI, not a required check | Three edge cases of the summary's size cap (#44) |
+| Independent review on every pull request | In CI, not a required check. The summary's size cap counts what is written, fences included (#44) | Nothing |
 | Actions pinned to a commit | Tested | Nothing |
 | Instruction-file contract | Tested | Nothing |
 | Plugin validation | Doctor, and the ordinary load with two failing cases (#61) | The `kind: standalone` case and the provider-loader load, which cannot fail until the plugin has a memory provider (#62) |
