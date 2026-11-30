@@ -17,7 +17,7 @@ import pytest
 from psycopg import sql
 
 MIGRATIONS = sorted((pathlib.Path(__file__).resolve().parent.parent / "migrations").glob("*.sql"))
-GROUP_ROLES = ("memory_agent",)
+GROUP_ROLES = ("memory_agent", "memory_maintenance")
 AGENT = "host-a"   # a machine's login is named as the machine
 
 
