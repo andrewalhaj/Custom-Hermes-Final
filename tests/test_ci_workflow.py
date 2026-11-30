@@ -23,6 +23,14 @@ NOQA = "no" + "qa"  # kept apart so the noqa ban does not match this file
 # The repository's own configuration. It ends inside [tool.ruff.lint], so a case can append keys to that table.
 CONFIG = (ROOT / "pyproject.toml").read_text()
 CODE = "x = 1\n"
+FMT = "fm" + "t"  # kept apart so the ban on formatter comments does not match this file
+
+
+def top(setting):
+    """The repository's configuration with one more setting in its top-level ruff table."""
+    if "[tool.ruff]\n" in CONFIG:
+        return CONFIG.replace("[tool.ruff]\n", f"[tool.ruff]\n{setting}\n", 1)
+    return f"[tool.ruff]\n{setting}\n" + CONFIG
 
 
 def steps():
@@ -181,7 +189,7 @@ PROBE_CASES = [
     ("ignore BLE001", {"pyproject.toml": CONFIG + 'ignore = ["BLE001"]\n'}, "ruff no longer reports BLE001"),
     ("extend-ignore prefix E", {"pyproject.toml": CONFIG + 'extend-ignore = ["E"]\n'}, "ruff no longer reports E722"),
     ("select replaces defaults", {"pyproject.toml": '[tool.ruff.lint]\nselect = ["F"]\n'}, "ruff exited 0"),
-    ("top-level ignore E722", {"pyproject.toml": '[tool.ruff]\nignore = ["E722"]\n' + CONFIG},
+    ("top-level ignore E722", {"pyproject.toml": top('ignore = ["E722"]')},
      "ruff no longer reports E722"),
     ("root ruff.toml ignores S110",
      {"pyproject.toml": CONFIG, "ruff.toml": '[lint]\nextend-select = ["BLE001", "S110"]\nignore = ["S110"]\n'},
@@ -222,12 +230,12 @@ COVERAGE_STEP = "ruff lints every tracked Python file"
 COVERAGE_CASES = [
     ("every file, nested and tests", {"pyproject.toml": CONFIG, "a.py": CODE, "pkg/b.py": CODE,
                                       "tests/test_c.py": CODE}, None),
-    ("include narrows to src", {"pyproject.toml": '[tool.ruff]\ninclude = ["src/**/*.py"]\n' + CONFIG,
+    ("include narrows to src", {"pyproject.toml": top('include = ["src/**/*.py"]'),
                                 "a.py": CODE, "src/b.py": CODE}, "does not lint:\na.py"),
     ("default exclude dist", {"pyproject.toml": CONFIG, "dist/y.py": CODE}, "does not lint:\ndist/y.py"),
     ("gitignore matches a tracked file", {"pyproject.toml": CONFIG, ".gitignore": "ignored.py\n",
                                           "a.py": CODE, "ignored.py": CODE}, "does not lint:\nignored.py"),
-    ("extend-exclude", {"pyproject.toml": '[tool.ruff]\nextend-exclude = ["pkg/"]\n' + CONFIG,
+    ("extend-exclude", {"pyproject.toml": top('extend-exclude = ["pkg/"]'),
                         "a.py": CODE, "pkg/b.py": CODE}, "does not lint:\npkg/b.py"),
 ]
 
@@ -243,6 +251,51 @@ def test_coverage_fails_when_a_tool_is_missing(tmp_path, tool, old):
     check(tmp_path, script, {"pyproject.toml": CONFIG, "a.py": CODE}, f"/nonexistent/{tool}")
 
 
+FORMAT_STEP = "every Python file is formatted"
+WIDE = "x = [" + ", ".join(["1111111111"] * 8) + "]\n"  # 100 characters: over ruff's default of 88, under 120
+TOO_WIDE = "x = [" + ", ".join(["1111111111"] * 11) + "]\n"  # 136 characters
+FORMAT_CASES = [
+    ("formatted, nested and tests", {"pyproject.toml": CONFIG, "a.py": CODE, "pkg/b.py": CODE, "tests/test_c.py": CODE}, None),
+    ("a line of 100 characters stays", {"pyproject.toml": CONFIG, "a.py": WIDE}, None),
+    ("a line over 120 is split", {"pyproject.toml": CONFIG, "a.py": TOO_WIDE}, "Would reformat: a.py"),
+    ("no spaces round an operator", {"pyproject.toml": CONFIG, "a.py": "x=1\n"}, "Would reformat: a.py"),
+    ("a nested file", {"pyproject.toml": CONFIG, "a.py": CODE, "pkg/b.py": "x=1\n"}, "Would reformat: pkg/b.py"),
+    ("a test file", {"pyproject.toml": CONFIG, "tests/test_c.py": "def f( a ):\n    return a\n"}, "Would reformat: tests/test_c.py"),
+    ("a block switched off", {"pyproject.toml": CONFIG, "a.py": f"# {FMT}: off\nx  =  1\n# {FMT}: on\n"},
+     "a comment switches the formatter off"),
+    ("a line skipped", {"pyproject.toml": CONFIG, "a.py": f"x  =  1  # {FMT}: skip\n"}, "a comment switches the formatter off"),
+    ("the other tool's comment", {"pyproject.toml": CONFIG, "a.py": "# ya" + "pf: disable\nx  =  1\n"},
+     "a comment switches the formatter off"),
+    ("the word in prose", {"pyproject.toml": CONFIG, "a.py": '"""Ruff can skip a line, and a format can be off."""\n'}, None),
+]
+
+
+@pytest.mark.parametrize("label,files,expect", FORMAT_CASES, ids=[c[0] for c in FORMAT_CASES])
+def test_format(tmp_path, label, files, expect):
+    check(tmp_path, step_script(FORMAT_STEP), files, expect)
+
+
+@pytest.mark.parametrize("tool,old", [("ruff", "ruff format"), ("git", "git grep")])
+def test_format_fails_when_a_tool_is_missing(tmp_path, tool, old):
+    # "Nothing to reformat" and "the tool did not run" must not look alike.
+    script = step_script(FORMAT_STEP).replace(old, f"/nonexistent/{old}")
+    check(tmp_path, script, {"pyproject.toml": CONFIG, "a.py": CODE}, "format check:")
+
+
+def test_the_format_check_runs_after_the_dev_tools_and_before_the_tests():
+    commands = [s.get("run", "") for s in steps()]
+    script = step_script(FORMAT_STEP)
+    assert commands.index("pip install --group dev") < commands.index(script) < commands.index("python -m pytest -q")
+
+
+def test_this_repository_is_formatted_at_120_columns():
+    import tomllib
+
+    assert tomllib.loads(CONFIG)["tool"]["ruff"]["line-length"] == 120
+    result = subprocess.run(["ruff", "format", "--check", "--no-cache", "."], cwd=ROOT, capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 CONFIG_STEP = "ruff configuration lives in the root pyproject.toml and narrows nothing"
 OUTSIDE = "ruff configuration outside the root pyproject.toml: "
 CONFIG_CASES = [
@@ -256,7 +309,7 @@ CONFIG_CASES = [
     ("nested pyproject.toml", {"pyproject.toml": CONFIG, "pkg/pyproject.toml": '[tool.ruff.lint]\nignore = ["E722"]\n'},
      OUTSIDE + "pkg/pyproject.toml"),
     ("root ruff.toml", {"pyproject.toml": CONFIG, "ruff.toml": "line-length = 100\n"}, OUTSIDE + "ruff.toml"),
-    ("tool.ruff extend-exclude", {"pyproject.toml": '[tool.ruff]\nextend-exclude = ["pkg/"]\n' + CONFIG},
+    ("tool.ruff extend-exclude", {"pyproject.toml": top('extend-exclude = ["pkg/"]')},
      "extend-exclude: pkg/"),
     ("tool.ruff.lint exclude", {"pyproject.toml": CONFIG + 'exclude = ["x.py"]\n'}, "exclude: x.py"),
     ("per-file ignore S110", {"pyproject.toml": CONFIG + '[tool.ruff.lint.per-file-ignores]\n"tests/*" = ["S110"]\n'},
@@ -271,10 +324,12 @@ CONFIG_CASES = [
     ("extend-ignore a G code the probe does not test", {"pyproject.toml": CONFIG + 'extend-ignore = ["G010"]\n'},
      "extend-ignore: G010"),
     ("ignore another rule", {"pyproject.toml": CONFIG + 'ignore = ["F401"]\n'}, None),
-    ("extend loads another settings file", {"pyproject.toml": '[tool.ruff]\nextend = "base.toml"\n' + CONFIG},
+    ("extend loads another settings file", {"pyproject.toml": top('extend = "base.toml"')},
      "extend: base.toml"),
     ("select narrows the rules", {"pyproject.toml": CONFIG + 'select = ["E", "G004"]\n'}, "select: E"),
-    ("top-level select", {"pyproject.toml": '[tool.ruff]\nselect = ["G004"]\n' + CONFIG}, "select: G004"),
+    ("top-level select", {"pyproject.toml": top('select = ["G004"]')}, "select: G004"),
+    ("the formatter excludes a folder", {"pyproject.toml": '[tool.ruff.format]\nexclude = ["pkg/"]\n' + CONFIG},
+     "exclude: pkg/"),
     ("per-file ignore G", {"pyproject.toml": CONFIG + '[tool.ruff.lint.per-file-ignores]\n"pkg/*" = ["G"]\n'},
      "per-file-ignores: pkg/*: G"),
     ("per-file ignore LOG015", {"pyproject.toml": CONFIG + '[tool.ruff.lint.per-file-ignores]\n"pkg/*" = ["LOG015"]\n'},
