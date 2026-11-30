@@ -114,6 +114,7 @@ VISIBLE = [
     "CONTRIBUTING.md",
     "OPERATIONS.md",
     "pyproject.toml",
+    "STATUS.md",
     ".github/dependabot.yml",
     ".github/workflows/ci.yml",
     ".github/workflows/new.yml",
@@ -274,3 +275,33 @@ def test_a_changed_rule_fails_in_either_file():
 ])
 def test_a_banned_instruction_file_fails(path):
     assert competing_instruction_files([AGENT_GUIDE, "tests/test_bootstrap.py", path]) == [path]
+
+
+# The three guides are instructions and playbooks only; what is built, applied and planned is in STATUS.md (#73).
+STATUS_FILE = "STATUS.md"
+STATUS_MARK = "**Status.**"
+
+
+def status_paragraphs(text):
+    return [line[:40] for line in text.splitlines() if line.lstrip().startswith(STATUS_MARK)]
+
+
+def test_a_status_paragraph_is_found():
+    # The failing case for the test below.
+    assert status_paragraphs("Intro.\n\n**Status.** Built.\n\nNo status here.\n") == ["**Status.** Built."]
+
+
+@pytest.mark.parametrize("guide", GUIDES)
+def test_a_guide_holds_no_status_paragraph(guide):
+    assert status_paragraphs((ROOT / guide).read_text(encoding="utf-8")) == []
+
+
+@pytest.mark.parametrize("guide", GUIDES)
+def test_each_guide_points_to_the_status_file(guide):
+    assert f"]({STATUS_FILE})" in (ROOT / guide).read_text(encoding="utf-8")
+
+
+def test_the_status_file_links_each_guide():
+    # It tracks progress; the rules stay in the guides, which it links.
+    text = (ROOT / STATUS_FILE).read_text(encoding="utf-8")
+    assert [g for g in GUIDES if f"]({g})" not in text] == []
