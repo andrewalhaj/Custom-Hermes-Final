@@ -158,7 +158,7 @@ Before upgrading:
 
 1. Read the release notes for changes to hooks, plugin loading, the memory-provider contract, logging and redaction.
 2. Re-check every Hermes fact that ARCHITECTURE.md and this document state for the current version, and update them in the same pull request as the upgrade.
-3. Export the new tag's dependency pins into `hermes-requirements.txt` and change the pinned tag and commit in the CI workflow (CONTRIBUTING.md 8.2).
+3. Export the new tag's dependency pins, with their hashes, into `hermes-requirements.txt` and change the pinned tag and commit in the CI workflow (CONTRIBUTING.md 8.2). The command is in that file's header; put the header back after the export, which overwrites it, with the new tag and commit in it.
 4. Run the full test suite and the eval set on the new version before switching machines over. That includes the parts of the build that rest on Hermes behaviour the developer guide does not describe (ARCHITECTURE.md section 5.6).
 
 The same applies to every other direct dependency: read its release notes in its official documentation, below, and re-check what the documents state about it. Versions are pinned in `pyproject.toml`, `custom_build/plugin.yaml`, `hermes-requirements.txt`, the CI workflow and section 2, not in this list. Hermes's own dependencies are Hermes's to track.

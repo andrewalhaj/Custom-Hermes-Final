@@ -817,10 +817,49 @@ def test_hermes_is_installed_from_its_own_pins_before_the_tests_run():
     assert "--branch v0.23.1 https://github.com/NousResearch/hermes-agent" in script
     assert f'rev-parse HEAD)" = {HERMES_COMMIT} ]' in script and "exit 1" in script
     # its locked pins, then Hermes itself, neither resolved again
-    assert "pip install --no-deps -r hermes-requirements.txt" in script
+    # every pinned package is checked against a hash in the file, so the index is not trusted for them (#63)
+    assert "pip install --require-hashes --no-deps -r hermes-requirements.txt" in script
     assert 'pip install --no-deps -e "$RUNNER_TEMP/hermes-agent"' in script
     commands = [s.get("run", "") for s in steps()]
     assert commands.index(script) < commands.index("python -m pytest -q")
+
+
+def test_every_pin_carries_a_hash_but_the_git_url_that_no_runner_installs():
+    pins = (ROOT / "hermes-requirements.txt").read_text(encoding="utf-8").replace("\\\n", "")   # one line per pin
+    unhashed = [line for line in pins.splitlines() if line and not line.startswith(("#", " ")) and not hashed(line)]
+    # A git URL cannot carry a hash, and pip refuses one under --require-hashes; it reads the line only where
+    # its marker is true, which is on Android, so there the install fails and says so.
+    assert [line for line in unhashed if not android_only_git_url(line)] == []
+
+
+def android_only_git_url(line):
+    """True for a git URL whose marker ends by limiting it to Android, so no runner reads the line."""
+    return bool(re.search(r" @ git\+\S+ ; (?:(?! or ).)* and sys_platform == 'android'$", line.strip()))
+
+
+@pytest.mark.parametrize("line", [
+    "foo @ git+https://example.com/foo@abc ; python_full_version >= '3.14' and sys_platform == 'linux'",
+    "foo @ git+https://example.com/foo@abc ; sys_platform == 'android' or sys_platform == 'linux'",
+    "foo @ git+https://example.com/foo@abc",
+    "foo==1.0 ; python_full_version >= '3.14' and sys_platform == 'android'",
+])
+def test_a_line_a_runner_would_read_is_not_exempt_from_the_hash_check(line):
+    assert not android_only_git_url(line)
+
+
+def hashed(line):
+    """True when a pin, with its continuation lines joined, carries at least one whole sha256 hash."""
+    return bool(re.search(r" --hash=sha256:[0-9a-f]{64}(\s|$)", line))
+
+
+@pytest.mark.parametrize("line", ["foo==1.0 ; sys_platform == 'linux'", "foo==1.0 --hash=sha256:abc",
+                                  "foo==1.0 --hash=md5:" + "0" * 32, "foo==1.0 # --hash=sha256:" + "0" * 63])
+def test_a_pin_without_a_whole_sha256_hash_is_not_hashed(line):
+    assert not hashed(line)
+
+
+def test_a_pin_with_a_sha256_hash_is_hashed():
+    assert hashed("foo==1.0 ; sys_platform == 'linux' --hash=sha256:" + "0" * 64)
 
 
 def test_the_pins_file_names_the_commit_the_workflow_installs_and_pins_every_package_exactly():
