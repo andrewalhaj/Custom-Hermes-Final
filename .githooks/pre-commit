@@ -32,21 +32,22 @@ command -v ruff >/dev/null 2>&1 || {
 # added again, or changed after it was added.
 staged=$(mktemp) || exit 1
 blob=$(mktemp) || exit 1
+why=$(mktemp) || exit 1
 # quotePath off: git otherwise prints a name that is not ASCII quoted and escaped, which is no path to read.
 git -c core.quotePath=false diff --cached --name-only --diff-filter=ACMR -- '*.py' '*.md' >"$staged" || {
-    rm -f "$staged" "$blob"
+    rm -f "$staged" "$blob" "$why"
     echo "pre-commit: git could not list what is staged; nothing was committed" >&2
     exit 1
 }
 unformatted=0
 while IFS= read -r file; do
     git show ":$file" >"$blob" || {
-        rm -f "$staged" "$blob"
+        rm -f "$staged" "$blob" "$why"
         echo "pre-commit: git could not read the staged $file; nothing was committed" >&2
         exit 1
     }
     # Reading from standard input, ruff does not print the file's name, so the hook does.
-    ruff format --check --no-cache --stdin-filename "$file" - <"$blob" >/dev/null 2>&1
+    ruff format --check --no-cache --stdin-filename "$file" - <"$blob" >/dev/null 2>"$why"
     code=$?
     # 0 = formatted; 1 = it would change; anything else = ruff could not read it
     case "$code" in
@@ -56,13 +57,14 @@ while IFS= read -r file; do
             unformatted=1
             ;;
         *)
-            rm -f "$staged" "$blob"
+            cat "$why" >&2   # ruff's own account: a syntax error with its line, or a broken configuration
+            rm -f "$staged" "$blob" "$why"
             echo "pre-commit: ruff format exited $code on the staged $file; nothing was committed" >&2
             exit 1
             ;;
     esac
 done <"$staged"
-rm -f "$staged" "$blob"
+rm -f "$staged" "$blob" "$why"
 if [ "$unformatted" -ne 0 ]; then
     echo "pre-commit: run ruff format . and add the files above again; nothing was committed" >&2
     exit 1

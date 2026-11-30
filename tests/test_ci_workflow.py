@@ -897,6 +897,7 @@ def test_the_hook_refuses_a_staged_file_ruff_cannot_read(tmp_path):
     # A formatter that could not read the file has not checked it.
     code, output = run_hook(tmp_path, hook_path(tmp_path), {"a.py": "def f(:\n"})
     assert code != 0 and "ruff format exited 2 on the staged a.py" in output, output
+    assert "a.py:1:" in output, output  # ruff's own error, with the line it stopped at
 
 
 def failing_git(path, when):
