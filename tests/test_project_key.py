@@ -264,6 +264,14 @@ def test_without_a_declared_workspace_the_session_key_is_the_terminal_directory_
     assert project.current() == digest("github.com/Team/Terminal")
 
 
+@pytest.mark.parametrize("placeholder", ["auto", "cwd", ".", "./"])
+def test_a_terminal_directory_hermes_reads_as_not_configured_is_no_directory(repo, monkeypatch, placeholder):
+    # Hermes's own file tools take these values of `terminal.cwd` to mean that none is set.
+    monkeypatch.chdir(repo("launch", "https://github.com/Team/Launch"))
+    monkeypatch.setenv("TERMINAL_CWD", placeholder)
+    assert project.current() == digest("github.com/Team/Launch")
+
+
 def test_with_neither_the_session_key_is_the_launch_directory_s(repo, monkeypatch):
     monkeypatch.chdir(repo("launch", "https://github.com/Team/Launch"))
     assert project.current() == digest("github.com/Team/Launch")
