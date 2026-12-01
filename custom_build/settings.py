@@ -4,13 +4,22 @@ Two so far: the machine's name and the store's connection string. Each other set
 code that reads it. This module reads and checks; it records nothing and opens no connection.
 """
 
+from typing import Final, Protocol, cast
+
 import psycopg
+import psycopg.conninfo
 from agent.secret_scope import get_secret
 
 # In the profile's config.yaml, under plugins.entries.custom_build.settings.
-MACHINE_NAME = "machine_name"
+MACHINE_NAME: Final = "machine_name"
 # A secret, in the profile's .env.
-DATABASE_URL = "CUSTOM_BUILD_DATABASE_URL"
+DATABASE_URL: Final = "CUSTOM_BUILD_DATABASE_URL"
+
+
+class SettingsContext(Protocol):
+    """What `read` uses of the context Hermes passes to `register()`."""
+
+    def get_config(self, key: str) -> object: ...
 
 
 class Unusable(Exception):
@@ -20,17 +29,17 @@ class Unusable(Exception):
     holds the code and the names, never a setting's value.
     """
 
-    def __init__(self, code, names):
+    def __init__(self, code: str, names: list[str]) -> None:
         super().__init__(f"{code}: {', '.join(names)}")
         self.code, self.names = code, names
 
 
-def _is_text(value):
+def _is_text(value: object) -> bool:
     """Text with more than whitespace in it. YAML reads an unquoted number or date as something else."""
     return isinstance(value, str) and bool(value.strip())
 
 
-def read(ctx):
+def read(ctx: SettingsContext) -> tuple[str, str]:
     """The machine's name and the store's connection string, as Hermes v0.23.1 gives them to a plugin.
 
     `ctx` is the context Hermes passes to `register()`. The name comes from its `get_config`; the
@@ -54,11 +63,13 @@ def read(ctx):
     ]
     if not any(name == DATABASE_URL for _, name in faults):
         try:
-            psycopg.conninfo.conninfo_to_dict(database_url)
+            # The cast: no fault names the connection string, so it passed `_is_text`.
+            psycopg.conninfo.conninfo_to_dict(cast(str, database_url))
         except psycopg.ProgrammingError:
             # Noted here and raised below, outside this handler: psycopg's message quotes the string, which
             # is a secret, and an exception raised in here would carry that error as its context (rule L5).
             faults.append(("config.missing", DATABASE_URL))
     if faults:
         raise Unusable(faults[0][0], [name for _, name in faults])
-    return machine_name, database_url
+    # No fault was found, so both passed `_is_text`: pyright cannot follow that check through the list above.
+    return cast(str, machine_name), cast(str, database_url)

@@ -12,8 +12,11 @@ import functools
 import json
 import logging
 import traceback
+from collections.abc import Callable
+from typing import Final, Literal, ParamSpec, TypeVar, cast, get_args, overload
 
 import psycopg
+from psycopg.rows import TupleRow
 from psycopg.types.json import Jsonb
 
 from . import settings
@@ -23,7 +26,7 @@ logger = logging.getLogger(__name__)
 # Every code an event can carry, with a short form of what it means; the table in ARCHITECTURE.md 6.1
 # is the full meaning. A text that starts "Not a failure" marks an event that is recorded but is not a
 # failure: it has no severity. tests/test_failures.py holds that mark to the table's.
-CATALOG = {
+CATALOG: Final[dict[str, str]] = {
     "embed.unavailable": "The embedding service cannot be reached",
     "embed.refused": "The hosted embedding service refuses the key: revoked, out of credit or not allowed",
     "embed.model_mismatch": "This machine's embedding build differs from the one recorded in the store",
@@ -80,7 +83,7 @@ CATALOG = {
 
 # Each failure code's severity. High: the build's protection or its record is gone. Medium: one answer
 # or write is worse or delayed. Low: degraded, and the answer still came.
-SEVERITY = {
+SEVERITY: Final[dict[str, Literal["high", "medium", "low"]]] = {
     "embed.unavailable": "medium",
     "embed.refused": "high",  # every recall and store fails until the maintainer fixes the key
     "embed.model_mismatch": "high",
@@ -114,23 +117,32 @@ SEVERITY = {
 
 # The codes the build shows in a turn. `unhandled` is shown for a crash in prefetch() only: a crash in any
 # other provider method is raised to Hermes.
-SHOWN_IN_TURN = frozenset({"unhandled"})
+SHOWN_IN_TURN: Final = frozenset({"unhandled"})
 
-RESULTS = ("ok", "empty", "failed", "degraded")
-TEXT_LIMIT = 500  # characters kept of any text an event carries (rule L5)
+Result = Literal["ok", "empty", "failed", "degraded"]
+RESULTS: Final = get_args(Result)
+# What `detail` may hold, and what `_clean` returns.
+type JSON = str | int | float | bool | None | list[JSON] | dict[str, JSON]
+# What `_clean` takes: JSON, and the tuples it turns into lists.
+type _Uncleaned = JSON | list[_Uncleaned] | tuple[_Uncleaned, ...] | dict[str, _Uncleaned]
+ReadSettings = Callable[[], tuple[str, str]]
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+_T = TypeVar("_T")
+TEXT_LIMIT: Final = 500  # characters kept of any text an event carries (rule L5)
 # What a store raises when it is down or closed, or refuses the row by its row policy. A wrong query or a
 # malformed argument raises something else and crashes.
-STORE_ERRORS = (psycopg.OperationalError, psycopg.errors.InsufficientPrivilege)
-_STATUS = psycopg.pq.TransactionStatus
+STORE_ERRORS: Final = (psycopg.OperationalError, psycopg.errors.InsufficientPrivilege)
+_STATUS: Final = psycopg.pq.TransactionStatus
 # A connection that is only busy with another thread's command is not in this list: its insert waits its turn.
-OPEN_TRANSACTION = (_STATUS.INTRANS, _STATUS.INERROR)
+OPEN_TRANSACTION: Final = (_STATUS.INTRANS, _STATUS.INERROR)
 
 
 class UnknownCode(ValueError):
     """A code that is not in the catalog: a bug in the caller (rule F6)."""
 
 
-def redact(text):
+def redact(text: str) -> str:
     """The recorder's forced redaction: Hermes's redactor with force on, which applies even on a host
     that switched redaction off (ARCHITECTURE.md section 7). The two wrappers are to use it too.
 
@@ -142,7 +154,13 @@ def redact(text):
     return redact_sensitive_text(text, force=True)
 
 
-def _clean(value):
+@overload
+def _clean(value: str) -> str: ...
+@overload
+def _clean(value: dict[str, _Uncleaned]) -> dict[str, JSON]: ...
+@overload
+def _clean(value: _Uncleaned) -> JSON: ...
+def _clean(value: _Uncleaned) -> JSON:
     """Text redacted and then cut, in that order (rule L4); a mapping's keys and values and a list's items
     walked; the rest as it is. Two keys that are the same once redacted and cut become one."""
     if isinstance(value, str):
@@ -154,7 +172,7 @@ def _clean(value):
     return value
 
 
-def _lost(code, lost, source, why, error=None):
+def _lost(code: str, lost: str, source: JSON, why: str, error: Exception | None = None) -> None:
     """The local fallback (rule F5): one ERROR line that names the event that did not reach the store, and
     the type of the error that stopped it under its OpenTelemetry name (rule L3)."""
     detail = {"lost": lost} if error is None else {"lost": lost, "error.type": type(error).__name__}
@@ -174,7 +192,18 @@ def _lost(code, lost, source, why, error=None):
     )
 
 
-def record(conn, code, result, *, source, reason=None, project=None, session_id=None, turn=None, detail=None):
+def record(
+    conn: psycopg.Connection[TupleRow] | None,
+    code: str,
+    result: Result,
+    *,
+    source: str,
+    reason: str | None = None,
+    project: str | None = None,
+    session_id: str | None = None,
+    turn: int | None = None,
+    detail: dict[str, JSON] | None = None,
+) -> bool:
     """Log one JSON line and write the matching memory.events row; return True when the row was written.
 
     `conn` is a psycopg connection in autocommit mode with no transaction open, so that True means the
@@ -252,7 +281,7 @@ def record(conn, code, result, *, source, reason=None, project=None, session_id=
     return True
 
 
-def _locations(exc):
+def _locations(exc: Exception) -> str:
     """`exc`'s type and where it passed, as "Type at file:line in function; ...", innermost frame first so
     that a cut keeps where it was raised. Never its message, a source line or a local variable: any of
     them can hold content or a secret."""
@@ -261,7 +290,7 @@ def _locations(exc):
     return where[:TEXT_LIMIT]
 
 
-def _record_crash(code, where, read_settings, session_id):
+def _record_crash(code: str, where: str, read_settings: ReadSettings, session_id: str | None) -> bool:
     """Record a crash no handler caught, under the machine's name; True when its row was written.
 
     Raises whatever the redactor, `read_settings` or `record` raises, apart from settings.Unusable."""
@@ -277,7 +306,11 @@ def _record_crash(code, where, read_settings, session_id):
     return record(None, code, "failed", source=machine_name, reason=reason, session_id=session_id)
 
 
-def boundary(read_settings, *, note=None):
+@overload
+def boundary(read_settings: ReadSettings) -> Callable[[Callable[_P, _R]], Callable[_P, _R]]: ...
+@overload
+def boundary(read_settings: ReadSettings, *, note: _R) -> Callable[[Callable[_P, _R]], Callable[_P, _R]]: ...
+def boundary(read_settings: ReadSettings, *, note: _R | None = None) -> Callable[[Callable[_P, _R]], Callable[_P, _R]]:
     """Decorator for a method Hermes calls on the memory provider: the boundary wrapper.
 
     The wrapped method returns what the method returns. When the method raises an Exception of any type,
@@ -303,7 +336,7 @@ def boundary(read_settings, *, note=None):
     - the diagnostic itself cannot be built: the line holds the crash's type alone.
     """
 
-    def contain(call, crashed, answer):
+    def contain(call: Callable[[], _T], crashed: Callable[[str, Exception], None], answer: _T | None) -> _T:
         # The build's one catch-everything handler. The wrapper runs the method through it, and then its
         # own recording, so that a recorder that raises cannot replace the failure being recorded.
         try:
@@ -314,19 +347,21 @@ def boundary(read_settings, *, note=None):
                 raise
             return answer
 
-    def wrap(method):
+    def wrap(method: Callable[_P, _R]) -> Callable[_P, _R]:
         @functools.wraps(method)
-        def wrapped(*args, **kwargs):
-            def crashed(code, exc):
+        def wrapped(*args: _P.args, **kwargs: _P.kwargs) -> _R:
+            def crashed(code: str, exc: Exception) -> None:
                 where = type(exc).__name__  # what the fallback line says if the diagnostic cannot be built
 
-                def recording():
+                def recording() -> bool:
                     nonlocal where
                     where = _locations(exc)
-                    session_id = kwargs.get("session_id") or None  # Hermes passes "" for no session
+                    # Hermes passes "" for no session. The cast: Hermes declares `session_id` as text on every
+                    # provider method that takes one, and a wrapper for any method cannot say so in its type.
+                    session_id = cast(str | None, kwargs.get("session_id") or None)
                     return _record_crash(code, where, read_settings, session_id)
 
-                def not_recorded(code, broken):
+                def not_recorded(code: str, broken: Exception) -> None:
                     _lost("events.write_failed", code, None, f"recording raised; the crash was: {where}", broken)
 
                 contain(recording, not_recorded, False)

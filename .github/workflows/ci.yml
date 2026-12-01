@@ -104,12 +104,14 @@ jobs:
         run: |
           # Matches a bare noqa, a noqa naming one of the protected rules (C2: BLE001, S110, E722, S112, TID251;
           # L1: any G or LOG code, TID251), and file-level ruff/flake8 noqa, in any case.
+          # Also a comment that silences pyright: a type-ignore comment, and any comment that starts with
+          # pyright and a colon, which is how a line is ignored and how a file sets its own mode or rules.
           set +e
-          git grep -n -i -E '#[[:space:]]*noqa([[:space:]]*$|[[:space:]]*[^:[:space:]]|:([^#]*[^[:alnum:]#])?(BLE001|S110|E722|S112|TID251|G[0-9]+|LOG[0-9]+)([^[:alnum:]]|$))|(ruff|flake8):[[:space:]]*noqa' -- '*.py'
+          git grep -n -i -E '#[[:space:]]*noqa([[:space:]]*$|[[:space:]]*[^:[:space:]]|:([^#]*[^[:alnum:]#])?(BLE001|S110|E722|S112|TID251|G[0-9]+|LOG[0-9]+)([^[:alnum:]]|$))|(ruff|flake8):[[:space:]]*noqa|#[[:space:]]*(type:[[:space:]]*ignore|pyright:)' -- '*.py'
           rc=$?
           set -e
           # 1 = no match (pass); 0 = the matches printed above; anything else = git failed
-          [ "$rc" -eq 1 ] || { echo "noqa ban: git grep exited $rc (0 = the matches above, other = git failed)"; exit 1; }
+          [ "$rc" -eq 1 ] || { echo "noqa and pyright comment ban: git grep exited $rc (0 = the matches above, other = git failed)"; exit 1; }
       - name: no protected rule fires once every suppression comment is ignored
         shell: bash
         run: |
@@ -284,6 +286,13 @@ jobs:
                   bad += [f"{key}: {glob}: {c}" for glob, codes in section.get(key, {}).items() for c in codes if covers(c)]
           sys.exit("\n".join(bad) if bad else 0)
           PY
+      - name: custom_build type-checks under pyright strict
+        shell: bash
+        run: |
+          # Hermes is installed editable, through an import hook pyright cannot follow, so pyright is given
+          # the checkout itself. Without it every import from Hermes is an error.
+          command -v pyright >/dev/null || { echo "type check: pyright is not installed"; exit 1; }
+          PYTHONPATH="$RUNNER_TEMP/hermes-agent" pyright
       - run: python -m pytest -q
       # The whole environment the tests ran in, Hermes's packages included (8.2). It exits 1 on a known
       # vulnerability and names the package; a package that is not on the index, as Hermes itself, is skipped.

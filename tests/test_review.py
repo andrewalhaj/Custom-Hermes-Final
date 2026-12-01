@@ -26,7 +26,7 @@ def report(**changes):
 
 
 def test_the_checklist_holds_every_code_failure_and_logging_rule_in_the_guide():
-    expected = [f"C{n}" for n in range(1, 12)] + [f"F{n}" for n in range(1, 7)] + [f"L{n}" for n in range(1, 6)]
+    expected = [f"C{n}" for n in range(1, 13)] + [f"F{n}" for n in range(1, 7)] + [f"L{n}" for n in range(1, 6)]
     assert [key for key in ITEMS if key[0] in "CFL"] == expected
     assert ITEMS["C2"].startswith("No catch-everything blocks")
 

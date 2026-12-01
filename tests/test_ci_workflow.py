@@ -4,7 +4,7 @@ Ported from the previous repository under rule C9 (issue #3). Each test takes a 
 workflow and runs it the way GitHub runs `shell: bash` (`bash --noprofile --norc -eo pipefail`) inside a
 throwaway git repository built for the case. A failing case passes only if the step fails with the message
 that names its cause, so a step that breaks for some other reason cannot pass a test by accident.
-Needs `git`, `ruff`, `gitleaks` and `python` on PATH, as the CI job has them.
+Needs `git`, `ruff`, `gitleaks`, `pyright` and `python` on PATH, as the CI job has them.
 """
 
 import json
@@ -20,6 +20,8 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
 
 NOQA = "no" + "qa"  # kept apart so the noqa ban does not match this file
+TYPE_IGNORE = "type: " + "ignore"  # kept apart for the same reason, as is the next
+PYRIGHT = "pyright" + ":"
 # The repository's own configuration. It ends inside [tool.ruff.lint], so a case can append keys to that table.
 CONFIG = (ROOT / "pyproject.toml").read_text()
 CODE = "x = 1\n"
@@ -136,6 +138,18 @@ NOQA_CASES = [
     ("names a LOG code, no space", {"a.py": f"x = 1  # {NOQA}:LOG015\n"}, "git grep exited 0"),
     ("names TID251 after another rule", {"a.py": f"x = 1  # {NOQA}: F401,TID251\n"}, "git grep exited 0"),
     ("another rule that only ends like a code", {"a.py": f"x = 1  # {NOQA}: PLC0415, RUF100\n"}, None),
+    # The same step refuses a comment that silences pyright, on a line or for a whole file.
+    ("a type comment that ignores nothing", {"a.py": "x = []  # type: list[int]\n"}, None),
+    ("a type-ignore comment", {"a.py": f"x = 1  # {TYPE_IGNORE}\n"}, "git grep exited 0"),
+    (
+        "a type-ignore comment naming a rule",
+        {"a.py": f"x = 1  #{TYPE_IGNORE.upper()}[assignment]\n"},
+        "git grep exited 0",
+    ),
+    ("a comment that only mentions pyright", {"a.py": "x = 1  # pyright checks this in strict mode\n"}, None),
+    ("a pyright ignore comment", {"a.py": f"x = 1  # {PYRIGHT} ignore[reportReturnType]\n"}, "git grep exited 0"),
+    ("a file-level pyright mode", {"a.py": f"# {PYRIGHT} basic\nx = 1\n"}, "git grep exited 0"),
+    ("a file-level pyright rule switch", {"a.py": f"#{PYRIGHT} reportReturnType=false\nx = 1\n"}, "git grep exited 0"),
 ]
 
 
@@ -741,6 +755,50 @@ def test_the_handler_check_fails_when_git_is_missing(tmp_path):
 def test_config_location_fails_when_git_is_missing(tmp_path):
     script = step_script(CONFIG_STEP).replace('["git", "ls-files"', '["/nonexistent/git", "ls-files"')
     check(tmp_path, script, {"pyproject.toml": CONFIG}, "/nonexistent/git")
+
+
+# The type check: pyright in strict mode over custom_build, with the repository's own configuration.
+
+TYPE_STEP = "custom_build type-checks under pyright strict"
+TYPE_CASES = [
+    ("annotated", "def f(x: int) -> str:\n    return str(x)\n", None),
+    ("a type error", "def f(x: int) -> str:\n    return x\n", "reportReturnType"),
+    # Basic mode accepts this one, so it is the case that proves strict mode is what runs.
+    ("no annotations", "def f(x):\n    return x\n", "reportMissingParameterType"),
+]
+
+
+@pytest.mark.parametrize("label,source,expect", TYPE_CASES, ids=[c[0] for c in TYPE_CASES])
+def test_type_check(tmp_path, label, source, expect):
+    check(tmp_path, step_script(TYPE_STEP), {"pyproject.toml": CONFIG, "custom_build/a.py": source}, expect)
+
+
+def test_the_type_check_fails_when_pyright_is_missing(tmp_path):
+    result = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step_script(TYPE_STEP)],
+        check=False,
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path)},  # the system's own tools only: no pyright
+    )
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert "type check: pyright is not installed" in result.stdout
+
+
+def test_the_type_check_runs_after_the_lint_and_before_the_tests():
+    order = [s.get("name") or s.get("run", "") for s in steps()]
+    assert order.index("ruff check .") < order.index(TYPE_STEP) < order.index("python -m pytest -q")
+
+
+def test_pyright_is_pinned_and_strict_over_custom_build_with_nothing_excluded():
+    import tomllib
+
+    config = tomllib.loads(CONFIG)
+    assert [tool for tool in config["dependency-groups"]["dev"] if tool.startswith("pyright==")]
+    pyright = config["tool"]["pyright"]
+    assert pyright["typeCheckingMode"] == "strict" and pyright["include"] == ["custom_build"]
+    assert "exclude" not in pyright
 
 
 # The secret scan (CONTRIBUTING.md section 8, W13): gitleaks in CI over the whole history, and as a

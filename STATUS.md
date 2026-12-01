@@ -36,6 +36,7 @@ with work in it.
 | Formatting | In the pre-commit hook and in CI: `ruff format --check` at 120 columns over Python files and the Python examples in the guides. CI also refuses a comment or a setting that narrows it (#96, #100) | Nothing |
 | Broad-handler check | In CI; its list names the boundary wrapper, and a test runs the step over the failure module (#103) | The job wrapper named in it (#68), by attribute name or another way (#53) |
 | Suppression ban | In CI | Nothing |
+| Type check | In CI: pyright in strict mode over `custom_build/`, with its failing cases, and the suppression ban refuses a comment that silences it (#97) | Nothing |
 | Tests in CI | In CI, with a throwaway Postgres 17 and Hermes v0.23.1 | Nothing |
 | Independent review on every pull request | In CI, not a required check. The summary's size cap counts what is written, fences included (#44) | Nothing |
 | Actions pinned to a commit | Tested | Nothing |
