@@ -168,6 +168,7 @@ def test_an_origin_git_would_not_read_as_a_path_never_reads_as_no_project(repo):
         "https://fixture-user:private-content@[private-host]/project",
         "https://fixture-user:private-content/project",  # no `@`, so the password sits where a port would
         "https://git.example",
+        "https://github.com/",
     ],
 )
 def test_a_malformed_url_raises_without_the_origin_in_the_error(repo, origin):
@@ -203,6 +204,13 @@ def test_a_repository_git_refuses_to_open_raises(repo, monkeypatch):
     monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
     with pytest.raises(subprocess.CalledProcessError):
         project.key(work)
+
+
+def test_an_origin_with_two_urls_is_keyed_by_the_one_git_fetches_from(repo):
+    # A second URL is a common way to push to a mirror; git fetches from the first.
+    work = repo("work", "https://github.com/Team/Project.git")
+    git(work, "remote", "set-url", "--add", "origin", "https://gitlab.com/Team/Mirror.git")
+    assert project.key(work) == digest("github.com/Team/Project")
 
 
 def test_a_worktree_whose_repository_is_gone_raises(repo, tmp_path):
