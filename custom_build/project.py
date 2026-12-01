@@ -21,8 +21,9 @@ _DEFAULT_PORTS: Final = {"http": 80, "https": 443, "ssh": 22, "git": 9418}
 _PUBLIC_HOSTS: Final = frozenset({"github.com", "gitlab.com", "bitbucket.org"})
 # git's scp-style origin, `[user@]host:path`: a colon before any slash.
 _SCP_ORIGIN: Final = re.compile(r"((?:[^@:/\\]+@)?(?:\[[^\]]+\]|[^@:/\\]+)):(?!:)(.+)", re.DOTALL)
-# What git takes for a URL's scheme; anything else in front of "://" is part of a path.
-_URL_SCHEME: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9+.-]*://")
+# What git takes for a URL's scheme, or for the helper in its `helper::address` form; anything else in
+# front of "://" is part of a path.
+_URL_SCHEME: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9+.-]*:(?://|:)")
 # scheme://[userinfo@]host[:port]/path, with any query or fragment left out of every group. Parsed here
 # and not with urllib, whose errors quote the URL, credentials included.
 _URL_ORIGIN: Final = re.compile(
@@ -81,10 +82,13 @@ def _canonical(origin: str) -> str | None:
     """One spelling for every origin that names the same repository, or None for one not on a network."""
     relative_scp = False
     if _URL_SCHEME.match(origin) is None:
-        scp = _SCP_ORIGIN.fullmatch(origin)
-        # Only git for Windows reads `c:/path` as a drive; elsewhere it is ssh to a host named `c`.
-        if scp is None or (os.name == "nt" and PureWindowsPath(origin).is_absolute()):
+        # git's own test for a path: no colon before the first slash. Only git for Windows also reads
+        # `c:/path` as a drive; elsewhere that is ssh to a host named `c`.
+        if ":" not in origin.split("/", 1)[0] or (os.name == "nt" and PureWindowsPath(origin).is_absolute()):
             return None
+        scp = _SCP_ORIGIN.fullmatch(origin)
+        if scp is None:
+            raise ValueError("Invalid Git network origin")
         authority: str = scp.group(1)
         path: str = scp.group(2)
         relative_scp = not path.startswith("/")
