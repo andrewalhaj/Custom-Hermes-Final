@@ -8,6 +8,7 @@ declare the workspace through Hermes v0.23.1's own `agent.runtime_cwd`, so Herme
 
 import hashlib
 import os
+import shutil
 import subprocess
 
 import pytest
@@ -202,6 +203,27 @@ def test_a_repository_git_refuses_to_open_raises(repo, monkeypatch):
     monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
     with pytest.raises(subprocess.CalledProcessError):
         project.key(work)
+
+
+def test_a_worktree_whose_repository_is_gone_raises(repo, tmp_path):
+    # git's message for it starts like the one for a directory outside any repository.
+    main = repo("main", "https://github.com/Team/Project.git")
+    git(
+        main,
+        "-c",
+        "user.name=fixture",
+        "-c",
+        "user.email=fixture@example.test",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "x",
+    )
+    git(main, "worktree", "add", "-q", str(tmp_path / "linked"))
+    shutil.rmtree(main / ".git" / "worktrees" / "linked")
+    with pytest.raises(subprocess.CalledProcessError):
+        project.key(tmp_path / "linked")
 
 
 def test_git_environment_cannot_hide_the_repository(repo, monkeypatch):
