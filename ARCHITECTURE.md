@@ -91,7 +91,7 @@ flowchart LR
   end
   subgraph R["Read path: every message"]
     Q["Message"] --> E["Embed the query"]
-    E --> KS["Facts in this project: vector and full-text, fused"]
+    E --> KS["Facts in this project and with no project: vector and full-text, fused"]
     KS --> RR["Rerank, then blend in recency"]
     E --> RS["References: vector and keyword, fused"]
     E --> SS["Sessions, on past-work questions: vector and full-text, fused"]
