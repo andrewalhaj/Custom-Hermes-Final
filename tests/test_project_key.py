@@ -70,6 +70,8 @@ def declared():
         "ssh://fixture-user@{upper}:22/Team/Project.git",
         "fixture-user@{upper}:Team/Project.git",
         "git://{host}:9418/Team/Project.git",
+        "git+ssh://git@{host}/Team/Project.git",  # git reads both as ssh; npm writes the first
+        "ssh+git://git@{host}/Team/Project.git",
     ],
 )
 def test_every_spelling_of_a_repository_on_a_public_host_gives_one_key(repo, host, spelling):
@@ -168,16 +170,26 @@ def test_another_git_failure_raises_without_git_output(tmp_path):
     assert "private-name" not in str(caught.value)
 
 
-def test_git_environment_cannot_point_the_lookup_at_another_repository(repo, monkeypatch):
+@pytest.mark.parametrize(
+    ("variable", "points_at"), [("GIT_DIR", ".git"), ("GIT_COMMON_DIR", ".git"), ("GIT_CONFIG", ".git/config")]
+)
+def test_git_environment_cannot_point_the_lookup_at_another_repository(repo, monkeypatch, variable, points_at):
     requested = repo("requested", "https://git.example/Team/Requested")
     other = repo("other", "https://git.example/Team/Other")
-    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
-    monkeypatch.setenv("GIT_WORK_TREE", str(other))
-    monkeypatch.setenv("GIT_COMMON_DIR", str(other / ".git"))
+    monkeypatch.setenv(variable, str(other / points_at))
     assert project.key(requested) == digest("https://git.example/Team/Requested")
 
 
+def test_git_environment_cannot_hide_the_repository(repo, monkeypatch):
+    # With the ceiling at the repository's root, git finds no repository from a directory inside it.
+    work = repo("work", "https://github.com/Team/Project.git")
+    (work / "src").mkdir()
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(work))
+    assert project.key(work / "src") == digest("github.com/Team/Project")
+
+
 def test_a_url_rewrite_in_the_environment_does_not_change_the_key(repo, monkeypatch):
+    # Holds because the configured value is read: `git remote get-url` would apply the rewrite.
     work = repo("work", "https://github.com/Team/Project.git")
     monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
     monkeypatch.setenv("GIT_CONFIG_KEY_0", "url.https://alternate.example/.insteadOf")
