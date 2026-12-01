@@ -38,7 +38,8 @@ def current() -> str | None:
 
     The workspace is the one the session declared, else the profile's terminal directory, else the
     directory Hermes resolves for the agent. Raises as `key` does; a declared directory that does not
-    exist raises CalledProcessError and is never replaced by the launch directory.
+    exist raises CalledProcessError and is never replaced by the launch directory. A relative one is
+    taken from the process's directory, as Hermes itself takes it.
     """
     declared = scoped_session_cwd() or scope_terminal_cwd().strip()
     return key(Path(declared).expanduser() if declared else resolve_agent_cwd())
@@ -62,7 +63,9 @@ def key(cwd: Path) -> str | None:
     # Asked first, because the config command also answers "no repository" for one git refuses to open,
     # such as a checkout another account owns. This command fails on such a repository instead.
     found = git("rev-parse", "--git-dir")
-    if found.returncode == 128 and found.stderr.startswith("fatal: not a git repository"):
+    # Only git's message for finding nothing, here or in any parent. Its message for a repository whose
+    # git directory is gone, a worktree's above all, starts the same and ends in a path.
+    if found.returncode == 128 and found.stderr.startswith("fatal: not a git repository (or any "):
         return None
     if found.returncode != 0:
         raise subprocess.CalledProcessError(found.returncode, ["git", "rev-parse", "--git-dir"])
@@ -70,7 +73,7 @@ def key(cwd: Path) -> str | None:
     origin = git("config", "--local", "--get", "remote.origin.url")
     if origin.returncode == 1 and not origin.stderr.strip():  # the repository has no origin
         return None
-    if origin.returncode != 0:
+    if origin.returncode != 0:  # no test reaches this: every case tried fails the command above first
         raise subprocess.CalledProcessError(
             origin.returncode, ["git", "config", "--local", "--get", "remote.origin.url"]
         )
