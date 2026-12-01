@@ -66,6 +66,7 @@ def declared():
     "spelling",
     [
         "https://{host}/Team/Project.git",
+        "https://{host}//Team/Project.git",
         "https://{host}/team/PROJECT.git",  # these hosts tell no two names apart by their case
         "https://fixture-user:fixture-pass@{upper}:443/Team/Project.git/?x=fixture#piece",
         "http://{host}:80/Team/Project",
@@ -180,6 +181,7 @@ def test_an_origin_git_would_not_read_as_a_path_never_reads_as_no_project(repo):
         "https://git.example",
         "https://github.com/",
         "https://git.example/.git",
+        "https://git.example/",
     ],
 )
 def test_a_malformed_url_raises_without_the_origin_in_the_error(repo, origin):
