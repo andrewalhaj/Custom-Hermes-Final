@@ -7,7 +7,9 @@ describe the whole design and say nothing about progress; this file is the only 
 Update it in the pull request that changes what it says. Issue numbers here are this repository's. No
 secrets and no deployment identifiers go in it.
 
-Last updated: 2026-11-30.
+Last updated: 2026-12-01.
+
+Project phase progress: 15 of 25 phases are complete; 10 phases remain.
 
 ## ARCHITECTURE.md
 
