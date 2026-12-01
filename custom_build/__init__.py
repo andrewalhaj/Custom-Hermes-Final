@@ -3,7 +3,7 @@
 `register()` runs under both loads: the ordinary one, from `plugins.enabled`, and the memory-provider
 one, from `memory.provider`. Both hand Hermes the key formats its redactor does not cover, so the
 provider never writes without them; only the provider load registers the provider. The package also
-holds the failure module (`failures`) and the settings (`settings`).
+holds the failure module (`failures`), the settings (`settings`) and the project key (`project`).
 """
 
 from collections.abc import Iterable
