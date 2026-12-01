@@ -142,9 +142,23 @@ def test_a_home_relative_ssh_path_on_a_generic_host_raises(repo, origin):
         project.key(repo("work", origin))
 
 
-def test_an_unknown_transport_raises(repo):
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "custom://git.example/Team/Project",
+        "codecommit::us-east-1://my-repo",  # git's remote-helper form, `helper::address`
+        "hg::https://git.example/Team/Project",
+    ],
+)
+def test_an_unknown_transport_raises(repo, origin):
     with pytest.raises(ValueError, match="^Unsupported Git network transport$"):
-        project.key(repo("work", "custom://git.example/Team/Project"))
+        project.key(repo("work", origin))
+
+
+def test_an_origin_git_would_not_read_as_a_path_never_reads_as_no_project(repo):
+    # A colon before the first slash makes it a remote to git, whatever else is wrong with it.
+    with pytest.raises(ValueError, match="^Invalid Git network origin$"):
+        project.key(repo("work", "alice@git.example::Team/Project"))
 
 
 @pytest.mark.parametrize(
