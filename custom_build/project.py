@@ -54,6 +54,10 @@ def current() -> str | None:
 def key(cwd: Path) -> str | None:
     """The key of the repository holding `cwd`, or None.
 
+    Spellings of one repository share a key: a trailing `/` or `.git` never changes it, and on a known
+    public host neither does the transport or the letter case of the owner and repository names. Any
+    other host keeps its transport and the case of its path.
+
     None for a directory outside any repository and for a repository whose origin is missing, a local
     path or a file URL. Raises ValueError, with a fixed message that never carries the origin, for an
     origin that cannot be keyed: an unknown transport, a malformed URL, or an SSH path relative to a
@@ -128,9 +132,11 @@ def _canonical(origin: str) -> str | None:
     # two repositories. A known public host has one namespace for every login.
     if scheme == "ssh" and (unquote(url_path).lstrip("/").startswith("~") or (relative_scp and not public)):
         raise ValueError("Ambiguous Git SSH origin path")
+    # A trailing slash and `.git` are spellings of the same repository on every host.
+    name = url_path.rstrip("/").removesuffix(".git").rstrip("/")
+    if not name:
+        raise ValueError("Invalid Git network origin")
     if public:
-        name = url_path.strip("/").removesuffix(".git")
-        if not name:
-            raise ValueError("Invalid Git network origin")
-        return f"{host}/{name}"
-    return f"{scheme}://{host}{'' if default_port else f':{port_text}'}{url_path}"
+        # These hosts tell no two names apart by their case. Another server may, so its case is kept.
+        return f"{host}{name.lower()}"
+    return f"{scheme}://{host}{'' if default_port else f':{port_text}'}{name}"
