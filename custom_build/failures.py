@@ -332,7 +332,6 @@ def _record_crash(code: str, where: str, read_settings: ReadSettings, session_id
         # error's text names the settings at fault and never holds a value.
         _lost("events.write_failed", code, None, f"{unusable}; the crash was: {reason}", unusable)
         return False
-    # With no connection, the helper logs the event and its lost write.
     conn = connect(machine_name, database_url)
     try:
         return record(conn, code, "failed", source=machine_name, reason=reason, session_id=session_id)
