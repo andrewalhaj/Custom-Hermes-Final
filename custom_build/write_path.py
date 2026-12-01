@@ -1,7 +1,8 @@
 """The pattern filter on a fact the agent stores on purpose.
 
 Its values are in `write_path.toml`, beside this module, read once when the module is imported: a file
-that is missing or malformed stops the plugin from loading, and never lets a fact through unfiltered.
+that is missing, is not TOML or lacks a value stops the plugin from loading. A value of the wrong type is
+not checked for; it refuses facts or raises at the first call, and never lets one through unfiltered.
 """
 
 import pathlib

@@ -45,7 +45,7 @@ def store_fact(
     the pattern filter; nothing is recorded, and the store is not opened. `{"error": code}`, after the
     code is recorded as failed under the machine's name: `db.auth` or `db.unreachable` when the store
     cannot be opened, `db.unreachable` when the connection is lost during the write, `db.query` when the
-    store's row policy refuses the row. `{"stored": id}` with the new row's id otherwise. The connection is closed before returning.
+    store refuses the write, by its row policy or for want of a grant. `{"stored": id}` with the new row's id otherwise. The connection is closed before returning.
 
     Anything else is not caught: settings.Unusable from `read_settings`, what `project.current` raises
     for a workspace it cannot key, an ImportError when Hermes's redactor cannot be imported, and any
@@ -94,8 +94,8 @@ def _insert(
         failures.record(None, "db.unreachable", "failed", source=machine_name, project=key, session_id=session_id)
         return {"error": "db.unreachable"}
     except psycopg.errors.InsufficientPrivilege as exc:
-        # The store's own refusal of this row, as for a source that is not the login's name. psycopg's
-        # message can quote the row, so only the SQL state is kept.
+        # The store refuses the write: its row policy, as for a source that is not the login's name, or a
+        # login without the grant. psycopg's message can quote the row, so only the SQL state is kept.
         failures.record(
             conn,
             "db.query",

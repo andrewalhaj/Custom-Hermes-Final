@@ -42,6 +42,7 @@ class CustomBuildProvider(MemoryProvider):
     """
 
     def __init__(self) -> None:
+        super().__init__()
         # Hermes names no session with a tool call, so the last one it named is kept.
         self._session_id: str | None = None
 
