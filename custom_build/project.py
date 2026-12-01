@@ -138,5 +138,5 @@ def _canonical(origin: str) -> str | None:
         raise ValueError("Invalid Git network origin")
     if public:
         # These hosts tell no two names apart by their case. Another server may, so its case is kept.
-        return f"{host}{name.lower()}"
+        return f"{host}/{name.strip('/').lower()}"
     return f"{scheme}://{host}{'' if default_port else f':{port_text}'}{name}"
