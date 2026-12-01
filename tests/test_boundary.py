@@ -3,8 +3,9 @@ recording never replaces the failure.
 
 `failures.boundary` wraps a method Hermes calls on the memory provider. These tests wrap stand-in methods
 and read what the failure module logged, with Hermes v0.23.1's own redactor and the build's key patterns
-registered the way `register()` registers them. No store is involved: the wrapper has no connection to
-give the recording helper yet, so what would be bound for the store is read from the helper's arguments.
+registered the way `register()` registers them. No store is involved: the wrapper is given no connection,
+so what would be bound for the store is read from the helper's arguments. The wrapper with a store, and
+with one that cannot be opened, is in test_store_connection.py.
 """
 
 import json
@@ -31,6 +32,12 @@ def patterns():
     from agent.redact import register_redaction_patterns
 
     register_redaction_patterns(custom_build.REDACTION_PATTERNS, source="plugin:custom_build")
+
+
+@pytest.fixture(autouse=True)
+def no_store(monkeypatch):
+    """The wrapper gets no connection and nothing is recorded about why: the store is another file's subject."""
+    monkeypatch.setattr(failures, "connect", lambda machine_name, database_url: None)
 
 
 @pytest.fixture

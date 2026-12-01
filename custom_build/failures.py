@@ -136,6 +136,18 @@ STORE_ERRORS: Final = (psycopg.OperationalError, psycopg.errors.InsufficientPriv
 _STATUS: Final = psycopg.pq.TransactionStatus
 # A connection that is only busy with another thread's command is not in this list: its insert waits its turn.
 OPEN_TRANSACTION: Final = (_STATUS.INTRANS, _STATUS.INERROR)
+# Seconds the store is given to answer a new connection.
+CONNECT_TIMEOUT: Final = 5
+# How Postgres, and Supabase's pooler, word a refused login. psycopg gives no SQL state for a connection
+# that failed, so the server's message is all there is to tell it by.
+# shortcut: matches English server messages only, extend if a server runs another lc_messages.
+REFUSED_LOGIN: Final = (
+    "password authentication failed",
+    "no pg_hba.conf entry",
+    "pg_hba.conf rejects",
+    "is not permitted to log in",
+    "Tenant or user not found",
+)
 
 
 class UnknownCode(ValueError):
@@ -281,6 +293,24 @@ def record(
     return True
 
 
+def connect(machine_name: str, database_url: str) -> psycopg.Connection[TupleRow] | None:
+    """A new connection to the store, in autocommit mode as `record` needs it; the caller closes it.
+
+    Returns None when the store cannot be opened (psycopg.OperationalError), after recording why as failed
+    under `machine_name`: `db.auth` when the server answered and refused the login, `db.unreachable` for
+    anything else, a timeout after CONNECT_TIMEOUT seconds among them. The caller gets the same None for
+    both; a reader of the log tells them apart by the code of the WARNING line. That event has no reason,
+    because psycopg's message names the host and the user, and no row, because there is no store to write
+    it to: an `events.write_failed` line follows it. Anything else is not caught.
+    """
+    try:
+        return psycopg.connect(database_url, autocommit=True, connect_timeout=CONNECT_TIMEOUT)
+    except psycopg.OperationalError as exc:
+        refused = any(text in str(exc) for text in REFUSED_LOGIN)
+        record(None, "db.auth" if refused else "db.unreachable", "failed", source=machine_name)
+        return None
+
+
 def _locations(exc: Exception) -> str:
     """`exc`'s type and where it passed, as "Type at file:line in function; ...", innermost frame first so
     that a cut keeps where it was raised. Never its message, a source line or a local variable: any of
@@ -296,14 +326,18 @@ def _record_crash(code: str, where: str, read_settings: ReadSettings, session_id
     Raises whatever the redactor, `read_settings` or `record` raises, apart from settings.Unusable."""
     reason = redact(where)
     try:
-        machine_name, _ = read_settings()
+        machine_name, database_url = read_settings()
     except settings.Unusable as unusable:
         # Without the machine's name there is no source to record under, so the helper is not called. The
         # error's text names the settings at fault and never holds a value.
         _lost("events.write_failed", code, None, f"{unusable}; the crash was: {reason}", unusable)
         return False
-    # No connection: the wrapper has no store to give yet, so the helper logs the event and its lost write.
-    return record(None, code, "failed", source=machine_name, reason=reason, session_id=session_id)
+    conn = connect(machine_name, database_url)
+    try:
+        return record(conn, code, "failed", source=machine_name, reason=reason, session_id=session_id)
+    finally:
+        if conn is not None:
+            conn.close()
 
 
 @overload
@@ -323,8 +357,9 @@ def boundary(read_settings: ReadSettings, *, note: _R | None = None) -> Callable
 
     The event's reason is the sanitized diagnostic: the exception's type and its stack locations (file,
     line, function), never its message, through the forced redaction. Its session is the `session_id`
-    keyword the method was called with, if any. The wrapper opens no connection to the store, so the
-    helper is given none: the event's line is logged at WARNING and an `events.write_failed` line at
+    keyword the method was called with, if any. The wrapper opens a connection to the store for the event's
+    row and closes it. When the store cannot be opened, `connect` records why, as `db.auth` or
+    `db.unreachable`; the event's line is then logged at WARNING and an `events.write_failed` line at
     ERROR, and no row is written.
 
     Recording never changes what the wrapper returns or raises. When the event cannot be handed to the
