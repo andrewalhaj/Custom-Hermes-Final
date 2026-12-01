@@ -282,3 +282,64 @@ def test_a_declared_workspace_that_does_not_exist_raises_and_never_falls_back(re
     declared(tmp_path / "gone")
     with pytest.raises(subprocess.CalledProcessError):
         project.current()
+
+
+# A stand-in for git, for the answers no test can make the real one give. It records the environment it
+# was run in, then answers as STAND_IN says.
+STAND_IN_GIT = """#!/bin/sh
+env > "$STAND_IN_ENV"
+case "$STAND_IN:$*" in
+  mount:*) echo "fatal: not a git repository (or any parent up to mount point /)" >&2; exit 128 ;;
+  *rev-parse*) echo .git; exit 0 ;;
+  config:*) echo "error: private-name" >&2; exit 2 ;;
+  *) exit 1 ;;
+esac
+"""
+
+
+@pytest.fixture
+def stand_in(tmp_path, monkeypatch):
+    """Put the stand-in first on PATH; returns what to call with a mode, giving the file its environment lands in."""
+    folder = tmp_path / "stand-in"
+    folder.mkdir()
+    (folder / "git").write_text(STAND_IN_GIT, encoding="utf-8")
+    (folder / "git").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("STAND_IN_ENV", str(tmp_path / "environment"))
+
+    def answer(mode):
+        monkeypatch.setenv("STAND_IN", mode)
+        return tmp_path / "environment"
+
+    return answer
+
+
+def test_git_runs_in_english_and_looks_across_filesystems(stand_in, tmp_path):
+    seen = stand_in("no-origin")
+    assert project.key(tmp_path) is None
+    environment = seen.read_text(encoding="utf-8").splitlines()
+    assert "LC_ALL=C" in environment  # the messages compared are the English ones
+    assert "GIT_DISCOVERY_ACROSS_FILESYSTEM=1" in environment  # a repository may sit above a mount
+
+
+def test_stopping_at_a_mount_boundary_raises(stand_in, tmp_path):
+    # git's message for it starts like the one for finding nothing, and a repository may sit above.
+    stand_in("mount")
+    with pytest.raises(subprocess.CalledProcessError):
+        project.key(tmp_path)
+
+
+def test_a_failed_read_of_the_origin_raises_without_git_output(stand_in, tmp_path):
+    stand_in("config")
+    with pytest.raises(subprocess.CalledProcessError) as caught:
+        project.key(tmp_path)
+    assert caught.value.returncode == 2
+    assert caught.value.stderr is None
+    assert "private-name" not in str(caught.value)
+
+
+def test_a_terminal_directory_that_does_not_exist_raises(repo, tmp_path, monkeypatch):
+    monkeypatch.chdir(repo("launch", "https://github.com/Team/Launch"))
+    monkeypatch.setenv("TERMINAL_CWD", str(tmp_path / "gone"))
+    with pytest.raises(subprocess.CalledProcessError):
+        project.current()
