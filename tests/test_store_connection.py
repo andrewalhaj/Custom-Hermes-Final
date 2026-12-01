@@ -8,6 +8,7 @@ the way `register()` registers them.
 
 import json
 import logging
+import socket
 import time
 
 import psycopg
@@ -58,12 +59,6 @@ def events(db):
         return owner.execute("select source, code, result, session_id from memory.events order by id").fetchall()
 
 
-def open_connections(db):
-    with psycopg.connect(db["owner"], autocommit=True) as owner:
-        (count,) = owner.execute("select count(*) from pg_stat_activity where usename = %s", (AGENT,)).fetchone()
-        return count
-
-
 def crashing(url, **kw):
     """A stand-in provider method that raises, wrapped with settings that name `url` as the store."""
 
@@ -109,8 +104,19 @@ def test_no_line_carries_the_connection_string_or_the_servers_message(db, caplog
     caplog.set_level(logging.DEBUG)
     assert failures.connect(AGENT, broken(db)) is None
     # psycopg's message names the host, the port and the user, and quotes the server
-    for private in (MARKER, "127.0.0.1", "memory_agent", "FATAL", "connection to server"):
+    host = psycopg.conninfo.conninfo_to_dict(broken(db))["host"]
+    for private in (MARKER, host, "memory_agent", "FATAL", "connection to server"):
         assert private not in caplog.text
+
+
+def test_a_store_that_never_answers_is_given_up_on_and_recorded_as_db_unreachable(db, lines, monkeypatch):
+    # A port that takes the connection and then says nothing, as a host that drops packets would.
+    monkeypatch.setattr(failures, "CONNECT_TIMEOUT", 2)  # the shortest PostgreSQL's client library honours
+    with socket.create_server(("127.0.0.1", 0)) as silent:
+        started = time.monotonic()
+        assert failures.connect(AGENT, changed(db["agent"], host="127.0.0.1", port=silent.getsockname()[1])) is None
+        assert time.monotonic() - started < 10
+    assert [line["code"] for _, line in lines()] == ["db.unreachable", "events.write_failed"]
 
 
 # The boundary wrapper, with a store
@@ -129,12 +135,24 @@ def test_a_crash_writes_its_unhandled_row_under_the_machines_name(db, lines, kw,
     assert [(level, line["code"]) for level, line in lines()] == [("WARNING", "unhandled")]
 
 
-def test_the_wrapper_closes_the_connection_it_opened(db):
-    assert crashing(db["agent"], note=NOTE)("q") == NOTE
-    deadline = time.monotonic() + 5  # the server takes a moment to drop a closed session from its list
-    while open_connections(db) and time.monotonic() < deadline:
-        time.sleep(0.05)
-    assert open_connections(db) == 0
+@pytest.mark.parametrize(("kw", "raises"), [({"note": NOTE}, False), ({}, True)])
+def test_the_wrapper_closes_the_connection_it_opened(db, monkeypatch, kw, raises):
+    opened = []
+    connect = failures.connect
+
+    def keeping(machine_name, database_url):
+        opened.append(connect(machine_name, database_url))
+        return opened[-1]
+
+    monkeypatch.setattr(failures, "connect", keeping)
+    method = crashing(db["agent"], **kw)
+    if raises:
+        with pytest.raises(RuntimeError):
+            method("q")
+    else:
+        assert method("q") == NOTE
+    (conn,) = opened
+    assert conn.closed
 
 
 @pytest.mark.parametrize("broken", [refused, unreachable])
