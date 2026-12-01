@@ -22,7 +22,7 @@ from agent.runtime_cwd import reset_session_cwd, set_session_cwd
 from conftest import AGENT
 
 import custom_build
-from custom_build import failures, tool
+from custom_build import failures, tool, write_path
 
 # Shaped like Supabase's documented keys. A fake value, put together at run time so that no key-shaped
 # literal sits in the repository for a secret scanner to flag.
@@ -125,6 +125,9 @@ def test_the_surrounding_whitespace_is_not_stored(db):
         {"fact": "I felt unsure about the migration order.", "basis": "assistant_inferred"},
         {"fact": "I was struggling with the retention function.", "basis": "assistant_inferred"},
         {"fact": "Going with my gut on the index type here.", "basis": "assistant_inferred"},
+        {"fact": "The index is built.\nLet me check the logs next.", "basis": "assistant_inferred"},
+        {"fact": FAKE_SECRET, "basis": "user_stated"},  # nothing is left once the key is masked
+        {"fact": f"key {FAKE_SECRET}", "basis": "user_stated"},
         {"fact": FACT, "basis": "a hunch"},
         {"fact": FACT},
         {"basis": "user_stated"},
@@ -136,6 +139,39 @@ def test_a_refused_call_stores_nothing_and_records_nothing(db, lines, args):
     answer = store(db, args)
     assert set(answer) == {"refused"} and answer["refused"]
     assert facts(db) == [] and lines() == []
+
+
+# The filter's file
+
+
+def filter_file(tmp_path, text):
+    path = tmp_path / "write_path.toml"
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def test_the_filters_file_is_read_as_written(tmp_path):
+    length, patterns = write_path.load(filter_file(tmp_path, "min_length = 4\nnarration = ['^let me']\n"))
+    assert length == 4 and [pattern.pattern for pattern in patterns] == ["^let me"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "narration = ['^let me']\n",  # no minimum length
+        "min_length = 10\n",  # no patterns
+        "min_length = '10'\nnarration = ['^let me']\n",
+        "min_length = true\nnarration = ['^let me']\n",
+        "min_length = 0\nnarration = ['^let me']\n",
+        "min_length = 10\nnarration = ''\n",
+        "min_length = 10\nnarration = []\n",
+        "min_length = 10\nnarration = ['^let me', 7]\n",
+        "min_length = 10\nnarration = ['^let me', '']\n",  # an empty pattern matches every text
+    ],
+)
+def test_a_filters_file_that_would_switch_the_filter_off_or_break_it_does_not_load(tmp_path, text):
+    with pytest.raises(ValueError, match="^write_path.toml: "):
+        write_path.load(filter_file(tmp_path, text))
 
 
 # The failures the tool expects: answered with their code, recorded, and nothing stored.
