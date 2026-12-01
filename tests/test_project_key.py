@@ -66,6 +66,7 @@ def declared():
     "spelling",
     [
         "https://{host}/Team/Project.git",
+        "https://{host}/team/PROJECT.git",  # these hosts tell no two names apart by their case
         "https://fixture-user:fixture-pass@{upper}:443/Team/Project.git/?x=fixture#piece",
         "http://{host}:80/Team/Project",
         "ssh://fixture-user@{upper}:22/Team/Project.git",
@@ -77,33 +78,42 @@ def declared():
 )
 def test_every_spelling_of_a_repository_on_a_public_host_gives_one_key(repo, host, spelling):
     work = repo("work", spelling.format(host=host, upper=host.upper()))
-    assert project.key(work) == digest(f"{host}/Team/Project")
+    assert project.key(work) == digest(f"{host}/team/project")
 
 
 def test_a_subdirectory_has_its_repository_key(repo):
     work = repo("work", "https://github.com/Team/Project.git")
     (work / "src" / "deep").mkdir(parents=True)
-    assert project.key(work / "src" / "deep") == digest("github.com/Team/Project")
+    assert project.key(work / "src" / "deep") == digest("github.com/team/project")
 
 
 @pytest.mark.parametrize("port", [2200, 2201])
 def test_a_port_that_is_not_the_default_stays_in_the_key(repo, port):
     origin = f"ssh://github.com:{port}/Team/Project.git"
-    assert project.key(repo("work", origin)) == digest(origin)
+    assert project.key(repo("work", origin)) == digest(origin.removesuffix(".git"))
 
 
 @pytest.mark.parametrize(
     ("origin", "canonical"),
     [
-        ("ssh://alice@GIT.EXAMPLE:22/srv/project.git", "ssh://git.example/srv/project.git"),
-        ("alice@git.example:/srv/project.git", "ssh://git.example/srv/project.git"),
-        ("h:/srv/project.git", "ssh://h/srv/project.git"),  # a one-letter ssh alias, not a Windows drive
+        ("ssh://alice@GIT.EXAMPLE:22/srv/project.git", "ssh://git.example/srv/project"),
+        ("alice@git.example:/srv/project.git", "ssh://git.example/srv/project"),
+        ("h:/srv/project.git", "ssh://h/srv/project"),  # a one-letter ssh alias, not a Windows drive
         ("ssh://alice@git.example/srv/project", "ssh://git.example/srv/project"),
-        ("https://git.example/srv/project.git?key=fixture#part", "https://git.example/srv/project.git"),
+        ("https://git.example/srv/project.git?key=fixture#part", "https://git.example/srv/project"),
+        ("https://git.example/srv/project.git/", "https://git.example/srv/project"),
+        ("https://git.example/srv/project/", "https://git.example/srv/project"),
     ],
 )
 def test_a_generic_host_keeps_its_transport_and_path(repo, origin, canonical):
     assert project.key(repo("work", origin)) == digest(canonical)
+
+
+def test_a_generic_host_keeps_the_case_of_its_path(repo):
+    # Such a server may tell two names apart by their case, so the key does too.
+    assert project.key(repo("upper", "https://git.example/Team/Project")) != project.key(
+        repo("lower", "https://git.example/team/project")
+    )
 
 
 def test_a_percent_sign_in_an_scp_path_is_a_literal_one(repo):
@@ -169,6 +179,7 @@ def test_an_origin_git_would_not_read_as_a_path_never_reads_as_no_project(repo):
         "https://fixture-user:private-content/project",  # no `@`, so the password sits where a port would
         "https://git.example",
         "https://github.com/",
+        "https://git.example/.git",
     ],
 )
 def test_a_malformed_url_raises_without_the_origin_in_the_error(repo, origin):
@@ -210,7 +221,7 @@ def test_an_origin_with_two_urls_is_keyed_by_the_one_git_fetches_from(repo):
     # A second URL is a common way to push to a mirror; git fetches from the first.
     work = repo("work", "https://github.com/Team/Project.git")
     git(work, "remote", "set-url", "--add", "origin", "https://gitlab.com/Team/Mirror.git")
-    assert project.key(work) == digest("github.com/Team/Project")
+    assert project.key(work) == digest("github.com/team/project")
 
 
 def test_a_worktree_whose_repository_is_gone_raises(repo, tmp_path):
@@ -239,7 +250,7 @@ def test_git_environment_cannot_hide_the_repository(repo, monkeypatch):
     work = repo("work", "https://github.com/Team/Project.git")
     (work / "src").mkdir()
     monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(work))
-    assert project.key(work / "src") == digest("github.com/Team/Project")
+    assert project.key(work / "src") == digest("github.com/team/project")
 
 
 def test_a_url_rewrite_in_the_environment_does_not_change_the_key(repo, monkeypatch):
@@ -248,20 +259,20 @@ def test_a_url_rewrite_in_the_environment_does_not_change_the_key(repo, monkeypa
     monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
     monkeypatch.setenv("GIT_CONFIG_KEY_0", "url.https://alternate.example/.insteadOf")
     monkeypatch.setenv("GIT_CONFIG_VALUE_0", "https://github.com/")
-    assert project.key(work) == digest("github.com/Team/Project")
+    assert project.key(work) == digest("github.com/team/project")
 
 
 def test_the_session_key_is_the_declared_workspace_s(repo, declared, monkeypatch):
     monkeypatch.chdir(repo("launch", "https://github.com/Team/Launch"))
     monkeypatch.setenv("TERMINAL_CWD", str(repo("terminal", "https://github.com/Team/Terminal")))
     declared(repo("session", "https://github.com/Team/Session"))
-    assert project.current() == digest("github.com/Team/Session")
+    assert project.current() == digest("github.com/team/session")
 
 
 def test_without_a_declared_workspace_the_session_key_is_the_terminal_directory_s(repo, monkeypatch):
     monkeypatch.chdir(repo("launch", "https://github.com/Team/Launch"))
     monkeypatch.setenv("TERMINAL_CWD", str(repo("terminal", "https://github.com/Team/Terminal")))
-    assert project.current() == digest("github.com/Team/Terminal")
+    assert project.current() == digest("github.com/team/terminal")
 
 
 @pytest.mark.parametrize("placeholder", ["auto", "cwd", ".", "./"])
@@ -269,12 +280,12 @@ def test_a_terminal_directory_hermes_reads_as_not_configured_is_no_directory(rep
     # Hermes's own file tools take these values of `terminal.cwd` to mean that none is set.
     monkeypatch.chdir(repo("launch", "https://github.com/Team/Launch"))
     monkeypatch.setenv("TERMINAL_CWD", placeholder)
-    assert project.current() == digest("github.com/Team/Launch")
+    assert project.current() == digest("github.com/team/launch")
 
 
 def test_with_neither_the_session_key_is_the_launch_directory_s(repo, monkeypatch):
     monkeypatch.chdir(repo("launch", "https://github.com/Team/Launch"))
-    assert project.current() == digest("github.com/Team/Launch")
+    assert project.current() == digest("github.com/team/launch")
 
 
 def test_a_declared_workspace_that_does_not_exist_raises_and_never_falls_back(repo, declared, tmp_path, monkeypatch):
