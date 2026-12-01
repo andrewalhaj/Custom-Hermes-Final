@@ -36,9 +36,10 @@ def _read_settings() -> tuple[str, str]:
 class CustomBuildProvider(MemoryProvider):
     """The memory provider Hermes selects with `memory.provider`.
 
-    It recalls nothing on its own yet and offers two tools, `store_fact` and `search_memory`; every method not defined here is Hermes's
-    default. Each method Hermes calls goes through the boundary wrapper, so an unexpected exception is
-    recorded as `unhandled`; prefetch() then returns RECALL_CRASHED, and any other method raises it again.
+    It recalls nothing on its own yet and offers two tools, `store_fact` and `search_memory`; every
+    method not defined here is Hermes's default. Each method Hermes calls goes through the boundary
+    wrapper, so an unexpected exception is recorded as `unhandled`; prefetch() then returns
+    RECALL_CRASHED, and any other method raises it again.
     """
 
     def __init__(self) -> None:

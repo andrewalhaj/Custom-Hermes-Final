@@ -1,8 +1,10 @@
 """The two tools the provider offers: one stores a fact on purpose, one searches the stored facts.
 
-Its answer is one of three, so that a failure never reads as a stored fact or as a refusal:
+`store_fact` answers one of three ways, so that a failure never reads as a stored fact or as a refusal:
 `{"stored": id}`; `{"refused": why}`, for a text the filter turns away or an argument the model got wrong;
 `{"error": code}`, for a failure the tool expects, which is recorded under that code first.
+`search_memory` answers `{"results": [...]}`, empty when nothing matches, or `{"error": ...}` with a reason
+in words for a query the model got wrong, or with the code of a failure, recorded first.
 """
 
 from typing import Final
@@ -141,10 +143,12 @@ def search_memory(
     model's misuse. `{"error": code}`, after the code is recorded as failed under the machine's name:
     `db.auth` or `db.unreachable` when the store cannot be opened, `db.unreachable` when the connection
     is lost during the search, `recall.timeout` when the store cancels the search at its deadline. The
-    connection is closed before returning.
+    query is redacted before it is sent, and the connection is closed before returning. The deadline is
+    the store's own: a store or a network that stops answering altogether is not bounded here.
 
     Anything else is not caught: settings.Unusable from `read_settings`, what `project.current` raises
-    for a workspace it cannot key, and any other error from the store, such as a missing column.
+    for a workspace it cannot key, an ImportError when Hermes's redactor cannot be imported, and any
+    other error from the store, such as a missing column.
     """
     query = args.get("query")
     if not isinstance(query, str) or not query.strip():
@@ -156,7 +160,8 @@ def search_memory(
         return {"error": opened[1]}
     conn = opened[0]
     try:
-        return _search(conn, query, key, machine_name, session_id)
+        # Redacted like everything sent to the store. Stored facts are redacted too, so no match is lost.
+        return _search(conn, failures.redact(query), key, machine_name, session_id)
     finally:
         conn.close()
 
@@ -169,6 +174,7 @@ def _search(
         results = search.facts(conn, query, key)
     except psycopg.errors.QueryCanceled:
         # The statement was cancelled and the connection lives on, so the event is written through it.
+        # A cancel by an operator, or by a shorter limit the store sets for the role, reads the same.
         failures.record(conn, "recall.timeout", "failed", source=machine_name, project=key, session_id=session_id)
         return {"error": "recall.timeout"}
     except psycopg.OperationalError:
