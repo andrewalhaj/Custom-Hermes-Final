@@ -26,15 +26,8 @@ _SCP_ORIGIN: Final = re.compile(r"((?:[^@:/\\]+@)?(?:\[[^\]]+\]|[^@:/\\]+)):(?!:
 _URL_ORIGIN: Final = re.compile(
     r"[^:]+://(?:[^/?#]*@)?(\[[0-9A-Fa-f:.]+\]|[^/?#@:\[\]]+)(?::(\d*))?(/[^?#]*)(?:[?#].*)?", re.DOTALL
 )
-# git's own variables that would point the lookup at another repository or rewrite what it reads.
-_GIT_OVERRIDES: Final = (
-    "GIT_DIR",
-    "GIT_WORK_TREE",
-    "GIT_COMMON_DIR",
-    "GIT_CONFIG",
-    "GIT_CONFIG_COUNT",
-    "GIT_CONFIG_PARAMETERS",
-)
+# git's own variables that would point the lookup at another repository, or hide the one that is there.
+_GIT_OVERRIDES: Final = ("GIT_DIR", "GIT_COMMON_DIR", "GIT_CONFIG", "GIT_CEILING_DIRECTORIES")
 
 
 def current() -> str | None:
@@ -55,7 +48,7 @@ def key(cwd: Path) -> str | None:
     path or a file URL. Raises ValueError, with a fixed message that never carries the origin, for an
     origin that cannot be keyed: an unknown transport, a malformed URL, or an SSH path relative to a
     login's home on a host that is not a known public one. Raises CalledProcessError, without git's
-    output, for any other git failure.
+    output, for any other git failure, and FileNotFoundError when git is not installed.
     """
     # The configured value, not `git remote get-url`: a URL rewrite must not move a repository's facts.
     args = ["config", "--local", "--get", "remote.origin.url"]
@@ -86,6 +79,8 @@ def _canonical(origin: str) -> str | None:
         origin = f"ssh://{authority}/{quote(path.lstrip('/'), safe='/')}"
 
     scheme = origin.partition("://")[0].lower()
+    if scheme in ("git+ssh", "ssh+git"):  # git's own aliases of ssh
+        scheme = "ssh"
     if scheme == "file":  # git opens file://host/path as a local path
         return None
     if scheme not in _DEFAULT_PORTS:
