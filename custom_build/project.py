@@ -1,0 +1,111 @@
+"""The project a fact belongs to: an opaque key derived from its repository's `origin`.
+
+The key is a SHA-256 digest of the normalised origin, so it is the same on every machine that works in
+the repository and the store never holds a URL. `None` means the workspace has no project. An origin that
+cannot be keyed, a workspace that cannot be inspected and any other git failure raise: a caller that read
+one as "no project" would write the fact into the wrong scope.
+"""
+
+import hashlib
+import os
+import re
+import subprocess
+from pathlib import Path, PureWindowsPath
+from typing import Final
+from urllib.parse import quote, unquote
+
+from agent.runtime_cwd import resolve_agent_cwd, scope_terminal_cwd, scoped_session_cwd
+
+_DEFAULT_PORTS: Final = {"http": 80, "https": 443, "ssh": 22, "git": 9418}
+# Hosts where one repository answers on every transport under one path, so its spellings share a key.
+_PUBLIC_HOSTS: Final = frozenset({"github.com", "gitlab.com", "bitbucket.org"})
+# git's scp-style origin, `[user@]host:path`: a colon before any slash.
+_SCP_ORIGIN: Final = re.compile(r"((?:[^@:/\\]+@)?(?:\[[^\]]+\]|[^@:/\\]+)):(?!:)(.+)", re.DOTALL)
+# scheme://[userinfo@]host[:port]/path, with any query or fragment left out of every group. Parsed here
+# and not with urllib, whose errors quote the URL, credentials included.
+_URL_ORIGIN: Final = re.compile(
+    r"[^:]+://(?:[^/?#]*@)?(\[[0-9A-Fa-f:.]+\]|[^/?#@:\[\]]+)(?::(\d*))?(/[^?#]*)(?:[?#].*)?", re.DOTALL
+)
+# git's own variables that would point the lookup at another repository or rewrite what it reads.
+_GIT_OVERRIDES: Final = (
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_CONFIG",
+    "GIT_CONFIG_COUNT",
+    "GIT_CONFIG_PARAMETERS",
+)
+
+
+def current() -> str | None:
+    """The key of the active session's workspace, or None when it has no project.
+
+    The workspace is the one the session declared, else the profile's terminal directory, else the
+    directory Hermes resolves for the agent. Raises as `key` does; a declared directory that does not
+    exist raises CalledProcessError and is never replaced by the launch directory.
+    """
+    declared = scoped_session_cwd() or scope_terminal_cwd().strip()
+    return key(Path(declared).expanduser() if declared else resolve_agent_cwd())
+
+
+def key(cwd: Path) -> str | None:
+    """The key of the repository holding `cwd`, or None.
+
+    None for a directory outside any repository and for a repository whose origin is missing, a local
+    path or a file URL. Raises ValueError, with a fixed message that never carries the origin, for an
+    origin that cannot be keyed: an unknown transport, a malformed URL, or an SSH path relative to a
+    login's home on a host that is not a known public one. Raises CalledProcessError, without git's
+    output, for any other git failure.
+    """
+    # The configured value, not `git remote get-url`: a URL rewrite must not move a repository's facts.
+    args = ["config", "--local", "--get", "remote.origin.url"]
+    # git's messages are translated; the one compared below is the English one.
+    env = {name: value for name, value in os.environ.items() if name not in _GIT_OVERRIDES} | {"LC_ALL": "C"}
+    result = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, check=False, env=env)
+    if result.returncode == 0:
+        canonical = _canonical(result.stdout.strip())
+        return None if canonical is None else hashlib.sha256(canonical.encode()).hexdigest()
+    if result.returncode == 1 and not result.stderr.strip():  # the repository has no origin
+        return None
+    if result.returncode == 128 and result.stderr.strip() == "fatal: --local can only be used inside a git repository":
+        return None
+    raise subprocess.CalledProcessError(result.returncode, ["git", *args])
+
+
+def _canonical(origin: str) -> str | None:
+    """One spelling for every origin that names the same repository, or None for one not on a network."""
+    relative_scp = False
+    if "://" not in origin:
+        scp = _SCP_ORIGIN.fullmatch(origin)
+        if scp is None or PureWindowsPath(origin).is_absolute():  # a path, a Windows drive path included
+            return None
+        authority: str = scp.group(1)
+        path: str = scp.group(2)
+        relative_scp = not path.startswith("/")
+        # git reads an scp-style path as written and decodes the path of an ssh:// URL.
+        origin = f"ssh://{authority}/{quote(path.lstrip('/'), safe='/')}"
+
+    scheme = origin.partition("://")[0].lower()
+    if scheme == "file":  # git opens file://host/path as a local path
+        return None
+    if scheme not in _DEFAULT_PORTS:
+        raise ValueError("Unsupported Git network transport")
+    url = _URL_ORIGIN.fullmatch(origin)
+    if url is None:
+        raise ValueError("Invalid Git network origin")
+    host: str = url.group(1).lower()
+    port_text: str | None = url.group(2)
+    url_path: str = url.group(3)
+
+    default_port = not port_text or int(port_text) == _DEFAULT_PORTS[scheme]
+    public = host in _PUBLIC_HOSTS and default_port
+    # `~` and a relative scp path start at the home of whoever logs in, so two users' origins could name
+    # two repositories. A known public host has one namespace for every login.
+    if scheme == "ssh" and (unquote(url_path).lstrip("/").startswith("~") or (relative_scp and not public)):
+        raise ValueError("Ambiguous Git SSH origin path")
+    if public:
+        name = url_path.strip("/").removesuffix(".git")
+        if not name:
+            raise ValueError("Invalid Git network origin")
+        return f"{host}/{name}"
+    return f"{scheme}://{host}{'' if default_port else f':{port_text}'}{url_path}"
