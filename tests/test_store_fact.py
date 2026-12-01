@@ -282,8 +282,7 @@ def test_the_tool_closes_the_connection_it_opened(db, monkeypatch, machine_name)
 
 
 def test_the_provider_offers_the_tool():
-    (schema,) = custom_build.CustomBuildProvider().get_tool_schemas()
-    assert schema["name"] == "store_fact"
+    schema = next(s for s in custom_build.CustomBuildProvider().get_tool_schemas() if s["name"] == "store_fact")
     assert schema["parameters"]["required"] == ["fact", "basis"]
     assert schema["parameters"]["properties"]["basis"]["enum"] == list(tool.BASES)
 
