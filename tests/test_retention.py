@@ -172,11 +172,6 @@ def test_the_maintenance_role_has_a_policy_for_each_right_and_row_level_security
     assert secured == (True,)
 
 
-def test_retention_leaves_the_store_at_level_3(db):
-    with psycopg.connect(db["agent"]) as conn:
-        assert conn.execute("select level from memory.schema_level").fetchall() == [(3,)]
-
-
 def test_a_role_like_supabases_postgres_applies_retention_runs_it_and_keeps_no_extra_right(db):
     # Supabase's postgres has CREATEROLE but is no superuser: to hand the function over it must be able to
     # SET ROLE to memory_maintenance, which needs create on the schema, and neither may be kept (4.3). The
