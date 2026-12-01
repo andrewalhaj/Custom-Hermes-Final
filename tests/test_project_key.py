@@ -96,6 +96,7 @@ def test_a_port_that_is_not_the_default_stays_in_the_key(repo, port):
     [
         ("ssh://alice@GIT.EXAMPLE:22/srv/project.git", "ssh://git.example/srv/project.git"),
         ("alice@git.example:/srv/project.git", "ssh://git.example/srv/project.git"),
+        ("h:/srv/project.git", "ssh://h/srv/project.git"),  # a one-letter ssh alias, not a Windows drive
         ("ssh://alice@git.example/srv/project", "ssh://git.example/srv/project"),
         ("https://git.example/srv/project.git?key=fixture#part", "https://git.example/srv/project.git"),
     ],
@@ -120,7 +121,8 @@ def test_a_repository_with_no_origin_has_no_project(repo):
 
 
 @pytest.mark.parametrize(
-    "origin", ["/path/to/project.git", "../project.git", "./local:project", "file://host/path/project.git"]
+    "origin",
+    ["/path/to/project.git", "../project.git", "./local:project", "/odd://name", "file://host/path/project.git"],
 )
 def test_a_repository_whose_origin_is_not_on_a_network_has_no_project(repo, origin):
     assert project.key(repo("work", origin)) is None
@@ -178,6 +180,14 @@ def test_git_environment_cannot_point_the_lookup_at_another_repository(repo, mon
     other = repo("other", "https://git.example/Team/Other")
     monkeypatch.setenv(variable, str(other / points_at))
     assert project.key(requested) == digest("https://git.example/Team/Requested")
+
+
+def test_a_repository_git_refuses_to_open_raises(repo, monkeypatch):
+    # git refuses a repository another account owns. Its config command reports that as "no repository".
+    work = repo("work", "https://github.com/Team/Project.git")
+    monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+    with pytest.raises(subprocess.CalledProcessError):
+        project.key(work)
 
 
 def test_git_environment_cannot_hide_the_repository(repo, monkeypatch):
