@@ -31,6 +31,8 @@ _URL_ORIGIN: Final = re.compile(
 )
 # git's own variables that would point the lookup at another repository, or hide the one that is there.
 _GIT_OVERRIDES: Final = ("GIT_DIR", "GIT_COMMON_DIR", "GIT_CONFIG", "GIT_CEILING_DIRECTORIES")
+# Values of `terminal.cwd` that Hermes v0.23.1's own file tools take to mean no directory is configured.
+_NO_TERMINAL_DIRECTORY: Final = frozenset({"", ".", "./", "auto", "cwd"})
 
 
 def current() -> str | None:
@@ -41,7 +43,10 @@ def current() -> str | None:
     exist raises CalledProcessError and is never replaced by the launch directory. A relative one is
     taken from the process's directory, as Hermes itself takes it.
     """
-    declared = scoped_session_cwd() or scope_terminal_cwd().strip()
+    declared = scoped_session_cwd()
+    if not declared:
+        terminal = scope_terminal_cwd().strip()
+        declared = "" if terminal in _NO_TERMINAL_DIRECTORY else terminal
     return key(Path(declared).expanduser() if declared else resolve_agent_cwd())
 
 
@@ -55,7 +60,9 @@ def key(cwd: Path) -> str | None:
     output, for any other git failure, and FileNotFoundError when git is not installed.
     """
     # git's messages are translated; the one compared below is the English one.
-    env = {name: value for name, value in os.environ.items() if name not in _GIT_OVERRIDES} | {"LC_ALL": "C"}
+    env = {name: value for name, value in os.environ.items() if name not in _GIT_OVERRIDES}
+    # Without the second, git stops looking at a mount boundary, with a repository perhaps above it.
+    env |= {"LC_ALL": "C", "GIT_DISCOVERY_ACROSS_FILESYSTEM": "1"}
 
     def git(*args: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, check=False, env=env)
@@ -64,8 +71,9 @@ def key(cwd: Path) -> str | None:
     # such as a checkout another account owns. This command fails on such a repository instead.
     found = git("rev-parse", "--git-dir")
     # Only git's message for finding nothing, here or in any parent. Its message for a repository whose
-    # git directory is gone, a worktree's above all, starts the same and ends in a path.
-    if found.returncode == 128 and found.stderr.startswith("fatal: not a git repository (or any "):
+    # git directory is gone, a worktree's above all, starts the same and ends in a path; so does the one
+    # for stopping at a mount boundary, which no test here can build.
+    if found.returncode == 128 and found.stderr.startswith("fatal: not a git repository (or any of the parent"):
         return None
     if found.returncode != 0:
         raise subprocess.CalledProcessError(found.returncode, ["git", "rev-parse", "--git-dir"])
