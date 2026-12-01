@@ -21,6 +21,8 @@ _DEFAULT_PORTS: Final = {"http": 80, "https": 443, "ssh": 22, "git": 9418}
 _PUBLIC_HOSTS: Final = frozenset({"github.com", "gitlab.com", "bitbucket.org"})
 # git's scp-style origin, `[user@]host:path`: a colon before any slash.
 _SCP_ORIGIN: Final = re.compile(r"((?:[^@:/\\]+@)?(?:\[[^\]]+\]|[^@:/\\]+)):(?!:)(.+)", re.DOTALL)
+# What git takes for a URL's scheme; anything else in front of "://" is part of a path.
+_URL_SCHEME: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9+.-]*://")
 # scheme://[userinfo@]host[:port]/path, with any query or fragment left out of every group. Parsed here
 # and not with urllib, whose errors quote the URL, credentials included.
 _URL_ORIGIN: Final = re.compile(
@@ -50,27 +52,38 @@ def key(cwd: Path) -> str | None:
     login's home on a host that is not a known public one. Raises CalledProcessError, without git's
     output, for any other git failure, and FileNotFoundError when git is not installed.
     """
-    # The configured value, not `git remote get-url`: a URL rewrite must not move a repository's facts.
-    args = ["config", "--local", "--get", "remote.origin.url"]
     # git's messages are translated; the one compared below is the English one.
     env = {name: value for name, value in os.environ.items() if name not in _GIT_OVERRIDES} | {"LC_ALL": "C"}
-    result = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, check=False, env=env)
-    if result.returncode == 0:
-        canonical = _canonical(result.stdout.strip())
-        return None if canonical is None else hashlib.sha256(canonical.encode()).hexdigest()
-    if result.returncode == 1 and not result.stderr.strip():  # the repository has no origin
+
+    def git(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, check=False, env=env)
+
+    # Asked first, because the config command also answers "no repository" for one git refuses to open,
+    # such as a checkout another account owns. This command fails on such a repository instead.
+    found = git("rev-parse", "--git-dir")
+    if found.returncode == 128 and found.stderr.startswith("fatal: not a git repository"):
         return None
-    if result.returncode == 128 and result.stderr.strip() == "fatal: --local can only be used inside a git repository":
+    if found.returncode != 0:
+        raise subprocess.CalledProcessError(found.returncode, ["git", "rev-parse", "--git-dir"])
+    # The configured value, not `git remote get-url`: a URL rewrite must not move a repository's facts.
+    origin = git("config", "--local", "--get", "remote.origin.url")
+    if origin.returncode == 1 and not origin.stderr.strip():  # the repository has no origin
         return None
-    raise subprocess.CalledProcessError(result.returncode, ["git", *args])
+    if origin.returncode != 0:
+        raise subprocess.CalledProcessError(
+            origin.returncode, ["git", "config", "--local", "--get", "remote.origin.url"]
+        )
+    canonical = _canonical(origin.stdout.strip())
+    return None if canonical is None else hashlib.sha256(canonical.encode()).hexdigest()
 
 
 def _canonical(origin: str) -> str | None:
     """One spelling for every origin that names the same repository, or None for one not on a network."""
     relative_scp = False
-    if "://" not in origin:
+    if _URL_SCHEME.match(origin) is None:
         scp = _SCP_ORIGIN.fullmatch(origin)
-        if scp is None or PureWindowsPath(origin).is_absolute():  # a path, a Windows drive path included
+        # Only git for Windows reads `c:/path` as a drive; elsewhere it is ssh to a host named `c`.
+        if scp is None or (os.name == "nt" and PureWindowsPath(origin).is_absolute()):
             return None
         authority: str = scp.group(1)
         path: str = scp.group(2)
