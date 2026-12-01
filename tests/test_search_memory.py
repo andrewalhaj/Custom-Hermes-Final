@@ -33,6 +33,9 @@ PROJECT = hashlib.sha256(b"github.com/team/project").hexdigest()
 OTHER = hashlib.sha256(b"github.com/team/other").hexdigest()
 # Stands for the secret part of a connection string. Not shaped like a credential.
 MARKER = "marker7Qx"
+# Shaped like Supabase's documented keys. A fake value, put together at run time so that no key-shaped
+# literal sits in the repository for a secret scanner to flag.
+FAKE_SECRET = "sb_" + "secret_" + "N7UNd0UgjKTV-Uodkm0Hg0_xSvQ7d3m"
 
 
 @pytest.fixture(autouse=True)
@@ -147,6 +150,23 @@ def test_a_fact_the_tool_stored_is_found_by_the_tool(db):
     assert [result["id"] for result in find(db, "staging")["results"]] == [stored["stored"]]
 
 
+def test_a_key_in_the_query_never_reaches_the_store(db, monkeypatch, caplog):
+    caplog.set_level(logging.DEBUG)
+    keep(db, STAGING)
+    sent = []
+    facts = search.facts
+
+    def seeing(conn, query, project):
+        sent.append(query)
+        return facts(conn, query, project)
+
+    monkeypatch.setattr(search, "facts", seeing)
+    assert found(db, f"is {FAKE_SECRET} the staging key") == [STAGING]
+    (query,) = sent
+    assert FAKE_SECRET not in query and query.startswith("is ") and query.endswith(" the staging key")
+    assert FAKE_SECRET not in caplog.text
+
+
 # Which session reads what
 
 
@@ -220,6 +240,16 @@ def test_a_store_lost_while_the_search_waits_is_answered_and_recorded_as_db_unre
         locker.rollback()
     assert answers == [{"error": "db.unreachable"}]
     assert [line["code"] for _, line in lines()] == ["db.unreachable", "events.write_failed"]
+
+
+def test_a_failure_the_store_answers_with_is_a_crash_and_not_a_lost_connection(db, lines, monkeypatch):
+    def failing(conn, query, project):
+        raise psycopg.OperationalError("the store answered, with a failure nobody expects here")
+
+    monkeypatch.setattr(search, "facts", failing)
+    with pytest.raises(psycopg.OperationalError):
+        find(db)
+    assert lines() == []
 
 
 def test_a_store_without_the_column_is_a_crash_and_not_an_answer(db, lines):
