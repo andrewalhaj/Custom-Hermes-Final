@@ -143,12 +143,20 @@ def test_an_unknown_transport_raises(repo):
         project.key(repo("work", "custom://git.example/Team/Project"))
 
 
-def test_a_malformed_url_raises_without_the_origin_in_the_error(repo):
-    work = repo("work", "https://fixture-user:private-content@[private-host]/project")
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "https://fixture-user:private-content@[private-host]/project",
+        "https://fixture-user:private-content/project",  # no `@`, so the password sits where a port would
+        "https://git.example",
+    ],
+)
+def test_a_malformed_url_raises_without_the_origin_in_the_error(repo, origin):
     with pytest.raises(ValueError, match="^Invalid Git network origin$") as caught:
-        project.key(work)
-    # The parser's own error quotes the URL, credentials included, and would travel as the context.
-    assert caught.value.__suppress_context__
+        project.key(repo("work", origin))
+    # A parser's own error would quote the URL, credentials included, and travel with this one.
+    assert caught.value.__context__ is None
+    assert caught.value.__cause__ is None
 
 
 def test_another_git_failure_raises_without_git_output(tmp_path):
