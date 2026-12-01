@@ -42,7 +42,8 @@ def store_fact(
     """Run the tool for one call and return its answer.
 
     `{"refused": why}` when `fact` is not text, `basis` is not one of BASES, or the redacted text fails
-    the pattern filter; nothing is recorded, and the store is not opened. `{"error": code}`, after the
+    the pattern filter, as a whole or in what is left of it beside the masked parts; nothing is
+    recorded, and the store is not opened. `{"error": code}`, after the
     code is recorded as failed under the machine's name: `db.auth` or `db.unreachable` when the store
     cannot be opened, `db.unreachable` when the connection is lost during the write, `db.query` when the
     store refuses the write, by its row policy or for want of a grant. `{"stored": id}` with the new row's id otherwise. The connection is closed before returning.
@@ -58,7 +59,11 @@ def store_fact(
     if not isinstance(basis, str) or basis not in BASES:
         return {"refused": f"basis must be one of {', '.join(BASES)}"}
     body = failures.redact(fact).strip()
-    if reason := write_path.refusal(body):
+    # The words the redaction left as they were. A text that is a key and little else has nothing worth
+    # keeping once the key is masked, and would be stored as the mask.
+    given = set(fact.split())
+    unmasked = " ".join(word for word in body.split() if word in given)
+    if reason := write_path.refusal(body) or write_path.refusal(unmasked):
         return {"refused": reason}
     machine_name, database_url = read_settings()
     key = project.current()

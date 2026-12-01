@@ -1,20 +1,45 @@
 """The pattern filter on a fact the agent stores on purpose.
 
-Its values are in `write_path.toml`, beside this module, read once when the module is imported: a file
-that is missing, is not TOML or lacks a value stops the plugin from loading. A value of the wrong type is
-not checked for; it refuses facts or raises at the first call, and never lets one through unfiltered.
+Its values are in `write_path.toml`, beside this module, read and checked once when the module is
+imported. A file that is missing, is not TOML, or holds a value that would switch the filter off or
+break it stops the plugin from loading.
 """
 
 import pathlib
 import re
 import tomllib
-from typing import Final
+from typing import Final, cast
 
-_CONFIG: Final = tomllib.loads(pathlib.Path(__file__).with_name("write_path.toml").read_text(encoding="utf-8"))
-MIN_LENGTH: Final[int] = _CONFIG["min_length"]
-NARRATION: Final[tuple[re.Pattern[str], ...]] = tuple(
-    re.compile(pattern, re.IGNORECASE) for pattern in _CONFIG["narration"]
-)
+
+def load(path: pathlib.Path) -> tuple[int, tuple[re.Pattern[str], ...]]:
+    """The minimum length and the narration patterns in the file at `path`.
+
+    Raises ValueError, with a message that begins "write_path.toml: " and says what is wrong, when
+    `min_length` is not a whole number above 0, or `narration` is not a list of at least one pattern,
+    each of them text that is not empty. Not caught: the OSError of a file that cannot be read,
+    tomllib's error for one that is not TOML, and `re.error` for a pattern that does not compile.
+    """
+    config = tomllib.loads(path.read_text(encoding="utf-8"))
+    min_length: object = config.get("min_length")
+    # A TOML boolean is an int to Python, and `true` would read as a length of 1.
+    if not isinstance(min_length, int) or isinstance(min_length, bool) or min_length < 1:
+        raise ValueError("write_path.toml: min_length must be a whole number above 0")
+    narration: object = config.get("narration")
+    if not isinstance(narration, list) or not narration:
+        raise ValueError("write_path.toml: narration must be a list of at least one pattern")
+    patterns: list[re.Pattern[str]] = []
+    # The cast: `isinstance` proves a list and says nothing of what it holds, which the loop checks.
+    for pattern in cast(list[object], narration):
+        if not isinstance(pattern, str) or not pattern:  # an empty pattern matches every text
+            raise ValueError("write_path.toml: each narration pattern must be text that is not empty")
+        # MULTILINE, so that a pattern anchored with `^` also finds narration that begins a later line.
+        patterns.append(re.compile(pattern, re.IGNORECASE | re.MULTILINE))
+    return min_length, tuple(patterns)
+
+
+_LOADED: Final = load(pathlib.Path(__file__).with_name("write_path.toml"))
+MIN_LENGTH: Final = _LOADED[0]
+NARRATION: Final = _LOADED[1]
 
 
 def refusal(text: str) -> str | None:
