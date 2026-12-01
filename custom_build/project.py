@@ -70,14 +70,15 @@ def key(cwd: Path) -> str | None:
     if found.returncode != 0:
         raise subprocess.CalledProcessError(found.returncode, ["git", "rev-parse", "--git-dir"])
     # The configured value, not `git remote get-url`: a URL rewrite must not move a repository's facts.
-    origin = git("config", "--local", "--get", "remote.origin.url")
+    # Every value, to take the first: git fetches from it, and `--get` alone answers with the last.
+    origin = git("config", "--local", "--get-all", "remote.origin.url")
     if origin.returncode == 1 and not origin.stderr.strip():  # the repository has no origin
         return None
     if origin.returncode != 0:  # no test reaches this: every case tried fails the command above first
         raise subprocess.CalledProcessError(
-            origin.returncode, ["git", "config", "--local", "--get", "remote.origin.url"]
+            origin.returncode, ["git", "config", "--local", "--get-all", "remote.origin.url"]
         )
-    canonical = _canonical(origin.stdout.strip())
+    canonical = _canonical(origin.stdout.partition("\n")[0].strip())
     return None if canonical is None else hashlib.sha256(canonical.encode()).hexdigest()
 
 
