@@ -30,6 +30,9 @@ COFFEE = "Andrew takes his coffee without sugar."
 PROJECT = hashlib.sha256(b"github.com/team/project").hexdigest()
 # Stands for the secret part of a connection string. Not shaped like a credential.
 MARKER = "marker7Qx"
+# Shaped like Supabase's documented keys. A fake value, put together at run time so that no key-shaped
+# literal sits in the repository for a secret scanner to flag.
+FAKE_SECRET = "sb_" + "secret_" + "N7UNd0UgjKTV-Uodkm0Hg0_xSvQ7d3m"
 
 
 @pytest.fixture(autouse=True)
@@ -139,6 +142,23 @@ def test_the_search_runs_with_the_sessions_project(db, workspace):
     assert notes(db).splitlines()[1:] == [
         f"- [user_stated, stored {today(db)}] Postgres 17 runs this project's staging."
     ]
+
+
+def test_a_key_in_the_message_never_reaches_the_store_or_a_log(db, monkeypatch, caplog):
+    caplog.set_level(logging.DEBUG)
+    keep(db, STAGING)
+    sent = []
+    facts = search.facts
+
+    def seeing(conn, query, project):
+        sent.append(query)
+        return facts(conn, query, project)
+
+    monkeypatch.setattr(search, "facts", seeing)
+    given = notes(db, f"is {FAKE_SECRET} the staging key?")
+    assert STAGING in given and FAKE_SECRET not in given
+    (query,) = sent
+    assert FAKE_SECRET not in query and FAKE_SECRET not in caplog.text
 
 
 # What a turn is told when recall fails: the code, and never nothing.
