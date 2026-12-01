@@ -115,9 +115,9 @@ SEVERITY: Final[dict[str, Literal["high", "medium", "low"]]] = {
     "unhandled": "high",
 }
 
-# The codes the build shows in a turn. `unhandled` is shown for a crash in prefetch() only: a crash in any
-# other provider method is raised to Hermes.
-SHOWN_IN_TURN: Final = frozenset({"unhandled"})
+# The codes the build shows in a turn: what prefetch() tells a turn whose recall failed. `unhandled` is
+# shown for a crash in recall only: a crash in any other provider method is raised to Hermes.
+SHOWN_IN_TURN: Final = frozenset({"unhandled", "db.auth", "db.unreachable", "recall.timeout"})
 
 Result = Literal["ok", "empty", "failed", "degraded"]
 RESULTS: Final = get_args(Result)

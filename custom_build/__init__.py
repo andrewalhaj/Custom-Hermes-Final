@@ -4,7 +4,8 @@
 one, from `memory.provider`. Both hand Hermes the key formats its redactor does not cover, so the
 provider never writes without them; only the provider load registers the provider. The package also
 holds the failure module (`failures`), the settings (`settings`), the project key (`project`), the
-two tools (`tool`), the filter on a stored fact (`write_path`) and the search (`search`).
+two tools (`tool`), the filter on a stored fact (`write_path`), the search (`search`) and automatic
+recall (`recall`).
 """
 
 import json
@@ -13,15 +14,12 @@ from typing import Final, Protocol
 
 from agent.memory_provider import MemoryProvider
 
-from . import failures, settings, tool
+from . import failures, recall, settings, tool
 
 # Supabase API key formats (ARCHITECTURE.md section 7; rule L4).
 REDACTION_PATTERNS: Final = (r"sb_secret_[A-Za-z0-9_-]{20,}", r"sb_publishable_[A-Za-z0-9_-]{20,}")
-# What a turn is told when prefetch() crashed. It says the notes are unknown, so that the turn does not
-# read a crash as "nothing found".
-RECALL_CRASHED: Final = (
-    "Recall failed (unhandled): memory could not be searched this turn, so its notes are unknown, not empty."
-)
+# What a turn is told when prefetch() crashed.
+RECALL_CRASHED: Final = recall.failed("unhandled")
 
 
 def _read_settings() -> tuple[str, str]:
@@ -36,7 +34,7 @@ def _read_settings() -> tuple[str, str]:
 class CustomBuildProvider(MemoryProvider):
     """The memory provider Hermes selects with `memory.provider`.
 
-    It recalls nothing on its own yet and offers two tools, `store_fact` and `search_memory`; every
+    It recalls by words before each turn and offers two tools, `store_fact` and `search_memory`; every
     method not defined here is Hermes's default. Each method Hermes calls goes through the boundary
     wrapper, so an unexpected exception is recorded as `unhandled`; prefetch() then returns
     RECALL_CRASHED, and any other method raises it again.
@@ -73,8 +71,8 @@ class CustomBuildProvider(MemoryProvider):
 
     @failures.boundary(_read_settings, note=RECALL_CRASHED)
     def prefetch(self, query: str, *, session_id: str = "") -> str:
-        """The recalled notes for the coming turn: none yet, which Hermes takes as the empty string."""
-        return ""
+        """The recalled notes for the coming turn, as `recall.notes` gives them."""
+        return recall.notes(query, session_id=session_id or self._session_id, read_settings=_read_settings)
 
     @failures.boundary(_read_settings)
     def get_tool_schemas(self) -> list[dict[str, object]]:
