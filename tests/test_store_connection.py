@@ -9,7 +9,7 @@ the way `register()` registers them.
 import json
 import logging
 import socket
-import time
+import threading
 
 import psycopg
 import psycopg.conninfo
@@ -112,11 +112,36 @@ def test_no_line_carries_the_connection_string_or_the_servers_message(db, caplog
 def test_a_store_that_never_answers_is_given_up_on_and_recorded_as_db_unreachable(db, lines, monkeypatch):
     # A port that takes the connection and then says nothing, as a host that drops packets would.
     monkeypatch.setattr(failures, "CONNECT_TIMEOUT", 2)  # the shortest PostgreSQL's client library honours
+    answers = []
     with socket.create_server(("127.0.0.1", 0)) as silent:
-        started = time.monotonic()
-        assert failures.connect(AGENT, changed(db["agent"], host="127.0.0.1", port=silent.getsockname()[1])) is None
-        assert time.monotonic() - started < 10
+        url = changed(db["agent"], host="127.0.0.1", port=silent.getsockname()[1])
+        # On a thread, so that a connect with no timeout fails this test and does not hang the run.
+        waiting = threading.Thread(target=lambda: answers.append(failures.connect(AGENT, url)), daemon=True)
+        waiting.start()
+        waiting.join(10)
+        assert not waiting.is_alive(), "connect() was still waiting after 10 seconds"
+    assert answers == [None]
     assert [line["code"] for _, line in lines()] == ["db.unreachable", "events.write_failed"]
+
+
+@pytest.mark.parametrize(
+    ("message", "code"),
+    [
+        *((text, "db.auth") for text in failures.REFUSED_LOGIN),
+        ('FATAL:  database "nowhere" does not exist', "db.unreachable"),
+        ("connection timeout expired", "db.unreachable"),
+    ],
+)
+def test_each_wording_of_a_refused_login_is_db_auth_and_anything_else_is_db_unreachable(
+    lines, monkeypatch, message, code
+):
+    # A stand-in for the client library: no one server gives every wording, Supabase's pooler's among them.
+    def refuse(*args, **kwargs):
+        raise psycopg.OperationalError(f"connection failed: {message}")
+
+    monkeypatch.setattr(psycopg, "connect", refuse)
+    assert failures.connect(AGENT, "postgresql://host-a@db.example.test/postgres") is None
+    assert [line["code"] for _, line in lines()] == [code, "events.write_failed"]
 
 
 # The boundary wrapper, with a store
