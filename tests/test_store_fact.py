@@ -181,6 +181,26 @@ def test_a_store_that_goes_away_during_the_write_is_answered_and_recorded_as_db_
     assert facts(db) == []
 
 
+def test_a_store_without_the_table_is_not_a_rejected_insert(db, lines):
+    # A store that is not the one the build was written for is a bug to crash on, not an answer to give.
+    with psycopg.connect(db["owner"], autocommit=True) as owner:
+        owner.execute("alter table memory.facts rename to facts_elsewhere")
+    with pytest.raises(psycopg.errors.UndefinedTable):
+        store(db)
+    assert lines() == []
+
+
+def test_a_write_the_store_cancels_is_not_a_store_that_went_away(db, lines):
+    # The connection is still open, so "unreachable" would send whoever reads the event the wrong way.
+    url = psycopg.conninfo.make_conninfo(db["agent"], options="-c statement_timeout=200")
+    with psycopg.connect(db["owner"]) as owner:
+        owner.execute("lock table memory.facts in access exclusive mode")
+        with pytest.raises(psycopg.errors.QueryCanceled):
+            store(db, url=url)
+        owner.rollback()
+    assert lines() == [] and facts(db) == []
+
+
 @pytest.mark.parametrize("machine_name", [AGENT, "host-b"])
 def test_the_tool_closes_the_connection_it_opened(db, monkeypatch, machine_name):
     opened = []
@@ -206,21 +226,24 @@ def test_the_provider_offers_the_tool():
     assert schema["parameters"]["properties"]["basis"]["enum"] == list(tool.BASES)
 
 
-def test_the_provider_runs_the_tool_with_the_session_hermes_last_named(monkeypatch):
+def test_the_tool_runs_with_the_session_hermes_last_named(monkeypatch):
+    # Through Hermes's own manager: it names no session with a tool call, only at the start and at a switch.
+    from agent.memory_manager import MemoryManager
+
     calls = []
 
     def run(args, *, session_id, read_settings):
-        calls.append((args, session_id))
+        calls.append(session_id)
         return {"stored": "an-id"}
 
     monkeypatch.setattr(tool, "store_fact", run)
-    provider = custom_build.CustomBuildProvider()
-    provider.initialize("s1", hermes_home="unused", platform="cli")
-    # Hermes names no session with a tool call: only its own caller's keywords, such as this one.
-    assert json.loads(provider.handle_tool_call("store_fact", ARGS, caller_gsk="")) == {"stored": "an-id"}
-    provider.on_session_switch("s2", parent_session_id="s1")
-    provider.handle_tool_call("store_fact", ARGS)
-    assert calls == [(ARGS, "s1"), (ARGS, "s2")]
+    manager = MemoryManager()
+    manager.add_provider(custom_build.CustomBuildProvider())
+    manager.initialize_all("s1", platform="cli")
+    assert json.loads(manager.handle_tool_call("store_fact", ARGS)) == {"stored": "an-id"}
+    manager.on_session_switch("s2", parent_session_id="s1")
+    manager.handle_tool_call("store_fact", ARGS)
+    assert calls == ["s1", "s2"]
 
 
 def test_a_tool_the_provider_does_not_offer_raises():
@@ -229,7 +252,7 @@ def test_a_tool_the_provider_does_not_offer_raises():
         provider.handle_tool_call("search", {})
 
 
-def test_a_crash_in_the_tool_reaches_the_agent_as_a_tool_error_through_hermes(monkeypatch):
+def test_a_crash_in_the_tool_is_recorded_and_reaches_the_agent_as_a_tool_error_through_hermes(lines, monkeypatch):
     from agent.memory_manager import MemoryManager
 
     def crash(args, *, session_id, read_settings):
@@ -238,6 +261,11 @@ def test_a_crash_in_the_tool_reaches_the_agent_as_a_tool_error_through_hermes(mo
     monkeypatch.setattr(tool, "store_fact", crash)
     manager = MemoryManager()
     manager.add_provider(custom_build.CustomBuildProvider())
-    assert manager.has_tool("store_fact")
+    manager.initialize_all("s1", platform="cli")
     answer = json.loads(manager.handle_tool_call("store_fact", ARGS))
     assert set(answer) == {"error"} and "store_fact" in answer["error"]
+    # This process has no profile with the build's settings, so the crash has no machine to be recorded
+    # under: the boundary wrapper logs it as lost, which shows the call went through the wrapper.
+    ((level, lost),) = lines()
+    assert (level, lost["code"], lost["detail"]["lost"]) == ("ERROR", "events.write_failed", "unhandled")
+    assert "RuntimeError at " in lost["reason"] and "the tool broke" not in lost["reason"]
