@@ -194,6 +194,21 @@ def test_a_store_that_answers_late_costs_the_turn_no_more_than_the_deadline(db, 
     assert [(level, line["code"]) for level, line in lines()] == [("WARNING", "recall.timeout")]
 
 
+def test_a_search_the_store_cancels_after_the_turn_stopped_waiting_is_recorded_once(db, lines, monkeypatch):
+    # The store's own limit starts later than the turn's wait, so a store that stalls cancels after it.
+    keep(db, STAGING)
+    monkeypatch.setattr(recall, "DEADLINE_S", 0.2)
+    monkeypatch.setattr(search, "DEADLINE_MS", 600)
+    with psycopg.connect(db["owner"]) as locker:
+        locker.execute("lock table memory.facts in access exclusive mode")
+        assert notes(db) == recall.failed("recall.timeout")
+        time.sleep(1.5)  # past the store's limit, so that it is the store that ends the search
+        locker.rollback()
+    settle()
+    assert events(db) == [(AGENT, "recall.timeout", "failed", "s1")]
+    assert [(level, line["code"]) for level, line in lines()] == [("WARNING", "recall.timeout")]
+
+
 def test_a_store_that_never_answers_costs_the_turn_no_more_than_the_deadline(db, lines, monkeypatch):
     # A port that takes the connection and then says nothing, as a host that drops packets would.
     monkeypatch.setattr(recall, "DEADLINE_S", 0.3)
@@ -205,7 +220,16 @@ def test_a_store_that_never_answers_costs_the_turn_no_more_than_the_deadline(db,
         waited = time.monotonic() - started
         assert given == recall.failed("recall.timeout") and waited < 3
         settle()
-    assert "recall.timeout" in [line["code"] for _, line in lines()]
+    # The search gives up on the connection and records why; then the turn's own timeout is recorded,
+    # through a connection that cannot be opened either.
+    assert [line["code"] for _, line in lines()] == [
+        "db.unreachable",
+        "events.write_failed",
+        "db.unreachable",
+        "events.write_failed",
+        "recall.timeout",
+        "events.write_failed",
+    ]
 
 
 # A crash in the search's thread
