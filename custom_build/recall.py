@@ -11,7 +11,7 @@ from typing import Final, Protocol, cast
 
 import agent.memory_provider
 
-from . import failures, search, tool
+from . import failures, project, search, tool
 
 
 class _Spawn(Protocol):
@@ -22,8 +22,9 @@ class _Spawn(Protocol):
 
 
 # The cast, and the lookup in the module's namespace: Hermes declares the function's `args` as a bare
-# tuple, which strict type checking will not take even to read the attribute. Called only as `_Spawn` says, which its real
-# signature takes; a Hermes without the function fails here, when the plugin is imported.
+# tuple, which strict type checking will not take even to read the attribute. Called only as `_Spawn`
+# says, which its real signature takes; a Hermes without the function fails here, when the plugin is
+# imported.
 _spawn: Final = cast(_Spawn, vars(agent.memory_provider)["spawn_context_thread"])
 
 # Seconds a turn waits for its notes. Hermes itself gives up on a provider's recall after 8.
@@ -49,10 +50,11 @@ def notes(message: str, *, session_id: str | None, read_settings: failures.ReadS
     `tool.find` recorded, or `unhandled` when the search raised, which the boundary wrapper records.
 
     Returns within DEADLINE_S seconds, give or take the time to start a thread. A search that has not
-    finished by then is left to end by itself, the turn is given `failed("recall.timeout")`, and that
-    code is recorded as failed from another thread, so that recording it costs the turn nothing. If
-    the store then cancels the abandoned search at its own limit, that is recorded as an event of its
-    own.
+    finished by then is left to end by itself, and the turn is given `failed("recall.timeout")`. That
+    code is recorded as failed, once, from another thread, so that recording it costs the turn nothing:
+    by the search itself when the store cancels it at its own limit, and otherwise by a thread that
+    waits for the search to end, or to have had every limit it runs under. A search that ends late with
+    another failure has that failure's code recorded as well.
 
     Raises only what starting a thread raises.
     """
@@ -69,7 +71,14 @@ def notes(message: str, *, session_id: str | None, read_settings: failures.ReadS
 
     @failures.boundary(read_settings, note=False)
     def record_timeout(*, session_id: str | None) -> bool:
+        # The store's own limit starts after the turn's wait does, so a store that stalls cancels the
+        # search after the turn stopped waiting, and the search records that itself. Waited for here,
+        # for as long as the search's connection and its statement may each take.
+        searching.join(search.DEADLINE_MS / 1000 + failures.CONNECT_TIMEOUT)
+        if answers == [failed("recall.timeout")]:
+            return False
         machine_name, database_url = read_settings()
+        key = project.current()
         conn, _ = failures.connect(machine_name, database_url)
         try:
             return failures.record(
@@ -77,6 +86,7 @@ def notes(message: str, *, session_id: str | None, read_settings: failures.ReadS
                 "recall.timeout",
                 "failed",
                 source=machine_name,
+                project=key,
                 session_id=session_id,
                 reason="the turn stopped waiting at the recall deadline",
             )
