@@ -153,6 +153,8 @@ def search_memory(
     query = args.get("query")
     if not isinstance(query, str) or not query.strip():
         return {"error": "query must be text that is not blank"}
+    # Redacted like everything sent to the store. Stored facts are redacted too, so no match is lost.
+    query = failures.redact(query)
     machine_name, database_url = read_settings()
     key = project.current()
     opened = failures.connect(machine_name, database_url)
@@ -160,8 +162,7 @@ def search_memory(
         return {"error": opened[1]}
     conn = opened[0]
     try:
-        # Redacted like everything sent to the store. Stored facts are redacted too, so no match is lost.
-        return _search(conn, failures.redact(query), key, machine_name, session_id)
+        return _search(conn, query, key, machine_name, session_id)
     finally:
         conn.close()
 
