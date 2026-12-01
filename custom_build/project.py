@@ -31,7 +31,8 @@ _URL_ORIGIN: Final = re.compile(
 )
 # git's own variables that would point the lookup at another repository, or hide the one that is there.
 _GIT_OVERRIDES: Final = ("GIT_DIR", "GIT_COMMON_DIR", "GIT_CONFIG", "GIT_CEILING_DIRECTORIES")
-# Values of `terminal.cwd` that Hermes v0.23.1's own file tools take to mean no directory is configured.
+# Values of `terminal.cwd` that Hermes v0.23.1's own file tools (`tools/file_tools_paths.py`) take to mean
+# no directory is configured.
 _NO_TERMINAL_DIRECTORY: Final = frozenset({"", ".", "./", "auto", "cwd"})
 
 
@@ -72,7 +73,7 @@ def key(cwd: Path) -> str | None:
     found = git("rev-parse", "--git-dir")
     # Only git's message for finding nothing, here or in any parent. Its message for a repository whose
     # git directory is gone, a worktree's above all, starts the same and ends in a path; so does the one
-    # for stopping at a mount boundary, which no test here can build.
+    # for stopping at a mount boundary.
     if found.returncode == 128 and found.stderr.startswith("fatal: not a git repository (or any of the parent"):
         return None
     if found.returncode != 0:
@@ -82,7 +83,7 @@ def key(cwd: Path) -> str | None:
     origin = git("config", "--local", "--get-all", "remote.origin.url")
     if origin.returncode == 1 and not origin.stderr.strip():  # the repository has no origin
         return None
-    if origin.returncode != 0:  # no test reaches this: every case tried fails the command above first
+    if origin.returncode != 0:
         raise subprocess.CalledProcessError(
             origin.returncode, ["git", "config", "--local", "--get-all", "remote.origin.url"]
         )
