@@ -44,12 +44,13 @@ def store_fact(
     `{"refused": why}` when `fact` is not text, `basis` is not one of BASES, or the redacted text fails
     the pattern filter; nothing is recorded, and the store is not opened. `{"error": code}`, after the
     code is recorded as failed under the machine's name: `db.auth` or `db.unreachable` when the store
-    cannot be opened, `db.unreachable` when it goes away during the write, `db.query` when it rejects the
-    insert. `{"stored": id}` with the new row's id otherwise. The connection is closed before returning.
+    cannot be opened, `db.unreachable` when the connection is lost during the write, `db.query` when the
+    store's row policy refuses the row. `{"stored": id}` with the new row's id otherwise. The connection is closed before returning.
 
     Anything else is not caught: settings.Unusable from `read_settings`, what `project.current` raises
-    for a workspace it cannot key, an ImportError when Hermes's redactor cannot be imported. Nothing is
-    stored in any of those cases.
+    for a workspace it cannot key, an ImportError when Hermes's redactor cannot be imported, and any
+    other error from the store, such as a missing table or a statement it cancels. Nothing is stored in
+    any of those cases.
     """
     fact, basis = args.get("fact"), args.get("basis")
     if not isinstance(fact, str):
@@ -87,11 +88,14 @@ def _insert(
             (body, basis, key, machine_name, session_id),
         ).fetchone()
     except psycopg.OperationalError:
+        if not conn.closed:  # the store answered: a cancelled or failed statement, which is not expected here
+            raise
         # The connection is gone, so the event has nothing to be written through.
         failures.record(None, "db.unreachable", "failed", source=machine_name, project=key, session_id=session_id)
         return {"error": "db.unreachable"}
-    except psycopg.Error as exc:
-        # psycopg's message can quote the row, so only the SQL state is kept.
+    except psycopg.errors.InsufficientPrivilege as exc:
+        # The store's own refusal of this row, as for a source that is not the login's name. psycopg's
+        # message can quote the row, so only the SQL state is kept.
         failures.record(
             conn,
             "db.query",
