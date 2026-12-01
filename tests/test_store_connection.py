@@ -73,7 +73,8 @@ def crashing(url, **kw):
 
 
 def test_a_store_that_answers_gives_a_connection_the_recorder_writes_through(db, lines):
-    conn = failures.connect(AGENT, db["agent"])
+    conn, down = failures.connect(AGENT, db["agent"])
+    assert down is None
     try:
         assert conn.autocommit
         assert failures.record(conn, "host.heartbeat", "ok", source=AGENT)
@@ -84,7 +85,7 @@ def test_a_store_that_answers_gives_a_connection_the_recorder_writes_through(db,
 
 
 def test_a_refused_login_gives_no_connection_and_is_recorded_as_db_auth(db, lines):
-    assert failures.connect(AGENT, refused(db)) is None
+    assert failures.connect(AGENT, refused(db)) == (None, "db.auth")
     (level, event), (lost_level, lost) = lines()
     assert (level, event["code"], event["result"], event["source"]) == ("WARNING", "db.auth", "failed", AGENT)
     # there is no store to write the event to
@@ -92,7 +93,7 @@ def test_a_refused_login_gives_no_connection_and_is_recorded_as_db_auth(db, line
 
 
 def test_a_store_nothing_answers_for_gives_no_connection_and_is_recorded_as_db_unreachable(db, lines):
-    assert failures.connect(AGENT, unreachable(db)) is None
+    assert failures.connect(AGENT, unreachable(db)) == (None, "db.unreachable")
     assert [(level, line["code"]) for level, line in lines()] == [
         ("WARNING", "db.unreachable"),
         ("ERROR", "events.write_failed"),
@@ -102,7 +103,7 @@ def test_a_store_nothing_answers_for_gives_no_connection_and_is_recorded_as_db_u
 @pytest.mark.parametrize("broken", [refused, unreachable])
 def test_no_line_carries_the_connection_string_or_the_servers_message(db, caplog, broken):
     caplog.set_level(logging.DEBUG)
-    assert failures.connect(AGENT, broken(db)) is None
+    assert failures.connect(AGENT, broken(db))[0] is None
     # psycopg's message names the host, the port and the user, and quotes the server
     host = psycopg.conninfo.conninfo_to_dict(broken(db))["host"]
     for private in (MARKER, host, "memory_agent", "FATAL", "connection to server"):
@@ -120,7 +121,7 @@ def test_a_store_that_never_answers_is_given_up_on_and_recorded_as_db_unreachabl
         waiting.start()
         waiting.join(10)
         assert not waiting.is_alive(), "connect() was still waiting after 10 seconds"
-    assert answers == [None]
+    assert answers == [(None, "db.unreachable")]
     assert [line["code"] for _, line in lines()] == ["db.unreachable", "events.write_failed"]
 
 
@@ -140,7 +141,7 @@ def test_each_wording_of_a_refused_login_is_db_auth_and_anything_else_is_db_unre
         raise psycopg.OperationalError(f"connection failed: {message}")
 
     monkeypatch.setattr(psycopg, "connect", refuse)
-    assert failures.connect(AGENT, "postgresql://host-a@db.example.test/postgres") is None
+    assert failures.connect(AGENT, "postgresql://host-a@db.example.test/postgres") == (None, code)
     assert [line["code"] for _, line in lines()] == [code, "events.write_failed"]
 
 
@@ -166,8 +167,8 @@ def test_the_wrapper_closes_the_connection_it_opened(db, monkeypatch, kw, raises
     connect = failures.connect
 
     def keeping(machine_name, database_url):
-        opened.append(connect(machine_name, database_url))
-        return opened[-1]
+        opened.append(connect(machine_name, database_url)[0])
+        return opened[-1], None
 
     monkeypatch.setattr(failures, "connect", keeping)
     method = crashing(db["agent"], **kw)

@@ -107,6 +107,7 @@ HIDDEN = [
     "migrations/notes.md",
     "custom_build/.env",
     "custom_build/notes.md",
+    "custom_build/notes.txt",
     "custom_build/__pycache__/failures.cpython-314.pyc",
     "requirements.txt",
 ]
@@ -128,6 +129,7 @@ VISIBLE = [
     "migrations/0002_next.sql",
     "custom_build/__init__.py",
     "custom_build/plugin.yaml",
+    "custom_build/write_path.toml",
     "hermes-requirements.txt",
 ]
 

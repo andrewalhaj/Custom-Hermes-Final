@@ -37,7 +37,7 @@ def patterns():
 @pytest.fixture(autouse=True)
 def no_store(monkeypatch):
     """The wrapper gets no connection and nothing is recorded about why: the store is another file's subject."""
-    monkeypatch.setattr(failures, "connect", lambda machine_name, database_url: None)
+    monkeypatch.setattr(failures, "connect", lambda machine_name, database_url: (None, "db.unreachable"))
 
 
 @pytest.fixture

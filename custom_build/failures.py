@@ -293,22 +293,26 @@ def record(
     return True
 
 
-def connect(machine_name: str, database_url: str) -> psycopg.Connection[TupleRow] | None:
-    """A new connection to the store, in autocommit mode as `record` needs it; the caller closes it.
+def connect(
+    machine_name: str, database_url: str
+) -> tuple[psycopg.Connection[TupleRow], None] | tuple[None, Literal["db.auth", "db.unreachable"]]:
+    """A new connection to the store and None; or None and the code of why there is none.
 
-    Returns None when the store cannot be opened (psycopg.OperationalError), after recording why as failed
-    under `machine_name`: `db.auth` when the server answered and refused the login, `db.unreachable` for
-    anything else, a timeout after CONNECT_TIMEOUT seconds among them. The caller gets the same None for
-    both; a reader of the log tells them apart by the code of the WARNING line. That event has no reason,
-    because psycopg's message names the host and the user, and no row, because there is no store to write
-    it to: an `events.write_failed` line follows it. Anything else is not caught.
+    The connection is in autocommit mode, as `record` needs it, and the caller closes it. When the store
+    cannot be opened (psycopg.OperationalError), the failure is recorded as failed under `machine_name`
+    and its code returned in the connection's place: `db.auth` when the server answered and refused the
+    login, `db.unreachable` for anything else, a timeout after CONNECT_TIMEOUT seconds among them. That
+    event has no reason, because psycopg's message names the host and the user, and no row, because
+    there is no store to write it to: an `events.write_failed` line follows it. Anything else is not
+    caught.
     """
     try:
-        return psycopg.connect(database_url, autocommit=True, connect_timeout=CONNECT_TIMEOUT)
+        return psycopg.connect(database_url, autocommit=True, connect_timeout=CONNECT_TIMEOUT), None
     except psycopg.OperationalError as exc:
         refused = any(text in str(exc) for text in REFUSED_LOGIN)
-        record(None, "db.auth" if refused else "db.unreachable", "failed", source=machine_name)
-        return None
+        code: Literal["db.auth", "db.unreachable"] = "db.auth" if refused else "db.unreachable"
+        record(None, code, "failed", source=machine_name)
+        return None, code
 
 
 def _locations(exc: Exception) -> str:
@@ -332,7 +336,7 @@ def _record_crash(code: str, where: str, read_settings: ReadSettings, session_id
         # error's text names the settings at fault and never holds a value.
         _lost("events.write_failed", code, None, f"{unusable}; the crash was: {reason}", unusable)
         return False
-    conn = connect(machine_name, database_url)
+    conn, _ = connect(machine_name, database_url)
     try:
         return record(conn, code, "failed", source=machine_name, reason=reason, session_id=session_id)
     finally:

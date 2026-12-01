@@ -3,15 +3,17 @@
 `register()` runs under both loads: the ordinary one, from `plugins.enabled`, and the memory-provider
 one, from `memory.provider`. Both hand Hermes the key formats its redactor does not cover, so the
 provider never writes without them; only the provider load registers the provider. The package also
-holds the failure module (`failures`), the settings (`settings`) and the project key (`project`).
+holds the failure module (`failures`), the settings (`settings`), the project key (`project`), the
+`store_fact` tool (`tool`) and its filter (`write_path`).
 """
 
+import json
 from collections.abc import Iterable
 from typing import Final, Protocol
 
 from agent.memory_provider import MemoryProvider
 
-from . import failures, settings
+from . import failures, settings, tool
 
 # Supabase API key formats (ARCHITECTURE.md section 7; rule L4).
 REDACTION_PATTERNS: Final = (r"sb_secret_[A-Za-z0-9_-]{20,}", r"sb_publishable_[A-Za-z0-9_-]{20,}")
@@ -34,10 +36,15 @@ def _read_settings() -> tuple[str, str]:
 class CustomBuildProvider(MemoryProvider):
     """The memory provider Hermes selects with `memory.provider`.
 
-    A skeleton: it recalls nothing and offers no tools, and every method not defined here is Hermes's
+    It recalls nothing yet and offers one tool, `store_fact`; every method not defined here is Hermes's
     default. Each method Hermes calls goes through the boundary wrapper, so an unexpected exception is
     recorded as `unhandled`; prefetch() then returns RECALL_CRASHED, and any other method raises it again.
     """
+
+    def __init__(self) -> None:
+        super().__init__()
+        # Hermes names no session with a tool call, so the last one it named is kept.
+        self._session_id: str | None = None
 
     @property
     def name(self) -> str:
@@ -49,7 +56,19 @@ class CustomBuildProvider(MemoryProvider):
 
     @failures.boundary(_read_settings)
     def initialize(self, session_id: str, **kwargs: object) -> None:
-        """Nothing to set up yet."""
+        self._session_id = session_id or None
+
+    @failures.boundary(_read_settings)
+    def on_session_switch(
+        self,
+        new_session_id: str,
+        *,
+        parent_session_id: str = "",
+        reset: bool = False,
+        rewound: bool = False,
+        **kwargs: object,
+    ) -> None:
+        self._session_id = new_session_id or None
 
     @failures.boundary(_read_settings, note=RECALL_CRASHED)
     def prefetch(self, query: str, *, session_id: str = "") -> str:
@@ -58,7 +77,14 @@ class CustomBuildProvider(MemoryProvider):
 
     @failures.boundary(_read_settings)
     def get_tool_schemas(self) -> list[dict[str, object]]:
-        return []
+        return [tool.SCHEMA]
+
+    @failures.boundary(_read_settings)
+    def handle_tool_call(self, tool_name: str, args: dict[str, object], **kwargs: object) -> str:
+        """The tool's answer as JSON. Raises ValueError for a tool this provider does not offer."""
+        if tool_name != tool.SCHEMA["name"]:
+            raise ValueError(f"custom_build offers no tool named {tool_name!r}")
+        return json.dumps(tool.store_fact(args, session_id=self._session_id, read_settings=_read_settings))
 
 
 class RegisterContext(Protocol):
