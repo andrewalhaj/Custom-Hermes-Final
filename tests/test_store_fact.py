@@ -1,0 +1,243 @@
+"""The `store_fact` tool: what it stores, what it refuses, and how each failure is answered and recorded.
+
+The tool is run against the throwaway Postgres of the store tests, with Hermes v0.23.1's own redactor and
+the build's key patterns registered the way `register()` registers them. The session's workspace is
+declared through Hermes's own `agent.runtime_cwd`, in a throwaway directory or repository, so that no
+case reads the project of the checkout the tests run in.
+"""
+
+import hashlib
+import json
+import logging
+import os
+import subprocess
+
+import psycopg
+import psycopg.conninfo
+import pytest
+from agent.runtime_cwd import reset_session_cwd, set_session_cwd
+from conftest import AGENT
+
+import custom_build
+from custom_build import failures, tool
+
+# Shaped like Supabase's documented keys. A fake value, put together at run time so that no key-shaped
+# literal sits in the repository for a secret scanner to flag.
+FAKE_SECRET = "sb_" + "secret_" + "N7UNd0UgjKTV-Uodkm0Hg0_xSvQ7d3m"
+FACT = "The staging database runs Postgres 17."
+ARGS = {"fact": FACT, "basis": "tool_observed"}
+# Stands for the secret part of a connection string. Not shaped like a credential.
+MARKER = "marker7Qx"
+
+
+@pytest.fixture(autouse=True)
+def patterns():
+    """What Hermes does with the patterns `register()` hands it. Registering twice changes nothing."""
+    from agent.redact import register_redaction_patterns
+
+    register_redaction_patterns(custom_build.REDACTION_PATTERNS, source="plugin:custom_build")
+
+
+@pytest.fixture(autouse=True)
+def workspace(tmp_path, monkeypatch):
+    """Declare a directory outside any repository as the session's workspace; returns what declares another."""
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    tokens = [set_session_cwd(str(plain))]
+    yield lambda path: tokens.append(set_session_cwd(str(path)))
+    for token in reversed(tokens):
+        reset_session_cwd(token)
+
+
+@pytest.fixture
+def lines(caplog):
+    """(level name, the JSON object) for each line the failure module logged."""
+    caplog.set_level(logging.DEBUG, logger=failures.__name__)
+    return lambda: [(r.levelname, json.loads(r.getMessage())) for r in caplog.records if r.name == failures.__name__]
+
+
+def facts(db):
+    with psycopg.connect(db["owner"], autocommit=True) as owner:
+        return owner.execute(
+            "select body, basis, project, source, session_id from memory.facts order by created_at"
+        ).fetchall()
+
+
+def store(db, args=None, *, machine_name=AGENT, url=None):
+    return tool.store_fact(
+        ARGS if args is None else args, session_id="s1", read_settings=lambda: (machine_name, url or db["agent"])
+    )
+
+
+# What is stored
+
+
+def test_a_fact_is_stored_with_no_project_outside_a_repository(db, lines):
+    answer = store(db)
+    assert set(answer) == {"stored"}
+    assert facts(db) == [(FACT, "tool_observed", None, AGENT, "s1")]
+    with psycopg.connect(db["owner"], autocommit=True) as owner:
+        assert owner.execute("select id::text from memory.facts").fetchall() == [(answer["stored"],)]
+    assert lines() == []  # a stored fact is not an event
+
+
+def test_a_fact_stored_in_a_repository_carries_its_project_key(db, workspace, tmp_path):
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "config", "remote.origin.url", "https://github.com/Team/Project.git"], check=True
+    )
+    workspace(repo)
+    assert set(store(db)) == {"stored"}
+    ((_, _, project, _, _),) = facts(db)
+    assert project == hashlib.sha256(b"github.com/team/project").hexdigest()
+
+
+def test_a_secret_in_the_text_is_not_stored(db, caplog):
+    caplog.set_level(logging.DEBUG)
+    assert set(store(db, {"fact": f"The deploy key is {FAKE_SECRET} on staging.", "basis": "user_stated"})) == {
+        "stored"
+    }
+    ((body, *_),) = facts(db)
+    assert FAKE_SECRET not in body and body.startswith("The deploy key is ") and body.endswith(" on staging.")
+    assert FAKE_SECRET not in caplog.text
+
+
+def test_the_surrounding_whitespace_is_not_stored(db):
+    assert set(store(db, {"fact": f"  {FACT}\n", "basis": "user_stated"})) == {"stored"}
+    assert facts(db)[0][0] == FACT
+
+
+# What is refused: the model's misuse, or a text not worth keeping. No code, and nothing recorded.
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        {"fact": "too short", "basis": "user_stated"},
+        {"fact": "   padded   ", "basis": "user_stated"},
+        {"fact": "Let me check the logs before I answer.", "basis": "assistant_inferred"},
+        {"fact": "I felt unsure about the migration order.", "basis": "assistant_inferred"},
+        {"fact": FACT, "basis": "a hunch"},
+        {"fact": FACT},
+        {"basis": "user_stated"},
+        {"fact": 17, "basis": "tool_observed"},
+        {"fact": FACT, "basis": ["user_stated"]},
+    ],
+)
+def test_a_refused_call_stores_nothing_and_records_nothing(db, lines, args):
+    answer = store(db, args)
+    assert set(answer) == {"refused"} and answer["refused"]
+    assert facts(db) == [] and lines() == []
+
+
+# The failures the tool expects: answered with their code, recorded, and nothing stored.
+
+
+def test_a_store_that_refuses_the_login_is_answered_and_recorded_as_db_auth(db, lines):
+    url = psycopg.conninfo.make_conninfo(db["agent"], user="memory_agent", password=MARKER)
+    assert store(db, url=url) == {"error": "db.auth"}
+    assert [line["code"] for _, line in lines()] == ["db.auth", "events.write_failed"]
+    assert facts(db) == []
+
+
+def test_a_store_nothing_answers_for_is_answered_and_recorded_as_db_unreachable(db, lines):
+    url = psycopg.conninfo.make_conninfo(db["agent"], host="127.0.0.1", port=1, password=MARKER)
+    assert store(db, url=url) == {"error": "db.unreachable"}
+    assert [line["code"] for _, line in lines()] == ["db.unreachable", "events.write_failed"]
+
+
+def test_an_insert_the_store_rejects_is_answered_and_recorded_as_db_query(db, lines, caplog):
+    # The store takes a fact only under the login's own name, so a machine named otherwise is refused.
+    assert store(db, machine_name="host-b") == {"error": "db.query"}
+    (level, event), (_, lost) = lines()
+    assert (level, event["code"], event["result"], event["source"], event["session_id"]) == (
+        "WARNING",
+        "db.query",
+        "failed",
+        "host-b",
+        "s1",
+    )
+    assert event["reason"] == "SQL state 42501"
+    # The event is refused for the same reason the fact was, so its write is lost too.
+    assert lost["code"] == "events.write_failed"
+    assert FACT not in caplog.text  # psycopg's message can quote the row
+    assert facts(db) == []
+
+
+def test_a_store_that_goes_away_during_the_write_is_answered_and_recorded_as_db_unreachable(db, lines, monkeypatch):
+    connect = failures.connect
+
+    def closed(machine_name, database_url):
+        conn, down = connect(machine_name, database_url)
+        conn.close()
+        return conn, down
+
+    monkeypatch.setattr(failures, "connect", closed)
+    assert store(db) == {"error": "db.unreachable"}
+    assert [line["code"] for _, line in lines()] == ["db.unreachable", "events.write_failed"]
+    assert facts(db) == []
+
+
+@pytest.mark.parametrize("machine_name", [AGENT, "host-b"])
+def test_the_tool_closes_the_connection_it_opened(db, monkeypatch, machine_name):
+    opened = []
+    connect = failures.connect
+
+    def keeping(machine_name, database_url):
+        opened.append(connect(machine_name, database_url)[0])
+        return opened[-1], None
+
+    monkeypatch.setattr(failures, "connect", keeping)
+    store(db, machine_name=machine_name)
+    (conn,) = opened
+    assert conn.closed
+
+
+# The provider
+
+
+def test_the_provider_offers_the_tool():
+    (schema,) = custom_build.CustomBuildProvider().get_tool_schemas()
+    assert schema["name"] == "store_fact"
+    assert schema["parameters"]["required"] == ["fact", "basis"]
+    assert schema["parameters"]["properties"]["basis"]["enum"] == list(tool.BASES)
+
+
+def test_the_provider_runs_the_tool_with_the_session_hermes_last_named(monkeypatch):
+    calls = []
+
+    def run(args, *, session_id, read_settings):
+        calls.append((args, session_id))
+        return {"stored": "an-id"}
+
+    monkeypatch.setattr(tool, "store_fact", run)
+    provider = custom_build.CustomBuildProvider()
+    provider.initialize("s1", hermes_home="unused", platform="cli")
+    # Hermes names no session with a tool call: only its own caller's keywords, such as this one.
+    assert json.loads(provider.handle_tool_call("store_fact", ARGS, caller_gsk="")) == {"stored": "an-id"}
+    provider.on_session_switch("s2", parent_session_id="s1")
+    provider.handle_tool_call("store_fact", ARGS)
+    assert calls == [(ARGS, "s1"), (ARGS, "s2")]
+
+
+def test_a_tool_the_provider_does_not_offer_raises():
+    provider = custom_build.CustomBuildProvider()
+    with pytest.raises(ValueError, match="^custom_build offers no tool named 'search'$"):
+        provider.handle_tool_call("search", {})
+
+
+def test_a_crash_in_the_tool_reaches_the_agent_as_a_tool_error_through_hermes(monkeypatch):
+    from agent.memory_manager import MemoryManager
+
+    def crash(args, *, session_id, read_settings):
+        raise RuntimeError("the tool broke")
+
+    monkeypatch.setattr(tool, "store_fact", crash)
+    manager = MemoryManager()
+    manager.add_provider(custom_build.CustomBuildProvider())
+    assert manager.has_tool("store_fact")
+    answer = json.loads(manager.handle_tool_call("store_fact", ARGS))
+    assert set(answer) == {"error"} and "store_fact" in answer["error"]
