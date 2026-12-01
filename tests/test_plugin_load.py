@@ -179,7 +179,7 @@ def test_a_register_that_does_not_tell_the_loads_apart_registers_the_provider_on
     assert entry["ordinary_provider_calls"] == ["CustomBuildProvider"]
 
 
-def test_the_provider_recalls_nothing_and_offers_no_tools(tmp_path):
+def test_the_provider_recalls_nothing_and_offers_one_tool(tmp_path):
     provider = load(tmp_path, provider=True)["provider"]
     assert (provider["available"], provider["notes"], provider["schemas"]) == (True, "", ["store_fact"])
 

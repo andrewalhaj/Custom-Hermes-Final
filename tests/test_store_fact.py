@@ -6,11 +6,14 @@ declared through Hermes's own `agent.runtime_cwd`, in a throwaway directory or r
 case reads the project of the checkout the tests run in.
 """
 
+import contextvars
 import hashlib
 import json
 import logging
 import os
 import subprocess
+import threading
+import time
 
 import psycopg
 import psycopg.conninfo
@@ -120,6 +123,8 @@ def test_the_surrounding_whitespace_is_not_stored(db):
         {"fact": "   padded   ", "basis": "user_stated"},
         {"fact": "Let me check the logs before I answer.", "basis": "assistant_inferred"},
         {"fact": "I felt unsure about the migration order.", "basis": "assistant_inferred"},
+        {"fact": "I was struggling with the retention function.", "basis": "assistant_inferred"},
+        {"fact": "Going with my gut on the index type here.", "basis": "assistant_inferred"},
         {"fact": FACT, "basis": "a hunch"},
         {"fact": FACT},
         {"basis": "user_stated"},
@@ -177,6 +182,27 @@ def test_a_store_that_goes_away_during_the_write_is_answered_and_recorded_as_db_
 
     monkeypatch.setattr(failures, "connect", closed)
     assert store(db) == {"error": "db.unreachable"}
+    assert [line["code"] for _, line in lines()] == ["db.unreachable", "events.write_failed"]
+    assert facts(db) == []
+
+
+def test_a_store_lost_while_the_write_waits_is_answered_and_recorded_as_db_unreachable(db, lines):
+    # The insert waits on a lock, and the server ends its session: a real loss, in the middle of the statement.
+    answers = []
+    here = contextvars.copy_context()  # the thread below needs the session's declared workspace
+    with psycopg.connect(db["owner"]) as locker, psycopg.connect(db["owner"], autocommit=True) as server:
+        locker.execute("lock table memory.facts in access exclusive mode")
+        writing = threading.Thread(target=lambda: answers.append(here.run(store, db)), daemon=True)
+        writing.start()
+        waiting = "select pid from pg_stat_activity where usename = %s and wait_event_type = 'Lock'"
+        deadline = time.monotonic() + 10
+        while not (found := server.execute(waiting, (AGENT,)).fetchall()) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        ((pid,),) = found
+        server.execute("select pg_terminate_backend(%s)", (pid,))
+        writing.join(10)
+        locker.rollback()
+    assert answers == [{"error": "db.unreachable"}]
     assert [line["code"] for _, line in lines()] == ["db.unreachable", "events.write_failed"]
     assert facts(db) == []
 
