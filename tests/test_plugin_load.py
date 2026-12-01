@@ -211,11 +211,14 @@ def test_a_crash_in_the_loaded_provider_is_recorded_under_the_machines_name(tmp_
     # The provider load's context cannot read settings, so this also proves the context the provider builds.
     note, events = crash(tmp_path, machine_name="host-a")
     assert note == custom_build.RECALL_CRASHED and "Recall failed" in note and "unhandled" in note
+    # The store this profile names does not exist, so each crash is preceded by why its row could not be written.
     assert [(level, event["code"], event["source"]) for level, event in events] == [
+        ("WARNING", "db.unreachable", "host-a"),
+        ("ERROR", "events.write_failed", "host-a"),
         ("WARNING", "unhandled", "host-a"),
         ("ERROR", "events.write_failed", "host-a"),
     ] * 2
-    assert events[0][1]["reason"].startswith("TypeError at ") and events[2][1]["reason"].startswith("TypeError at ")
+    assert events[2][1]["reason"].startswith("TypeError at ") and events[6][1]["reason"].startswith("TypeError at ")
 
 
 def test_a_crash_with_no_machine_name_is_still_answered_and_logged(tmp_path):
