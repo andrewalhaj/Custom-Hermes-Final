@@ -4,7 +4,7 @@
 one, from `memory.provider`. Both hand Hermes the key formats its redactor does not cover, so the
 provider never writes without them; only the provider load registers the provider. The package also
 holds the failure module (`failures`), the settings (`settings`), the project key (`project`), the
-`store_fact` tool (`tool`) and its filter (`write_path`).
+two tools (`tool`), the filter on a stored fact (`write_path`) and the search (`search`).
 """
 
 import json
@@ -36,7 +36,7 @@ def _read_settings() -> tuple[str, str]:
 class CustomBuildProvider(MemoryProvider):
     """The memory provider Hermes selects with `memory.provider`.
 
-    It recalls nothing yet and offers one tool, `store_fact`; every method not defined here is Hermes's
+    It recalls nothing on its own yet and offers two tools, `store_fact` and `search_memory`; every method not defined here is Hermes's
     default. Each method Hermes calls goes through the boundary wrapper, so an unexpected exception is
     recorded as `unhandled`; prefetch() then returns RECALL_CRASHED, and any other method raises it again.
     """
@@ -77,14 +77,16 @@ class CustomBuildProvider(MemoryProvider):
 
     @failures.boundary(_read_settings)
     def get_tool_schemas(self) -> list[dict[str, object]]:
-        return [tool.SCHEMA]
+        return [tool.SCHEMA, tool.SEARCH_SCHEMA]
 
     @failures.boundary(_read_settings)
     def handle_tool_call(self, tool_name: str, args: dict[str, object], **kwargs: object) -> str:
         """The tool's answer as JSON. Raises ValueError for a tool this provider does not offer."""
-        if tool_name != tool.SCHEMA["name"]:
-            raise ValueError(f"custom_build offers no tool named {tool_name!r}")
-        return json.dumps(tool.store_fact(args, session_id=self._session_id, read_settings=_read_settings))
+        if tool_name == tool.SCHEMA["name"]:
+            return json.dumps(tool.store_fact(args, session_id=self._session_id, read_settings=_read_settings))
+        if tool_name == tool.SEARCH_SCHEMA["name"]:
+            return json.dumps(tool.search_memory(args, session_id=self._session_id, read_settings=_read_settings))
+        raise ValueError(f"custom_build offers no tool named {tool_name!r}")
 
 
 class RegisterContext(Protocol):

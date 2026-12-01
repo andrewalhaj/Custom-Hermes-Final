@@ -1,4 +1,4 @@
-"""The tool the agent stores a fact with on purpose.
+"""The two tools the provider offers: one stores a fact on purpose, one searches the stored facts.
 
 Its answer is one of three, so that a failure never reads as a stored fact or as a refusal:
 `{"stored": id}`; `{"refused": why}`, for a text the filter turns away or an argument the model got wrong;
@@ -10,7 +10,7 @@ from typing import Final
 import psycopg
 from psycopg.rows import TupleRow
 
-from . import failures, project, write_path
+from . import failures, project, search, write_path
 
 BASES: Final = ("user_stated", "tool_observed", "assistant_inferred")
 
@@ -32,6 +32,20 @@ SCHEMA: Final[dict[str, object]] = {
             },
         },
         "required": ["fact", "basis"],
+    },
+}
+
+SEARCH_SCHEMA: Final[dict[str, object]] = {
+    "name": "search_memory",
+    "description": (
+        "Search long-term memory for stored facts that share a word with `query`: facts from this project "
+        "and facts that belong to no project. An empty list means nothing matched; an error means the "
+        "search did not run."
+    ),
+    "parameters": {
+        "type": "object",
+        "properties": {"query": {"type": "string", "description": "The words to look for."}},
+        "required": ["query"],
     },
 }
 
@@ -115,3 +129,52 @@ def _insert(
         raise RuntimeError("the insert returned no row")
     stored: str = row[0]
     return {"stored": stored}
+
+
+def search_memory(
+    args: dict[str, object], *, session_id: str | None, read_settings: failures.ReadSettings
+) -> dict[str, object]:
+    """Run the search tool for one call and return its answer.
+
+    `{"results": [...]}` with what `search.facts` found, an empty list when nothing matches.
+    `{"error": why}`, in words and with nothing recorded, when `query` is not text or is blank: the
+    model's misuse. `{"error": code}`, after the code is recorded as failed under the machine's name:
+    `db.auth` or `db.unreachable` when the store cannot be opened, `db.unreachable` when the connection
+    is lost during the search, `recall.timeout` when the store cancels the search at its deadline. The
+    connection is closed before returning.
+
+    Anything else is not caught: settings.Unusable from `read_settings`, what `project.current` raises
+    for a workspace it cannot key, and any other error from the store, such as a missing column.
+    """
+    query = args.get("query")
+    if not isinstance(query, str) or not query.strip():
+        return {"error": "query must be text that is not blank"}
+    machine_name, database_url = read_settings()
+    key = project.current()
+    opened = failures.connect(machine_name, database_url)
+    if opened[0] is None:
+        return {"error": opened[1]}
+    conn = opened[0]
+    try:
+        return _search(conn, query, key, machine_name, session_id)
+    finally:
+        conn.close()
+
+
+def _search(
+    conn: psycopg.Connection[TupleRow], query: str, key: str | None, machine_name: str, session_id: str | None
+) -> dict[str, object]:
+    """Answer `{"results": [...]}`, or record why not and answer `{"error": code}`."""
+    try:
+        results = search.facts(conn, query, key)
+    except psycopg.errors.QueryCanceled:
+        # The statement was cancelled and the connection lives on, so the event is written through it.
+        failures.record(conn, "recall.timeout", "failed", source=machine_name, project=key, session_id=session_id)
+        return {"error": "recall.timeout"}
+    except psycopg.OperationalError:
+        if not conn.closed:  # the store answered with a failure that is not expected here
+            raise
+        # The connection is gone, so the event has nothing to be written through.
+        failures.record(None, "db.unreachable", "failed", source=machine_name, project=key, session_id=session_id)
+        return {"error": "db.unreachable"}
+    return {"results": results}
