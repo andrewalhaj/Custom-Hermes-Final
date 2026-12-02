@@ -1,9 +1,11 @@
 """The build's settings (ARCHITECTURE.md section 5.5; rule C3).
 
-Two so far: the machine's name and the store's connection string. Each other setting arrives with the
-code that reads it. This module reads and checks; it records nothing and opens no connection.
+The machine's name and the store's connection string, and where the embedding model's Ollama is. Each
+other setting arrives with the code that reads it. This module reads and checks; it records nothing and
+opens no connection.
 """
 
+import re
 from typing import Final, Protocol, cast
 
 import psycopg
@@ -14,6 +16,13 @@ from agent.secret_scope import get_secret
 MACHINE_NAME: Final = "machine_name"
 # A secret, in the profile's .env.
 DATABASE_URL: Final = "CUSTOM_BUILD_DATABASE_URL"
+# Where the embedding model runs: `local`, an Ollama, which is also what an unset value means. It is the
+# only route the build has.
+EMBEDDING: Final = "embedding"
+# The Ollama's address when it is not this machine's own.
+OLLAMA_URL: Final = "ollama_url"
+OLLAMA_HERE: Final = "http://127.0.0.1:11434"
+_HTTP_ADDRESS: Final = re.compile(r"https?://[^/\s]+(/\S*)?")
 
 
 class SettingsContext(Protocol):
@@ -73,3 +82,23 @@ def read(ctx: SettingsContext) -> tuple[str, str]:
         raise Unusable(faults[0][0], [name for _, name in faults])
     # No fault was found, so both passed `_is_text`: pyright cannot follow that check through the list above.
     return cast(str, machine_name), cast(str, database_url)
+
+
+def ollama_url(ctx: SettingsContext) -> str:
+    """The address of the Ollama that embeds for this machine, with no trailing slash.
+
+    `ctx` is as for `read`. OLLAMA_HERE unless the `ollama_url` setting names another, which has to be an
+    `http://` or `https://` address. Raises Unusable, with code `config.missing` and the name of each
+    setting at fault, when `embedding` is set to anything but `local`, or `ollama_url` is set and is not
+    such an address. Whether an Ollama answers there is not checked.
+    """
+    route, url = ctx.get_config(EMBEDDING), ctx.get_config(OLLAMA_URL)
+    names: list[str] = []
+    if route is not None and route != "local":
+        names.append(f"plugins.entries.custom_build.settings.{EMBEDDING}")
+    if url is not None and not (isinstance(url, str) and _HTTP_ADDRESS.fullmatch(url)):
+        names.append(f"plugins.entries.custom_build.settings.{OLLAMA_URL}")
+    if names:
+        raise Unusable("config.missing", names)
+    # The cast: a value that is set and reached this line matched the pattern, so it is text.
+    return OLLAMA_HERE if url is None else cast(str, url).rstrip("/")
