@@ -1,6 +1,6 @@
 """The job wrapper, and its first job, the heartbeat.
 
-`failures.job` runs a scheduled job on a host and gives the process's exit status. These tests run
+`failures.job` runs a scheduled job on a host, and ends the process with status 1 when it fails. These tests run
 stand-in jobs through it against the throwaway Postgres of the store tests, and the heartbeat as a host
 runs it: `hermes custom-build heartbeat`, through Hermes v0.23.1's own command line in a throwaway home.
 """
@@ -43,12 +43,31 @@ def events(db):
         return owner.execute("select source, code, result, reason, detail from memory.events order by id").fetchall()
 
 
+def status(name, read_settings, run):
+    """The exit status of a process whose command is this job: 0, or what the wrapper exits with."""
+    try:
+        failures.job(name, read_settings, run)
+    except SystemExit as stop:
+        return stop.code
+    return 0
+
+
 def crash(conn, machine_name):
     raise RuntimeError(f"{PRIVATE} {FAKE_SECRET}")
 
 
 def crash_in_a_transaction(conn, machine_name):
     conn.execute("begin")
+    crash(conn, machine_name)
+
+
+def crash_after_closing(conn, machine_name):
+    conn.close()
+    crash(conn, machine_name)
+
+
+def crash_with_autocommit_off(conn, machine_name):
+    conn.autocommit = False  # the recording helper refuses such a connection, by raising
     crash(conn, machine_name)
 
 
@@ -60,14 +79,14 @@ def beat(conn, machine_name):
 
 
 def test_a_job_that_finishes_exits_0_and_says_nothing(db, capsys):
-    assert failures.job("nightly", lambda: (AGENT, db["agent"]), beat) == 0
+    assert status("nightly", lambda: (AGENT, db["agent"]), beat) == 0
     assert capsys.readouterr() == ("", "")
     assert [(source, code, result) for source, code, result, _, _ in events(db)] == [(AGENT, "host.heartbeat", "ok")]
 
 
 @pytest.mark.parametrize("job", [crash, crash_in_a_transaction])
 def test_a_crash_is_recorded_as_unhandled_and_job_failed_and_exits_non_zero(db, capsys, caplog, job):
-    assert failures.job("nightly", lambda: (AGENT, db["agent"]), job) == 1
+    assert status("nightly", lambda: (AGENT, db["agent"]), job) == 1
     assert capsys.readouterr() == ("", "custom-build nightly failed: unhandled and job.failed\n")
     (unhandled, failed) = events(db)
     assert unhandled[:3] == (AGENT, "unhandled", "failed") and unhandled[4] == {"job": "nightly"}
@@ -79,8 +98,33 @@ def test_a_crash_is_recorded_as_unhandled_and_job_failed_and_exits_non_zero(db, 
     assert PRIVATE not in everything and FAKE_SECRET not in everything
 
 
+def test_a_crash_on_a_connection_the_job_closed_is_still_logged_and_exits_non_zero(db, capsys, lines):
+    assert status("nightly", lambda: (AGENT, db["agent"]), crash_after_closing) == 1
+    assert capsys.readouterr() == ("", "custom-build nightly failed: unhandled and job.failed\n")
+    assert [(level, line["code"], line["detail"].get("lost")) for level, line in lines()] == [
+        ("WARNING", "unhandled", None),
+        ("ERROR", "events.write_failed", "unhandled"),
+        ("WARNING", "job.failed", None),
+        ("ERROR", "events.write_failed", "job.failed"),
+    ]
+    assert events(db) == []
+
+
+def test_a_crash_whose_recording_raises_is_still_logged_and_exits_non_zero(db, capsys, lines, caplog):
+    assert status("nightly", lambda: (AGENT, db["agent"]), crash_with_autocommit_off) == 1
+    assert capsys.readouterr() == ("", "custom-build nightly failed: unhandled and job.failed\n")
+    # One line, with no source, that names the crash as lost, the error that stopped its recording, and
+    # where the job crashed.
+    ((level, line),) = lines()
+    assert (level, line["code"], line["source"]) == ("ERROR", "events.write_failed", None)
+    assert line["detail"] == {"lost": "unhandled", "error.type": "ValueError"}
+    assert line["reason"].startswith(f"recording raised; the crash was: RuntimeError at {__file__}:")
+    everything = "\n".join(r.getMessage() for r in caplog.records)
+    assert PRIVATE not in everything and FAKE_SECRET not in everything and events(db) == []
+
+
 def test_a_job_whose_row_was_not_written_exits_non_zero(db, capsys):
-    assert failures.job("nightly", lambda: (AGENT, db["agent"]), lambda conn, machine_name: False) == 1
+    assert status("nightly", lambda: (AGENT, db["agent"]), lambda conn, machine_name: False) == 1
     assert capsys.readouterr() == ("", "custom-build nightly failed: events.write_failed\n")
     assert events(db) == []
 
@@ -95,7 +139,7 @@ def test_the_wrapper_closes_the_connection_it_opened(db, monkeypatch, job, statu
         return opened[-1], None
 
     monkeypatch.setattr(failures, "connect", keeping)
-    assert failures.job("nightly", lambda: (AGENT, db["agent"]), job) == status
+    assert status("nightly", lambda: (AGENT, db["agent"]), job) == status
     (conn,) = opened
     assert conn.closed
 
@@ -103,7 +147,7 @@ def test_the_wrapper_closes_the_connection_it_opened(db, monkeypatch, job, statu
 def test_a_store_that_cannot_be_opened_exits_non_zero_with_its_code_and_the_job_does_not_run(capsys, lines):
     ran = []
     nowhere = "postgresql://host-a@127.0.0.1:1/postgres"  # no server listens on port 1
-    assert failures.job("nightly", lambda: (AGENT, nowhere), lambda conn, machine_name: ran.append(1)) == 1
+    assert status("nightly", lambda: (AGENT, nowhere), lambda conn, machine_name: ran.append(1)) == 1
     assert capsys.readouterr() == ("", "custom-build nightly failed: db.unreachable\n") and ran == []
     assert [(level, line["code"]) for level, line in lines()] == [
         ("WARNING", "db.unreachable"),
@@ -117,7 +161,7 @@ def test_unusable_settings_exit_non_zero_naming_each_and_the_job_does_not_run(ca
     def no_machine_name():
         raise settings.Unusable("config.missing", [MACHINE_NAME])
 
-    assert failures.job("nightly", no_machine_name, lambda conn, machine_name: ran.append(1)) == 1
+    assert status("nightly", no_machine_name, lambda conn, machine_name: ran.append(1)) == 1
     assert capsys.readouterr() == ("", f"custom-build nightly failed: config.missing: {MACHINE_NAME}\n") and ran == []
     # There is no machine to record under, so the one line says what was lost and which settings are at fault.
     ((level, line),) = lines()
@@ -147,7 +191,15 @@ def test_the_heartbeat_records_one_event_under_the_machines_name_and_exits_0(tmp
 
 def test_the_heartbeat_exits_non_zero_and_names_the_code_when_the_store_cannot_be_reached(tmp_path):
     result = heartbeat(tmp_path, DATABASE_URL)
-    assert result.returncode == 1 and "custom-build heartbeat failed: db.unreachable\n" in result.stderr
+    assert (result.returncode, result.stderr) == (1, "custom-build heartbeat failed: db.unreachable\n")
+    # Hermes writes "<date> <time> <level> <logger>: <message>" to its own errors.log, and the message is the
+    # event's JSON object: the command's failures are in the file a host's other failures are in.
+    logged = (tmp_path / "home" / "logs" / "errors.log").read_text(encoding="utf-8").splitlines()
+    found = [(line.split()[2], json.loads(line[line.index('{"code"') :])) for line in logged if '{"code"' in line]
+    assert [(level, event["code"], event["source"]) for level, event in found] == [
+        ("WARNING", "db.unreachable", AGENT),
+        ("ERROR", "events.write_failed", AGENT),
+    ]
 
 
 def test_without_the_plugin_enabled_there_is_no_heartbeat_command_and_hermes_exits_non_zero(tmp_path, db):
