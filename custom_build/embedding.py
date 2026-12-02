@@ -7,6 +7,7 @@ substitute model: an Ollama that cannot embed means no vector.
 
 import http.client
 import json
+import math
 import urllib.request
 from typing import ClassVar, Final, cast
 
@@ -40,8 +41,8 @@ def build(url: str, *, timeout: float) -> str:
     """The build of the model that the Ollama at `url` serves, as it is stored with each of its vectors:
     `<model>@sha256:<digest>`, from the Ollama's list of models.
 
-    Raises Unavailable when the Ollama cannot be asked or does not list the model. `timeout` is as for
-    `embed`.
+    Raises Unavailable when the Ollama cannot be asked or does not list the model, and ValueError when
+    `url` is not an `http://` or `https://` address. `timeout` is as for `embed`.
     """
     answer = _ask(url, "/api/tags", None, timeout=timeout)
     # The casts in this module each follow an `isinstance` that proves a container and says nothing of
@@ -64,11 +65,14 @@ def embed(url: str, texts: list[str], *, timeout: float) -> list[list[float]]:
     name up is not bounded, and neither is an answer that keeps arriving slowly, so a caller that
     cannot wait bounds the whole call itself.
 
-    Raises Unavailable when the Ollama cannot be asked, or does not answer with one vector of numbers
-    for each text; Mismatch when a vector is not DIMENSIONS numbers long, which is another model's
-    answer.
+    Raises Unavailable when the Ollama cannot be asked, or does not answer with one vector of finite
+    numbers for each text, as when a text is longer than the model takes; Mismatch when a vector is not
+    DIMENSIONS numbers long, which is another model's answer; ValueError, before anything is sent, when
+    `url` is not an `http://` or `https://` address.
     """
-    answer = _ask(url, "/api/embed", {"model": MODEL, "input": texts}, timeout=timeout)
+    # Without `truncate` off, Ollama embeds the start of a text longer than the model takes and answers
+    # as if it had embedded all of it.
+    answer = _ask(url, "/api/embed", {"model": MODEL, "input": texts, "truncate": False}, timeout=timeout)
     given = cast(dict[str, object], answer).get("embeddings") if isinstance(answer, dict) else None
     if not isinstance(given, list) or len(cast(list[object], given)) != len(texts):
         raise Unavailable("the Ollama did not answer with one vector for each text")
@@ -83,12 +87,17 @@ def embed(url: str, texts: list[str], *, timeout: float) -> list[list[float]]:
 
 
 def _is_number(value: object) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+    # JSON as Python reads it has NaN and the infinities, which no vector column takes.
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
 def _ask(url: str, path: str, body: dict[str, object] | None, *, timeout: float) -> object:
     """What the Ollama at `url` answers on `path`, as parsed JSON. Raises Unavailable for a request that
     fails, times out, is answered with an error status, or is answered with something that is not JSON."""
+    # Checked here, with a message of its own: urllib would open a file or an ftp address too, and its
+    # error for an address with no scheme quotes the address.
+    if not url.startswith(("http://", "https://")):
+        raise ValueError("the Ollama's address is not an http or https address")
     data = None if body is None else json.dumps(body).encode()
     request = urllib.request.Request(url + path, data=data, headers={"Content-Type": "application/json"})
     failed = ""
