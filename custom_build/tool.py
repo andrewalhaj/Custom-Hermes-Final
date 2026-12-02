@@ -21,7 +21,8 @@ BASES: Final = ("user_stated", "tool_observed", "assistant_inferred")
 # How much of a fact is embedded, from its start; all of it is stored. On an agent host with no GPU the
 # model takes about 3 seconds for 800 characters.
 EMBED_CHARS: Final = 4000
-# How long each request to the Ollama may take. The tool runs inside the turn.
+# How long each connect to the Ollama and each read from it may take; the tool runs inside the turn. It
+# does not bound a request as a whole, nor the three a fact takes: `embedding.embed` says what is left.
 EMBED_SECONDS: Final = 5.0
 
 SCHEMA: Final[dict[str, object]] = {
@@ -74,10 +75,10 @@ def store_fact(
     recorded, the store is not opened and nothing is sent to the Ollama. `{"error": code}`, after the
     code is recorded as failed under the machine's name: `db.auth` or `db.unreachable` when the store
     cannot be opened, `embed.unavailable` or `embed.model_mismatch` when `embedding.for_store` raises
-    it for the text's first EMBED_CHARS characters, `db.unreachable` when the connection is lost during
-    that or during the write, `db.query` when the store refuses the write, by its row policy or for want
-    of a grant. `{"stored": id}` with the new row's id otherwise. The connection is closed before
-    returning.
+    it for the text's first EMBED_CHARS characters, each connect and each read given EMBED_SECONDS,
+    `db.unreachable` when the connection is lost during that or during the write, `db.query` when the
+    store refuses the write, by its row policy or for want of a grant. `{"stored": id}` with the new
+    row's id otherwise. The connection is closed before returning.
 
     Anything else is not caught: settings.Unusable from `read_settings` or `read_ollama_url`, what
     `project.current` raises for a workspace it cannot key, an ImportError when Hermes's redactor cannot be
