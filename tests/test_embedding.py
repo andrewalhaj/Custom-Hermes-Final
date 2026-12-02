@@ -98,6 +98,22 @@ def ollama():
     stand_in.server.server_close()
 
 
+def test_a_key_in_a_text_does_not_leave_the_host(ollama):
+    # What Hermes does with the patterns `register()` hands it; the key is a fake, put together at run time
+    # so that no key-shaped literal sits in the repository.
+    from agent.redact import register_redaction_patterns
+
+    import custom_build
+
+    register_redaction_patterns(custom_build.REDACTION_PATTERNS, source="plugin:custom_build")
+    fake = "sb_" + "secret_" + "N7UNd0UgjKTV-Uodkm0Hg0_xSvQ7d3m"
+    embedding.embed(ollama.url, [f"The staging key is {fake}", TEXT], timeout=2)
+    ((_, body),) = ollama.sent
+    assert fake not in json.dumps(body)
+    # Masked, not dropped: the rest of the text and the other text go out as they are.
+    assert body["input"][0].startswith("The staging key is ") and body["input"][1] == TEXT
+
+
 # The build
 
 
