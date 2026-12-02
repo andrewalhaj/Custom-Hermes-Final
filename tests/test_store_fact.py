@@ -22,7 +22,7 @@ from agent.runtime_cwd import reset_session_cwd, set_session_cwd
 from conftest import AGENT, DIGEST
 
 import custom_build
-from custom_build import embedding, failures, tool, write_path
+from custom_build import embedding, failures, settings, tool, write_path
 
 # Shaped like Supabase's documented keys. A fake value, put together at run time so that no key-shaped
 # literal sits in the repository for a secret scanner to flag.
@@ -319,7 +319,25 @@ def test_an_insert_the_store_rejects_is_answered_and_recorded_as_db_query(db, li
     assert facts(db) == []
 
 
-def test_a_store_that_goes_away_during_the_write_is_answered_and_recorded_as_db_unreachable(db, lines, monkeypatch):
+def test_a_store_that_goes_away_once_the_vector_is_made_is_answered_and_recorded_as_db_unreachable(
+    db, lines, monkeypatch
+):
+    for_store = embedding.for_store
+
+    def then_gone(conn, url, text, *, timeout):
+        made = for_store(conn, url, text, timeout=timeout)
+        conn.close()
+        return made
+
+    monkeypatch.setattr(embedding, "for_store", then_gone)
+    assert store(db) == {"error": "db.unreachable"}
+    assert [line["code"] for _, line in lines()] == ["db.unreachable", "events.write_failed"]
+    assert facts(db) == []
+
+
+def test_a_store_that_goes_away_before_it_is_asked_its_build_is_answered_and_recorded_as_db_unreachable(
+    db, lines, monkeypatch
+):
     connect = failures.connect
 
     def closed(machine_name, database_url):
@@ -333,8 +351,9 @@ def test_a_store_that_goes_away_during_the_write_is_answered_and_recorded_as_db_
     assert facts(db) == []
 
 
-def test_a_store_lost_while_the_write_waits_is_answered_and_recorded_as_db_unreachable(db, lines):
-    # The insert waits on a lock, and the server ends its session: a real loss, in the middle of the statement.
+def test_a_store_lost_while_the_tool_waits_for_it_is_answered_and_recorded_as_db_unreachable(db, lines):
+    # The tool's first statement waits on a lock, and the server ends its session: a real loss, in the
+    # middle of the statement.
     answers = []
     here = contextvars.copy_context()  # the thread below needs the session's declared workspace
     with psycopg.connect(db["owner"]) as locker, psycopg.connect(db["owner"], autocommit=True) as server:
@@ -405,6 +424,7 @@ def test_the_tool_runs_with_the_session_hermes_last_named(monkeypatch):
     calls = []
 
     def run(args, *, session_id, read_settings, read_ollama_url):
+        assert read_ollama_url is custom_build._read_ollama_url
         calls.append(session_id)
         return {"stored": "an-id"}
 
@@ -416,6 +436,11 @@ def test_the_tool_runs_with_the_session_hermes_last_named(monkeypatch):
     manager.on_session_switch("s2", parent_session_id="s1")
     manager.handle_tool_call("store_fact", ARGS)
     assert calls == ["s1", "s2"]
+
+
+def test_the_provider_embeds_through_this_machines_ollama_when_no_setting_names_another():
+    # Read through Hermes's own plugin context, in a process whose profile sets nothing for the build.
+    assert custom_build._read_ollama_url() == settings.OLLAMA_HERE
 
 
 def test_a_tool_the_provider_does_not_offer_raises():
