@@ -4,7 +4,8 @@
 `{"stored": id}`; `{"refused": why}`, for a text the filter turns away or an argument the model got wrong;
 `{"error": code}`, for a failure the tool expects, which is recorded under that code first.
 `search_memory` answers `{"results": [...]}`, empty when nothing matches, or `{"error": ...}` with a reason
-in words for a query the model got wrong, or with the code of a failure, recorded first.
+in words for a query the model got wrong, or with the code of a failure, recorded first. `find` is the
+search under it, which automatic recall uses too.
 """
 
 from typing import Final
@@ -138,28 +139,38 @@ def search_memory(
 ) -> dict[str, object]:
     """Run the search tool for one call and return its answer.
 
-    `{"results": [...]}` with what `search.facts` found, an empty list when nothing matches.
-    `{"error": why}`, in words and with nothing recorded, when `query` is not text or is blank: the
-    model's misuse. `{"error": code}`, after the code is recorded as failed under the machine's name:
-    `db.auth` or `db.unreachable` when the store cannot be opened, `db.unreachable` when the connection
-    is lost during the search, `recall.timeout` when the store cancels the search at its deadline. The
-    query is redacted before it is sent, and the connection is closed before returning. The deadline is
-    the store's own: a store or a network that stops answering altogether is not bounded here.
+    `{"results": [...]}` with what `find` found, an empty list when nothing matches. `{"error": why}`,
+    in words and with nothing recorded, when `query` is not text or is blank: the model's misuse.
+    `{"error": code}` with the code `find` recorded when the search failed. Raises what `find` raises.
+    """
+    query = args.get("query")
+    if not isinstance(query, str) or not query.strip():
+        return {"error": "query must be text that is not blank"}
+    found = find(query, session_id=session_id, read_settings=read_settings)
+    return {"error": found} if isinstance(found, str) else {"results": found}
+
+
+def find(query: str, *, session_id: str | None, read_settings: failures.ReadSettings) -> list[search.Found] | str:
+    """The facts a search for `query` finds for the active session, or the code of why it found none.
+
+    A list, empty when nothing matches. A code, as text, after it is recorded as failed under the
+    machine's name: `db.auth` or `db.unreachable` when the store cannot be opened, `db.unreachable` when
+    the connection is lost during the search, `recall.timeout` when the store cancels the search at its
+    deadline. The query is redacted before it is sent, and the connection is closed before returning.
+    The deadline is the store's own: a store or a network that stops answering altogether is not
+    bounded here, and a caller that cannot wait bounds it itself.
 
     Anything else is not caught: settings.Unusable from `read_settings`, what `project.current` raises
     for a workspace it cannot key, an ImportError when Hermes's redactor cannot be imported, and any
     other error from the store, such as a missing column.
     """
-    query = args.get("query")
-    if not isinstance(query, str) or not query.strip():
-        return {"error": "query must be text that is not blank"}
     # Redacted like everything sent to the store. Stored facts are redacted too, so no match is lost.
     query = failures.redact(query)
     machine_name, database_url = read_settings()
     key = project.current()
     opened = failures.connect(machine_name, database_url)
     if opened[0] is None:
-        return {"error": opened[1]}
+        return opened[1]
     conn = opened[0]
     try:
         return _search(conn, query, key, machine_name, session_id)
@@ -169,19 +180,18 @@ def search_memory(
 
 def _search(
     conn: psycopg.Connection[TupleRow], query: str, key: str | None, machine_name: str, session_id: str | None
-) -> dict[str, object]:
-    """Answer `{"results": [...]}`, or record why not and answer `{"error": code}`."""
+) -> list[search.Found] | str:
+    """What the search found, or the code of why it found nothing, recorded first."""
     try:
-        results = search.facts(conn, query, key)
+        return search.facts(conn, query, key)
     except psycopg.errors.QueryCanceled:
         # The statement was cancelled and the connection lives on, so the event is written through it.
         # A cancel by an operator, or by a shorter limit the store sets for the role, reads the same.
         failures.record(conn, "recall.timeout", "failed", source=machine_name, project=key, session_id=session_id)
-        return {"error": "recall.timeout"}
+        return "recall.timeout"
     except psycopg.OperationalError:
         if not conn.closed:  # the store answered with a failure that is not expected here
             raise
         # The connection is gone, so the event has nothing to be written through.
         failures.record(None, "db.unreachable", "failed", source=machine_name, project=key, session_id=session_id)
-        return {"error": "db.unreachable"}
-    return {"results": results}
+        return "db.unreachable"

@@ -53,7 +53,8 @@ print(json.dumps({
     "provider": isinstance(provider, MemoryProvider) and {
         "name": provider.name,
         "available": provider.is_available(),
-        "notes": provider.prefetch("anything", session_id="s1"),
+        # A blank message is not searched, so this needs no store: that the loaded provider answers at all.
+        "notes": provider.prefetch("  ", session_id="s1"),
         "schemas": [schema["name"] for schema in provider.get_tool_schemas()],
     },
     "ordinary_provider_calls": ordinary_provider_calls,
