@@ -1,0 +1,238 @@
+"""The embedding client and the settings that say where its Ollama is.
+
+The client is run against a stand-in server on this machine that speaks Ollama's two endpoints, the list
+of models and the embed call, and can be told to answer wrongly, slowly or not at all. No model runs
+here; a run against a real Ollama is the maintainer's, recorded in the pull request.
+"""
+
+import http.server
+import json
+import logging
+import threading
+import time
+
+import pytest
+
+from custom_build import embedding, settings
+
+DIGEST = "df5bd2e3c74c" + "0" * 52
+TEXT = "The staging database runs Postgres 17."
+SETTING = "plugins.entries.custom_build.settings."
+
+
+class Ollama:
+    """A stand-in for one Ollama: what it holds, how it answers an embed call, and what it was sent."""
+
+    def __init__(self):
+        self.models = [{"name": "qwen2.5:14b", "digest": "0" * 64}, {"name": embedding.MODEL, "digest": DIGEST}]
+        self.answer = "vectors"
+        self.sent = []
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def reply(self, status, body):
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self):
+                outer.sent.append((self.path, None))
+                if outer.answer == "error":
+                    return self.reply(500, b'{"error": "the model runner has stopped"}')
+                return self.reply(200, json.dumps({"models": outer.models}).encode())
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                outer.sent.append((self.path, body))
+                texts = body["input"]
+                size = 3 if outer.answer == "short vectors" else embedding.DIMENSIONS
+                vectors = [[float(index)] * size for index, _ in enumerate(texts)]
+                answers = {
+                    "vectors": (200, json.dumps({"embeddings": vectors}).encode()),
+                    "short vectors": (200, json.dumps({"embeddings": vectors}).encode()),
+                    "one vector too few": (200, json.dumps({"embeddings": vectors[1:]}).encode()),
+                    "not vectors": (200, json.dumps({"embeddings": "none"}).encode()),
+                    "not numbers": (200, json.dumps({"embeddings": [["a"] * size for _ in texts]}).encode()),
+                    "no embeddings": (200, b"{}"),
+                    "not json": (200, b"<html>bad gateway</html>"),
+                    "error": (500, json.dumps({"error": f"could not embed {texts[0]}"}).encode()),
+                }
+                if outer.answer == "slow":
+                    time.sleep(1.5)
+                    return self.reply(200, json.dumps({"embeddings": vectors}).encode())
+                if outer.answer == "hangs up":
+                    return self.connection.close()
+                return self.reply(*answers[outer.answer])
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+
+@pytest.fixture
+def ollama():
+    stand_in = Ollama()
+    yield stand_in
+    stand_in.server.shutdown()
+    stand_in.server.server_close()
+
+
+# The build
+
+
+def test_the_build_is_the_model_and_the_digest_ollama_lists_for_it(ollama):
+    assert embedding.build(ollama.url, timeout=2) == f"qwen3-embedding:4b@sha256:{DIGEST}"
+    assert ollama.sent == [("/api/tags", None)]
+
+
+def test_an_ollama_without_the_model_is_unavailable(ollama):
+    ollama.models = ollama.models[:1]
+    with pytest.raises(embedding.Unavailable) as caught:
+        embedding.build(ollama.url, timeout=2)
+    assert caught.value.code == "embed.unavailable"
+
+
+# The vectors
+
+
+def test_each_text_gets_one_vector_of_the_models_size_in_order(ollama):
+    vectors = embedding.embed(ollama.url, [TEXT, "Andrew takes his coffee without sugar."], timeout=2)
+    assert [len(vector) for vector in vectors] == [embedding.DIMENSIONS, embedding.DIMENSIONS] == [2560, 2560]
+    assert [vector[0] for vector in vectors] == [0.0, 1.0]
+    ((path, body),) = ollama.sent
+    assert path == "/api/embed"
+    assert body == {"model": "qwen3-embedding:4b", "input": [TEXT, "Andrew takes his coffee without sugar."]}
+
+
+def test_a_proxy_named_in_the_environment_is_not_used(ollama, monkeypatch):
+    # The request carries the text it embeds. A proxy that nothing listens on would fail it if it were used.
+    for name in ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.setenv(name, "http://127.0.0.1:1")
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.delenv("no_proxy", raising=False)
+    assert len(embedding.embed(ollama.url, [TEXT], timeout=2)) == 1
+
+
+# The failures: raised with their code, and with nothing that was sent or answered
+
+
+def assert_says_nothing(error, ollama, caplog):
+    said = f"{error} {error.args} {caplog.text}"
+    for private in (TEXT, "Postgres", "127.0.0.1", ollama.url, "bad gateway", "could not embed"):
+        assert private not in said
+    assert error.__cause__ is None and error.__context__ is None
+
+
+@pytest.mark.parametrize(
+    "answer", ["one vector too few", "not vectors", "not numbers", "no embeddings", "not json", "error", "hangs up"]
+)
+def test_an_ollama_that_does_not_give_what_was_asked_for_is_unavailable(ollama, caplog, answer):
+    caplog.set_level(logging.DEBUG)
+    ollama.answer = answer
+    with pytest.raises(embedding.Unavailable) as caught:
+        embedding.embed(ollama.url, [TEXT, TEXT], timeout=2)
+    assert caught.value.code == "embed.unavailable" and str(caught.value).startswith("embed.unavailable: ")
+    assert_says_nothing(caught.value, ollama, caplog)
+
+
+def test_an_ollama_that_does_not_answer_in_time_is_unavailable(ollama, caplog):
+    caplog.set_level(logging.DEBUG)
+    ollama.answer = "slow"
+    started = time.monotonic()
+    with pytest.raises(embedding.Unavailable) as caught:
+        embedding.embed(ollama.url, [TEXT], timeout=0.3)
+    assert time.monotonic() - started < 1.2
+    assert_says_nothing(caught.value, ollama, caplog)
+
+
+def test_an_address_nothing_listens_on_is_unavailable(ollama, caplog):
+    caplog.set_level(logging.DEBUG)
+    ollama.server.shutdown()
+    ollama.server.server_close()
+    for call in (
+        lambda: embedding.build(ollama.url, timeout=2),
+        lambda: embedding.embed(ollama.url, [TEXT], timeout=2),
+    ):
+        with pytest.raises(embedding.Unavailable) as caught:
+            call()
+        assert_says_nothing(caught.value, ollama, caplog)
+
+
+def test_an_ollama_whose_list_of_models_fails_is_unavailable(ollama, caplog):
+    caplog.set_level(logging.DEBUG)
+    ollama.answer = "error"
+    with pytest.raises(embedding.Unavailable) as caught:
+        embedding.build(ollama.url, timeout=2)
+    assert_says_nothing(caught.value, ollama, caplog)
+
+
+def test_vectors_of_another_size_are_another_models(ollama, caplog):
+    caplog.set_level(logging.DEBUG)
+    ollama.answer = "short vectors"
+    with pytest.raises(embedding.Mismatch) as caught:
+        embedding.embed(ollama.url, [TEXT], timeout=2)
+    assert caught.value.code == "embed.model_mismatch" and str(caught.value).startswith("embed.model_mismatch: ")
+    assert_says_nothing(caught.value, ollama, caplog)
+
+
+def test_both_codes_are_in_the_catalog():
+    from custom_build import failures
+
+    assert {embedding.Unavailable.code, embedding.Mismatch.code} <= set(failures.CATALOG)
+
+
+# Where the Ollama is: the settings
+
+
+class Context:
+    """What `settings.ollama_url` uses of Hermes's plugin context: the plugin's own settings, by key."""
+
+    def __init__(self, **values):
+        self.values = values
+
+    def get_config(self, key):
+        return self.values.get(key)
+
+
+@pytest.mark.parametrize(
+    ("values", "url"),
+    [
+        ({}, "http://127.0.0.1:11434"),
+        ({"embedding": "local"}, "http://127.0.0.1:11434"),
+        ({"ollama_url": "http://studio.example.test:11434"}, "http://studio.example.test:11434"),
+        (
+            {"embedding": "local", "ollama_url": "https://studio.example.test:11434/"},
+            "https://studio.example.test:11434",
+        ),
+    ],
+)
+def test_the_ollama_is_this_machines_unless_a_setting_names_another(values, url):
+    assert settings.ollama_url(Context(**values)) == url
+
+
+@pytest.mark.parametrize(
+    ("values", "names"),
+    [
+        ({"embedding": "deepinfra"}, ["embedding"]),
+        ({"embedding": "Local"}, ["embedding"]),
+        ({"embedding": 1}, ["embedding"]),
+        ({"ollama_url": "studio.example.test:11434"}, ["ollama_url"]),
+        ({"ollama_url": "ftp://studio.example.test"}, ["ollama_url"]),
+        ({"ollama_url": "http://"}, ["ollama_url"]),
+        ({"ollama_url": ""}, ["ollama_url"]),
+        ({"ollama_url": 11434}, ["ollama_url"]),
+        ({"embedding": "hosted", "ollama_url": "studio.example.test"}, ["embedding", "ollama_url"]),
+    ],
+)
+def test_a_setting_that_names_no_ollama_is_config_missing_and_named(values, names):
+    with pytest.raises(settings.Unusable) as caught:
+        settings.ollama_url(Context(**values))
+    assert caught.value.code == "config.missing"
+    assert caught.value.names == [SETTING + name for name in names]
+    # The message names the settings and never holds a value, which for an address is a deployment's own.
+    assert "studio" not in str(caught.value) and "deepinfra" not in str(caught.value)
