@@ -123,6 +123,23 @@ def test_a_crash_whose_recording_raises_is_still_logged_and_exits_non_zero(db, c
     assert PRIVATE not in everything and FAKE_SECRET not in everything and events(db) == []
 
 
+def test_a_crash_keeps_its_diagnostic_when_the_redactor_cannot_be_imported(db, capsys, lines, monkeypatch):
+    def no_redactor(text):
+        raise ImportError("agent.redact")
+
+    monkeypatch.setattr(failures, "redact", no_redactor)
+    assert status("nightly", lambda: (AGENT, db["agent"]), crash) == 1
+    assert capsys.readouterr() == ("", "custom-build nightly failed: unhandled and job.failed\n")
+    ((level, line),) = lines()
+    assert (level, line["code"], line["detail"]) == (
+        "ERROR",
+        "events.write_failed",
+        {"lost": "unhandled", "error.type": "ImportError"},
+    )
+    assert line["reason"].startswith(f"recording raised; the crash was: RuntimeError at {__file__}:")
+    assert events(db) == []
+
+
 def test_a_job_whose_row_was_not_written_exits_non_zero(db, capsys):
     assert status("nightly", lambda: (AGENT, db["agent"]), lambda conn, machine_name: False) == 1
     assert capsys.readouterr() == ("", "custom-build nightly failed: events.write_failed\n")
