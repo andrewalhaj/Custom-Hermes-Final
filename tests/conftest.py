@@ -6,15 +6,24 @@ group. The tests need a Postgres 17 server named by TEST_DATABASE_URL, a superus
 never skip, without it (C3). Roles are server-wide, so the server must be a throwaway one used by one test
 run at a time. The fixture fails before creating anything when the server already has one of its roles,
 including one left over from an interrupted run, and drops only the roles it created.
+
+`ollama` gives a test a stand-in for the Ollama that embeds: a server on this machine that speaks Ollama's
+two endpoints, the list of models and the embed call. No model runs here.
 """
 
+import http.server
+import json
 import os
 import pathlib
+import threading
+import time
 import uuid
 
 import psycopg
 import pytest
 from psycopg import sql
+
+from custom_build import embedding
 
 MIGRATIONS = sorted((pathlib.Path(__file__).resolve().parent.parent / "migrations").glob("*.sql"))
 GROUP_ROLES = ("memory_agent", "memory_maintenance")
@@ -74,3 +83,89 @@ def db():
         finally:
             admin.execute(sql.SQL("drop database if exists {} with (force)").format(sql.Identifier(name)))
             _drop_roles(admin, (AGENT, outsider, *GROUP_ROLES))
+
+
+# Stands for the digest an Ollama lists for the embedding model.
+DIGEST = "df5bd2e3c74c" + "0" * 52
+
+
+class Ollama:
+    """A stand-in for one Ollama: what it holds, how it answers an embed call, and what it was sent."""
+
+    def __init__(self):
+        self.models = [{"name": "qwen2.5:14b", "digest": "0" * 64}, {"name": embedding.MODEL, "digest": DIGEST}]
+        self.answer = "vectors"
+        self.redirect = None  # (status, another server's address), to answer an embed call with a redirect
+        self.sent = []
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def reply(self, status, body):
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self):
+                outer.sent.append((self.path, None))
+                if outer.answer == "error":
+                    return self.reply(500, b'{"error": "the model runner has stopped"}')
+                return self.reply(200, json.dumps({"models": outer.models}).encode())
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                outer.sent.append((self.path, body))
+                texts = body["input"]
+                size = 3 if outer.answer == "short vectors" else embedding.DIMENSIONS
+                vectors = [[float(index)] * size for index, _ in enumerate(texts)]
+                answers = {
+                    "vectors": (200, json.dumps({"embeddings": vectors}).encode()),
+                    "short vectors": (200, json.dumps({"embeddings": vectors}).encode()),
+                    "one vector too few": (200, json.dumps({"embeddings": vectors[1:]}).encode()),
+                    "not vectors": (200, json.dumps({"embeddings": "none"}).encode()),
+                    "not numbers": (200, json.dumps({"embeddings": [["a"] * size for _ in texts]}).encode()),
+                    # Python reads these as numbers, and no vector column takes them.
+                    "not finite": (200, json.dumps({"embeddings": [[float("nan")] * size for _ in texts]}).encode()),
+                    "infinite": (200, json.dumps({"embeddings": [[float("inf")] * size for _ in texts]}).encode()),
+                    # A whole number too large for a float: JSON has no limit on one's size.
+                    "oversize integer": (200, json.dumps({"embeddings": [[1 << 2000] * size for _ in texts]}).encode()),
+                    "no embeddings": (200, b"{}"),
+                    "not json": (200, b"<html>bad gateway</html>"),
+                    "error": (500, json.dumps({"error": f"could not embed {texts[0]}"}).encode()),
+                }
+                if outer.redirect:
+                    self.send_response(outer.redirect[0])
+                    self.send_header("Location", outer.redirect[1] + self.path)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return None
+                if outer.answer == "slow":
+                    time.sleep(1.5)
+                    return self.reply(200, json.dumps({"embeddings": vectors}).encode())
+                if outer.answer == "hangs up":
+                    return self.connection.close()
+                if outer.answer == "cut off":
+                    # More promised than sent: the client's read ends short, which is not a socket error.
+                    self.send_response(200)
+                    self.send_header("Content-Length", "50000")
+                    self.end_headers()
+                    self.wfile.write(b'{"embeddings": [[0.0, ')
+                    self.wfile.flush()
+                    return self.connection.close()
+                return self.reply(*answers[outer.answer])
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+
+@pytest.fixture
+def ollama():
+    stand_in = Ollama()
+    yield stand_in
+    stand_in.server.shutdown()
+    stand_in.server.server_close()
