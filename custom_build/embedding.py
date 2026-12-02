@@ -7,7 +7,7 @@ substitute model: an Ollama that cannot embed means no vector.
 
 import http.client
 import json
-import math
+import sys
 import urllib.request
 from typing import ClassVar, Final, cast
 
@@ -92,8 +92,10 @@ def embed(url: str, texts: list[str], *, timeout: float) -> list[list[float]]:
 
 
 def _is_number(value: object) -> bool:
-    # JSON as Python reads it has NaN and the infinities, which no vector column takes.
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    # JSON as Python reads it has NaN, the infinities and whole numbers of any size, none of which a vector
+    # column takes. The comparison is false for each of them, and never converts a whole number.
+    largest = sys.float_info.max
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and -largest <= value <= largest
 
 
 def _ask(url: str, path: str, body: dict[str, object] | None, *, timeout: float) -> object:
