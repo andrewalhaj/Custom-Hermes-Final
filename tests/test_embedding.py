@@ -63,6 +63,9 @@ class Ollama:
                     "one vector too few": (200, json.dumps({"embeddings": vectors[1:]}).encode()),
                     "not vectors": (200, json.dumps({"embeddings": "none"}).encode()),
                     "not numbers": (200, json.dumps({"embeddings": [["a"] * size for _ in texts]}).encode()),
+                    # Python reads these as numbers, and no vector column takes them.
+                    "not finite": (200, json.dumps({"embeddings": [[float("nan")] * size for _ in texts]}).encode()),
+                    "infinite": (200, json.dumps({"embeddings": [[float("inf")] * size for _ in texts]}).encode()),
                     "no embeddings": (200, b"{}"),
                     "not json": (200, b"<html>bad gateway</html>"),
                     "error": (500, json.dumps({"error": f"could not embed {texts[0]}"}).encode()),
@@ -119,7 +122,12 @@ def test_each_text_gets_one_vector_of_the_models_size_in_order(ollama):
     assert [vector[0] for vector in vectors] == [0.0, 1.0]
     ((path, body),) = ollama.sent
     assert path == "/api/embed"
-    assert body == {"model": "qwen3-embedding:4b", "input": [TEXT, "Andrew takes his coffee without sugar."]}
+    # Not truncated: a text longer than the model takes is then an error, and never a vector of its start.
+    assert body == {
+        "model": "qwen3-embedding:4b",
+        "input": [TEXT, "Andrew takes his coffee without sugar."],
+        "truncate": False,
+    }
 
 
 def test_a_proxy_named_in_the_environment_is_not_used(ollama):
@@ -157,7 +165,18 @@ def assert_says_nothing(error, ollama, caplog):
 
 @pytest.mark.parametrize(
     "answer",
-    ["one vector too few", "not vectors", "not numbers", "no embeddings", "not json", "error", "hangs up", "cut off"],
+    [
+        "one vector too few",
+        "not vectors",
+        "not numbers",
+        "not finite",
+        "infinite",
+        "no embeddings",
+        "not json",
+        "error",
+        "hangs up",
+        "cut off",
+    ],
 )
 def test_an_ollama_that_does_not_give_what_was_asked_for_is_unavailable(ollama, caplog, answer):
     caplog.set_level(logging.DEBUG)
@@ -189,6 +208,14 @@ def test_an_address_nothing_listens_on_is_unavailable(ollama, caplog):
         with pytest.raises(embedding.Unavailable) as caught:
             call()
         assert_says_nothing(caught.value, ollama, caplog)
+
+
+@pytest.mark.parametrize("address", ["studio.example.test:11434", "file:///srv/model", "ftp://studio.example.test"])
+def test_an_address_that_is_not_http_is_refused_before_anything_is_sent(address):
+    for call in (lambda: embedding.build(address, timeout=2), lambda: embedding.embed(address, [TEXT], timeout=2)):
+        with pytest.raises(ValueError, match="^the Ollama's address is not an http or https address$") as caught:
+            call()
+        assert "studio" not in str(caught.value) and caught.value.__context__ is None
 
 
 def test_an_ollama_whose_list_of_models_fails_is_unavailable(ollama, caplog):
@@ -260,6 +287,8 @@ def test_the_ollama_is_this_machines_unless_a_setting_names_another(values, url)
         ({"ollama_url": "http://studio.example.test:0"}, ["ollama_url"]),
         ({"ollama_url": "http://studio.example.test?x"}, ["ollama_url"]),
         ({"ollama_url": "http://studio.example.test:11434/#"}, ["ollama_url"]),
+        ({"ollama_url": "http://studio.example.test:\u0661\u0661\u0664\u0663\u0664"}, ["ollama_url"]),
+        ({"ollama_url": "http://someone@studio.example.test:11434"}, ["ollama_url"]),
         ({"ollama_url": ""}, ["ollama_url"]),
         ({"ollama_url": 11434}, ["ollama_url"]),
         ({"embedding": "hosted", "ollama_url": "studio.example.test"}, ["embedding", "ollama_url"]),
