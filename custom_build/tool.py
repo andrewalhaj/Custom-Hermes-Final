@@ -2,20 +2,27 @@
 
 `store_fact` answers one of three ways, so that a failure never reads as a stored fact or as a refusal:
 `{"stored": id}`; `{"refused": why}`, for a text the filter turns away or an argument the model got wrong;
-`{"error": code}`, for a failure the tool expects, which is recorded under that code first.
+`{"error": code}`, for a failure the tool expects, which is recorded under that code first. A stored
+fact has its vector and the build that made it: a fact that cannot be embedded is not stored.
 `search_memory` answers `{"results": [...]}`, empty when nothing matches, or `{"error": ...}` with a reason
 in words for a query the model got wrong, or with the code of a failure, recorded first. `find` is the
 search under it, which automatic recall uses too.
 """
 
+from collections.abc import Callable
 from typing import Final
 
 import psycopg
 from psycopg.rows import TupleRow
 
-from . import failures, project, search, write_path
+from . import embedding, failures, project, search, write_path
 
 BASES: Final = ("user_stated", "tool_observed", "assistant_inferred")
+# How much of a fact is embedded, from its start; all of it is stored. On an agent host with no GPU the
+# model takes about 3 seconds for 800 characters.
+EMBED_CHARS: Final = 4000
+# How long each request to the Ollama may take. The tool runs inside the turn.
+EMBED_SECONDS: Final = 5.0
 
 SCHEMA: Final[dict[str, object]] = {
     "name": "store_fact",
@@ -54,20 +61,27 @@ SEARCH_SCHEMA: Final[dict[str, object]] = {
 
 
 def store_fact(
-    args: dict[str, object], *, session_id: str | None, read_settings: failures.ReadSettings
+    args: dict[str, object],
+    *,
+    session_id: str | None,
+    read_settings: failures.ReadSettings,
+    read_ollama_url: Callable[[], str],
 ) -> dict[str, str]:
     """Run the tool for one call and return its answer.
 
     `{"refused": why}` when `fact` is not text, `basis` is not one of BASES, or the redacted text fails
     the pattern filter, as a whole or in what is left of it beside the masked parts; nothing is
-    recorded, and the store is not opened. `{"error": code}`, after the
+    recorded, the store is not opened and nothing is sent to the Ollama. `{"error": code}`, after the
     code is recorded as failed under the machine's name: `db.auth` or `db.unreachable` when the store
-    cannot be opened, `db.unreachable` when the connection is lost during the write, `db.query` when the
-    store refuses the write, by its row policy or for want of a grant. `{"stored": id}` with the new row's id otherwise. The connection is closed before returning.
+    cannot be opened, `embed.unavailable` or `embed.model_mismatch` when `embedding.for_store` raises
+    it for the text's first EMBED_CHARS characters, `db.unreachable` when the connection is lost during
+    that or during the write, `db.query` when the store refuses the write, by its row policy or for want
+    of a grant. `{"stored": id}` with the new row's id otherwise. The connection is closed before
+    returning.
 
-    Anything else is not caught: settings.Unusable from `read_settings`, what `project.current` raises
-    for a workspace it cannot key, an ImportError when Hermes's redactor cannot be imported, and any
-    other error from the store, such as a missing table or a statement it cancels. Nothing is stored in
+    Anything else is not caught: settings.Unusable from `read_settings` or `read_ollama_url`, what
+    `project.current` raises for a workspace it cannot key, an ImportError when Hermes's redactor cannot be
+    imported, and any other error from the store, such as a missing table or a statement it cancels. Nothing is stored in
     any of those cases.
     """
     fact, basis = args.get("fact"), args.get("basis")
@@ -83,15 +97,41 @@ def store_fact(
     if reason := write_path.refusal(body) or write_path.refusal(unmasked):
         return {"refused": reason}
     machine_name, database_url = read_settings()
+    url = read_ollama_url()
     key = project.current()
     opened = failures.connect(machine_name, database_url)
     if opened[0] is None:
         return {"error": opened[1]}
     conn = opened[0]
     try:
-        return _insert(conn, body, basis, key, machine_name, session_id)
+        try:
+            vector, build = embedding.for_store(conn, url, body[:EMBED_CHARS], timeout=EMBED_SECONDS)
+        # The messages of both hold a build's name at most: nothing of the fact, and no address.
+        except embedding.Unavailable as exc:
+            return _failed(conn, "embed.unavailable", str(exc), machine_name, key, session_id)
+        except embedding.Mismatch as exc:
+            return _failed(conn, "embed.model_mismatch", str(exc), machine_name, key, session_id)
+        except psycopg.OperationalError:
+            if not conn.closed:  # the store answered with a failure that is not expected here
+                raise
+            # Lost while the store was asked which build it holds, so the event has no connection either.
+            return _failed(None, "db.unreachable", None, machine_name, key, session_id)
+        return _insert(conn, body, basis, key, machine_name, session_id, str(vector), build)
     finally:
         conn.close()
+
+
+def _failed(
+    conn: psycopg.Connection[TupleRow] | None,
+    code: str,
+    why: str | None,
+    machine_name: str,
+    key: str | None,
+    session_id: str | None,
+) -> dict[str, str]:
+    """Record `code` as failed, through `conn` when there is one, and answer `{"error": code}`."""
+    failures.record(conn, code, "failed", source=machine_name, project=key, session_id=session_id, reason=why)
+    return {"error": code}
 
 
 def _insert(
@@ -101,13 +141,18 @@ def _insert(
     key: str | None,
     machine_name: str,
     session_id: str | None,
+    vector: str,
+    build: str,
 ) -> dict[str, str]:
-    """Write the row and answer `{"stored": id}`, or record why not and answer `{"error": code}`."""
+    """Write the row and answer `{"stored": id}`, or record why not and answer `{"error": code}`.
+
+    `vector` is the vector as text, which the column's type reads.
+    """
     try:
         row = conn.execute(
-            "insert into memory.facts (body, basis, project, source, session_id) values (%s, %s, %s, %s, %s)"
-            " returning id::text",
-            (body, basis, key, machine_name, session_id),
+            "insert into memory.facts (body, basis, project, source, session_id, embedding, embedding_model)"
+            " values (%s, %s, %s, %s, %s, %s, %s) returning id::text",
+            (body, basis, key, machine_name, session_id, vector, build),
         ).fetchone()
     except psycopg.OperationalError:
         if not conn.closed:  # the store answered: a cancelled or failed statement, which is not expected here
