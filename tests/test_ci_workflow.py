@@ -87,8 +87,9 @@ def test_workflow_runs_on_pull_requests_and_main():
     assert python["with"]["python-version"] == "3.14"
 
 
-# Postgres 17 with pgvector, which the migrations turn on for the facts' vectors.
-POSTGRES_IMAGE = "pgvector/pgvector:0.8.7-pg17@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd"
+# Postgres 17 with pgvector, which the migrations turn on for the facts' vectors: the version the
+# Supabase project has, so that the tests cannot pass on something the store lacks.
+POSTGRES_IMAGE = "pgvector/pgvector:0.8.0-pg17@sha256:40b404964359299eefdd5f8518facf1886c562848cf4de13b6eaf91cb70c2b87"
 
 
 def test_tests_get_a_throwaway_postgres_17_to_apply_the_migrations_to():
