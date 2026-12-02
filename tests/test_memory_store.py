@@ -10,6 +10,7 @@ import re
 import psycopg
 import pytest
 from conftest import AGENT, MIGRATIONS, refuse_existing_roles
+from psycopg import sql
 
 TABLES = ("facts", "events", "schema_level")
 
@@ -46,6 +47,42 @@ def add_fact(conn, body="The disposable store is Postgres 17.", source=AGENT):
         "insert into memory.facts (body, basis, source) values (%s, 'user_stated', %s) returning id",
         (body, source),
     ).fetchone()[0]
+
+
+# A vector as the plugin sends one: text, which the column's type reads.
+VECTOR = str([0.0] * 2560)
+BUILD = "a-model@sha256:" + "0" * 64
+
+
+def test_a_fact_has_a_vector_and_the_build_that_made_it_or_neither(db):
+    with psycopg.connect(db["agent"]) as conn:
+        without = add_fact(conn)  # as a build from before the vector columns stores one
+        conn.execute(
+            "insert into memory.facts (body, basis, source, embedding, embedding_model)"
+            " values ('The store keeps each vector with its build.', 'user_stated', %s, %s, %s)",
+            (AGENT, VECTOR, BUILD),
+        )
+        assert conn.execute(
+            "select id = %s, vector_dims(embedding), embedding_model from memory.facts order by created_at", (without,)
+        ).fetchall() == [(True, None, None), (False, 2560, BUILD)]
+
+
+@pytest.mark.parametrize(("column", "value"), [("embedding", VECTOR), ("embedding_model", BUILD)])
+def test_a_vector_without_its_build_or_a_build_without_its_vector_is_refused(db, column, value):
+    statement = sql.SQL(
+        "insert into memory.facts (body, basis, source, {}) values ('Half of a pair.', 'user_stated', %s, %s)"
+    ).format(sql.Identifier(column))
+    with psycopg.connect(db["agent"]) as conn, pytest.raises(psycopg.errors.CheckViolation):
+        conn.execute(statement, (AGENT, value))
+
+
+def test_a_vector_of_another_models_size_is_refused(db):
+    with psycopg.connect(db["agent"]) as conn, pytest.raises(psycopg.errors.DataException):
+        conn.execute(
+            "insert into memory.facts (body, basis, source, embedding, embedding_model)"
+            " values ('A vector of three numbers.', 'user_stated', %s, %s, %s)",
+            (AGENT, str([0.0] * 3), BUILD),
+        )
 
 
 def add_event(conn, source=AGENT):

@@ -19,10 +19,10 @@ import psycopg
 import psycopg.conninfo
 import pytest
 from agent.runtime_cwd import reset_session_cwd, set_session_cwd
-from conftest import AGENT
+from conftest import AGENT, DIGEST
 
 import custom_build
-from custom_build import failures, tool, write_path
+from custom_build import embedding, failures, settings, tool, write_path
 
 # Shaped like Supabase's documented keys. A fake value, put together at run time so that no key-shaped
 # literal sits in the repository for a secret scanner to flag.
@@ -31,6 +31,10 @@ FACT = "The staging database runs Postgres 17."
 ARGS = {"fact": FACT, "basis": "tool_observed"}
 # Stands for the secret part of a connection string. Not shaped like a credential.
 MARKER = "marker7Qx"
+BUILD = f"{embedding.MODEL}@sha256:{DIGEST}"
+OTHER_BUILD = f"{embedding.MODEL}@sha256:{'1' * 64}"
+# Where the stand-in Ollama of the test that is running listens: every call of `store` embeds through it.
+OLLAMA = {}
 
 
 @pytest.fixture(autouse=True)
@@ -54,6 +58,13 @@ def workspace(tmp_path, monkeypatch):
         reset_session_cwd(token)
 
 
+@pytest.fixture(autouse=True)
+def model(ollama):
+    """The stand-in Ollama that `store` embeds through."""
+    OLLAMA["url"] = ollama.url
+    return ollama
+
+
 @pytest.fixture
 def lines(caplog):
     """(level name, the JSON object) for each line the failure module logged."""
@@ -68,9 +79,40 @@ def facts(db):
         ).fetchall()
 
 
+def vectors(db):
+    """(the build, the vector's size) of each stored fact."""
+    with psycopg.connect(db["owner"], autocommit=True) as owner:
+        return owner.execute(
+            "select embedding_model, vector_dims(embedding) from memory.facts order by created_at"
+        ).fetchall()
+
+
+def events(db):
+    with psycopg.connect(db["owner"], autocommit=True) as owner:
+        return owner.execute("select source, code, result, session_id from memory.events order by id").fetchall()
+
+
+def keep(db, build):
+    """A fact already in the store, with a vector from `build`, or with none when `build` is None."""
+    with psycopg.connect(db["owner"], autocommit=True) as owner:
+        owner.execute(
+            "insert into memory.facts (body, basis, source, embedding, embedding_model)"
+            " values ('An older fact, stored before this one.', 'user_stated', %s, %s, %s)",
+            (AGENT, build and str([0.0] * embedding.DIMENSIONS), build),
+        )
+
+
+def embedded(model):
+    """The texts the stand-in Ollama was asked to embed."""
+    return [text for path, body in model.sent if path == "/api/embed" for text in body["input"]]
+
+
 def store(db, args=None, *, machine_name=AGENT, url=None):
     return tool.store_fact(
-        ARGS if args is None else args, session_id="s1", read_settings=lambda: (machine_name, url or db["agent"])
+        ARGS if args is None else args,
+        session_id="s1",
+        read_settings=lambda: (machine_name, url or db["agent"]),
+        read_ollama_url=lambda: OLLAMA["url"],
     )
 
 
@@ -98,7 +140,7 @@ def test_a_fact_stored_in_a_repository_carries_its_project_key(db, workspace, tm
     assert project == hashlib.sha256(b"github.com/team/project").hexdigest()
 
 
-def test_a_secret_in_the_text_is_not_stored(db, caplog):
+def test_a_secret_in_the_text_is_not_stored_or_sent_to_the_ollama(db, caplog, model):
     caplog.set_level(logging.DEBUG)
     assert set(store(db, {"fact": f"The deploy key is {FAKE_SECRET} on staging.", "basis": "user_stated"})) == {
         "stored"
@@ -106,6 +148,27 @@ def test_a_secret_in_the_text_is_not_stored(db, caplog):
     ((body, *_),) = facts(db)
     assert FAKE_SECRET not in body and body.startswith("The deploy key is ") and body.endswith(" on staging.")
     assert FAKE_SECRET not in caplog.text
+    assert embedded(model) == [body]
+
+
+def test_a_fact_is_stored_with_its_vector_and_the_build_that_made_it(db, model):
+    assert set(store(db)) == {"stored"}
+    assert vectors(db) == [(BUILD, embedding.DIMENSIONS)]
+    assert embedded(model) == [FACT]
+
+
+def test_the_start_of_a_long_fact_is_embedded_and_all_of_it_is_stored(db, model):
+    long = " ".join([FACT] * 200)
+    assert len(long) > tool.EMBED_CHARS == 4000
+    assert set(store(db, {"fact": long, "basis": "tool_observed"})) == {"stored"}
+    assert embedded(model) == [long[:4000]] and facts(db)[0][0] == long
+
+
+def test_a_fact_joins_a_store_that_holds_its_build_or_facts_with_no_vector(db):
+    keep(db, BUILD)
+    keep(db, None)
+    assert set(store(db)) == {"stored"}
+    assert vectors(db) == [(BUILD, embedding.DIMENSIONS), (None, None), (BUILD, embedding.DIMENSIONS)]
 
 
 def test_the_surrounding_whitespace_is_not_stored(db):
@@ -135,10 +198,10 @@ def test_the_surrounding_whitespace_is_not_stored(db):
         {"fact": FACT, "basis": ["user_stated"]},
     ],
 )
-def test_a_refused_call_stores_nothing_and_records_nothing(db, lines, args):
+def test_a_refused_call_stores_nothing_records_nothing_and_asks_the_ollama_nothing(db, lines, model, args):
     answer = store(db, args)
     assert set(answer) == {"refused"} and answer["refused"]
-    assert facts(db) == [] and lines() == []
+    assert facts(db) == [] and lines() == [] and model.sent == []
 
 
 # The filter's file
@@ -177,6 +240,54 @@ def test_a_filters_file_that_would_switch_the_filter_off_or_break_it_does_not_lo
 # The failures the tool expects: answered with their code, recorded, and nothing stored.
 
 
+def test_a_store_that_holds_another_builds_vectors_refuses_the_fact(db, lines, model):
+    keep(db, OTHER_BUILD)
+    assert store(db) == {"error": "embed.model_mismatch"}
+    ((level, event),) = lines()
+    assert (level, event["code"], event["result"]) == ("WARNING", "embed.model_mismatch", "failed")
+    # Which two builds, for whoever reads the event: a model's name and a digest, nothing of the fact.
+    assert BUILD in event["reason"] and OTHER_BUILD in event["reason"]
+    assert events(db) == [(AGENT, "embed.model_mismatch", "failed", "s1")]
+    assert len(facts(db)) == 1 and embedded(model) == []
+
+
+def test_a_model_replaced_while_the_vector_is_made_refuses_the_fact(db, lines, model):
+    # The vector is the old build's or the new one's, and nothing says which.
+    model.replaced_by = "2" * 64
+    assert store(db) == {"error": "embed.model_mismatch"}
+    assert [(level, event["code"]) for level, event in lines()] == [("WARNING", "embed.model_mismatch")]
+    assert events(db) == [(AGENT, "embed.model_mismatch", "failed", "s1")]
+    assert facts(db) == [] and embedded(model) == [FACT]
+
+
+def test_vectors_of_another_size_refuse_the_fact(db, lines, model):
+    model.answer = "short vectors"
+    assert store(db) == {"error": "embed.model_mismatch"}
+    assert events(db) == [(AGENT, "embed.model_mismatch", "failed", "s1")] and facts(db) == []
+
+
+@pytest.mark.parametrize("answer", ["error", "hangs up", "not vectors"])
+def test_an_ollama_that_cannot_embed_refuses_the_fact(db, lines, caplog, model, answer):
+    model.answer = answer
+    assert store(db) == {"error": "embed.unavailable"}
+    assert [(level, event["code"], event["result"]) for level, event in lines()] == [
+        ("WARNING", "embed.unavailable", "failed")
+    ]
+    assert events(db) == [(AGENT, "embed.unavailable", "failed", "s1")]
+    assert facts(db) == [] and FACT not in caplog.text
+
+
+def test_an_ollama_slower_than_the_limit_refuses_the_fact(db, monkeypatch, model):
+    monkeypatch.setattr(tool, "EMBED_SECONDS", 0.5)
+    model.answer = "slow"
+    assert store(db) == {"error": "embed.unavailable"}
+    assert events(db) == [(AGENT, "embed.unavailable", "failed", "s1")] and facts(db) == []
+
+
+def test_a_fact_waits_five_seconds_for_each_request_to_the_ollama():
+    assert tool.EMBED_SECONDS == 5
+
+
 def test_a_store_that_refuses_the_login_is_answered_and_recorded_as_db_auth(db, lines):
     url = psycopg.conninfo.make_conninfo(db["agent"], user="memory_agent", password=MARKER)
     assert store(db, url=url) == {"error": "db.auth"}
@@ -208,7 +319,25 @@ def test_an_insert_the_store_rejects_is_answered_and_recorded_as_db_query(db, li
     assert facts(db) == []
 
 
-def test_a_store_that_goes_away_during_the_write_is_answered_and_recorded_as_db_unreachable(db, lines, monkeypatch):
+def test_a_store_that_goes_away_once_the_vector_is_made_is_answered_and_recorded_as_db_unreachable(
+    db, lines, monkeypatch
+):
+    for_store = embedding.for_store
+
+    def then_gone(conn, url, text, *, timeout):
+        made = for_store(conn, url, text, timeout=timeout)
+        conn.close()
+        return made
+
+    monkeypatch.setattr(embedding, "for_store", then_gone)
+    assert store(db) == {"error": "db.unreachable"}
+    assert [line["code"] for _, line in lines()] == ["db.unreachable", "events.write_failed"]
+    assert facts(db) == []
+
+
+def test_a_store_that_goes_away_before_it_is_asked_its_build_is_answered_and_recorded_as_db_unreachable(
+    db, lines, monkeypatch
+):
     connect = failures.connect
 
     def closed(machine_name, database_url):
@@ -222,8 +351,9 @@ def test_a_store_that_goes_away_during_the_write_is_answered_and_recorded_as_db_
     assert facts(db) == []
 
 
-def test_a_store_lost_while_the_write_waits_is_answered_and_recorded_as_db_unreachable(db, lines):
-    # The insert waits on a lock, and the server ends its session: a real loss, in the middle of the statement.
+def test_a_store_lost_while_the_tool_waits_for_it_is_answered_and_recorded_as_db_unreachable(db, lines):
+    # The tool's first statement waits on a lock, and the server ends its session: a real loss, in the
+    # middle of the statement.
     answers = []
     here = contextvars.copy_context()  # the thread below needs the session's declared workspace
     with psycopg.connect(db["owner"]) as locker, psycopg.connect(db["owner"], autocommit=True) as server:
@@ -293,7 +423,8 @@ def test_the_tool_runs_with_the_session_hermes_last_named(monkeypatch):
 
     calls = []
 
-    def run(args, *, session_id, read_settings):
+    def run(args, *, session_id, read_settings, read_ollama_url):
+        assert read_ollama_url is custom_build._read_ollama_url
         calls.append(session_id)
         return {"stored": "an-id"}
 
@@ -307,6 +438,11 @@ def test_the_tool_runs_with_the_session_hermes_last_named(monkeypatch):
     assert calls == ["s1", "s2"]
 
 
+def test_the_provider_embeds_through_this_machines_ollama_when_no_setting_names_another():
+    # Read through Hermes's own plugin context, in a process whose profile sets nothing for the build.
+    assert custom_build._read_ollama_url() == settings.OLLAMA_HERE
+
+
 def test_a_tool_the_provider_does_not_offer_raises():
     provider = custom_build.CustomBuildProvider()
     with pytest.raises(ValueError, match="^custom_build offers no tool named 'search'$"):
@@ -316,7 +452,7 @@ def test_a_tool_the_provider_does_not_offer_raises():
 def test_a_crash_in_the_tool_is_recorded_and_reaches_the_agent_as_a_tool_error_through_hermes(lines, monkeypatch):
     from agent.memory_manager import MemoryManager
 
-    def crash(args, *, session_id, read_settings):
+    def crash(args, *, session_id, read_settings, read_ollama_url):
         raise RuntimeError("the tool broke")
 
     monkeypatch.setattr(tool, "store_fact", crash)

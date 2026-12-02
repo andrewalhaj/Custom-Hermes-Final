@@ -143,9 +143,12 @@ def test_no_more_than_five_results_come_back(db):
     assert len(found(db, "postgres")) == search.RESULTS == 5
 
 
-def test_a_fact_the_tool_stored_is_found_by_the_tool(db):
+def test_a_fact_the_tool_stored_is_found_by_the_tool(db, ollama):
     stored = tool.store_fact(
-        {"fact": STAGING, "basis": "tool_observed"}, session_id="s1", read_settings=lambda: (AGENT, db["agent"])
+        {"fact": STAGING, "basis": "tool_observed"},
+        session_id="s1",
+        read_settings=lambda: (AGENT, db["agent"]),
+        read_ollama_url=lambda: ollama.url,
     )
     assert [result["id"] for result in find(db, "staging")["results"]] == [stored["stored"]]
 

@@ -4,8 +4,8 @@
 one, from `memory.provider`. Both hand Hermes the key formats its redactor does not cover, so the
 provider never writes without them; only the provider load registers the provider. The package also
 holds the failure module (`failures`), the settings (`settings`), the project key (`project`), the
-two tools (`tool`), the filter on a stored fact (`write_path`), the search (`search`) and automatic
-recall (`recall`). The ordinary load also registers the `hermes custom-build` command, which scheduled
+two tools (`tool`), the filter on a stored fact (`write_path`), the model that embeds one
+(`embedding`), the search (`search`) and automatic recall (`recall`). The ordinary load also registers the `hermes custom-build` command, which scheduled
 jobs run under.
 """
 
@@ -26,13 +26,22 @@ REDACTION_PATTERNS: Final = (r"sb_secret_[A-Za-z0-9_-]{20,}", r"sb_publishable_[
 RECALL_CRASHED: Final = recall.failed("unhandled")
 
 
-def _read_settings() -> tuple[str, str]:
-    """The machine's name and the store's connection string, or settings.Unusable, as `settings.read` gives them."""
+def _context() -> settings.SettingsContext:
     # The provider load's own context forwards registration calls only and has no `get_config`, so the
     # settings are read through a full context, built the way Hermes builds the one it forwards them to.
     from hermes_cli.plugins import PluginContext, PluginManifest, get_plugin_manager
 
-    return settings.read(PluginContext(PluginManifest(name="custom_build", key="custom_build"), get_plugin_manager()))
+    return PluginContext(PluginManifest(name="custom_build", key="custom_build"), get_plugin_manager())
+
+
+def _read_settings() -> tuple[str, str]:
+    """The machine's name and the store's connection string, or settings.Unusable, as `settings.read` gives them."""
+    return settings.read(_context())
+
+
+def _read_ollama_url() -> str:
+    """The address of the Ollama that embeds, or settings.Unusable, as `settings.ollama_url` gives it."""
+    return settings.ollama_url(_context())
 
 
 class CustomBuildProvider(MemoryProvider):
@@ -86,7 +95,11 @@ class CustomBuildProvider(MemoryProvider):
     def handle_tool_call(self, tool_name: str, args: dict[str, object], **kwargs: object) -> str:
         """The tool's answer as JSON. Raises ValueError for a tool this provider does not offer."""
         if tool_name == tool.SCHEMA["name"]:
-            return json.dumps(tool.store_fact(args, session_id=self._session_id, read_settings=_read_settings))
+            return json.dumps(
+                tool.store_fact(
+                    args, session_id=self._session_id, read_settings=_read_settings, read_ollama_url=_read_ollama_url
+                )
+            )
         if tool_name == tool.SEARCH_SCHEMA["name"]:
             return json.dumps(tool.search_memory(args, session_id=self._session_id, read_settings=_read_settings))
         raise ValueError(f"custom_build offers no tool named {tool_name!r}")

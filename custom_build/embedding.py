@@ -1,4 +1,5 @@
-"""Embedding through one model on an Ollama: the build it serves, and a vector for each text.
+"""Embedding through one model on an Ollama: the build it serves, a vector for each text, and the
+vector a store may keep.
 
 Every failure is raised with its catalog code, and with a message that holds nothing that was sent, no
 address and nothing the Ollama answered: a caller records the code and answers with it. There is no
@@ -10,6 +11,9 @@ import json
 import sys
 import urllib.request
 from typing import ClassVar, Final, cast
+
+import psycopg
+from psycopg.rows import TupleRow
 
 from . import failures
 
@@ -89,6 +93,31 @@ def embed(url: str, texts: list[str], *, timeout: float) -> list[list[float]]:
             raise Mismatch(f"the Ollama answered with a vector that is not {DIMENSIONS} numbers long")
         vectors.append(cast(list[float], vector))
     return vectors
+
+
+def for_store(conn: psycopg.Connection[TupleRow], url: str, text: str, *, timeout: float) -> tuple[list[float], str]:
+    """The vector of `text` and the build that made it, for a fact about to be written through `conn`.
+
+    A store keeps one build's vectors, because another build's cannot be compared with them. The store's
+    build is the one its facts record: a store with no fact, or none that has a vector, holds no build
+    yet. The Ollama is asked for its build before the vector and after it, so each call makes three
+    requests, each bounded by `timeout` as `embed` says.
+
+    Raises Mismatch when the store holds a vector from a build other than the Ollama's, before anything
+    is sent to be embedded, or when the Ollama's build is another one once the vector is made; and what
+    `build` and `embed` raise. Not caught: an error from the store.
+    """
+    served = build(url, timeout=timeout)
+    other = conn.execute(
+        "select embedding_model from memory.facts where embedding_model <> %s limit 1", (served,)
+    ).fetchone()
+    if other is not None:
+        raise Mismatch(f"the Ollama serves {served}; the store holds vectors from {other[0]}")
+    (vector,) = embed(url, [text], timeout=timeout)
+    # A model replaced while the vector was made: the vector is one build's or the other's.
+    if (now := build(url, timeout=timeout)) != served:
+        raise Mismatch(f"the Ollama's build changed from {served} to {now} while the vector was made")
+    return vector, served
 
 
 def _is_number(value: object) -> bool:
