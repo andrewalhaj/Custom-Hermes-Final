@@ -31,6 +31,7 @@ class Ollama:
     def __init__(self):
         self.models = [{"name": "qwen2.5:14b", "digest": "0" * 64}, {"name": embedding.MODEL, "digest": DIGEST}]
         self.answer = "vectors"
+        self.redirect = None  # (status, another server's address), to answer an embed call with a redirect
         self.sent = []
         outer = self
 
@@ -66,10 +67,18 @@ class Ollama:
                     # Python reads these as numbers, and no vector column takes them.
                     "not finite": (200, json.dumps({"embeddings": [[float("nan")] * size for _ in texts]}).encode()),
                     "infinite": (200, json.dumps({"embeddings": [[float("inf")] * size for _ in texts]}).encode()),
+                    # A whole number too large for a float: JSON has no limit on one's size.
+                    "oversize integer": (200, json.dumps({"embeddings": [[1 << 2000] * size for _ in texts]}).encode()),
                     "no embeddings": (200, b"{}"),
                     "not json": (200, b"<html>bad gateway</html>"),
                     "error": (500, json.dumps({"error": f"could not embed {texts[0]}"}).encode()),
                 }
+                if outer.redirect:
+                    self.send_response(outer.redirect[0])
+                    self.send_header("Location", outer.redirect[1] + self.path)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return None
                 if outer.answer == "slow":
                     time.sleep(1.5)
                     return self.reply(200, json.dumps({"embeddings": vectors}).encode())
@@ -187,6 +196,7 @@ def assert_says_nothing(error, ollama, caplog):
         "not numbers",
         "not finite",
         "infinite",
+        "oversize integer",
         "no embeddings",
         "not json",
         "error",
@@ -200,6 +210,23 @@ def test_an_ollama_that_does_not_give_what_was_asked_for_is_unavailable(ollama, 
     with pytest.raises(embedding.Unavailable) as caught:
         embedding.embed(ollama.url, [TEXT, TEXT], timeout=2)
     assert caught.value.code == "embed.unavailable" and str(caught.value).startswith("embed.unavailable: ")
+    assert_says_nothing(caught.value, ollama, caplog)
+
+
+# 307 keeps the method and the body where a client follows it; 302 is followed as a request with no body.
+@pytest.mark.parametrize("status", [302, 307])
+def test_a_redirect_sends_no_text_to_another_address(ollama, caplog, status):
+    caplog.set_level(logging.DEBUG)
+    other = Ollama()
+    try:
+        ollama.redirect = (status, other.url)
+        with pytest.raises(embedding.Unavailable) as caught:
+            embedding.embed(ollama.url, [TEXT], timeout=2)
+    finally:
+        other.server.shutdown()
+        other.server.server_close()
+    # Whatever reached the other address carried no body, so none of the text.
+    assert all(body is None for _, body in other.sent) and len(ollama.sent) == 1
     assert_says_nothing(caught.value, ollama, caplog)
 
 
