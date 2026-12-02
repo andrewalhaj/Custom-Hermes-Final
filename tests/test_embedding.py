@@ -67,6 +67,14 @@ class Ollama:
                     return self.reply(200, json.dumps({"embeddings": vectors}).encode())
                 if outer.answer == "hangs up":
                     return self.connection.close()
+                if outer.answer == "cut off":
+                    # More promised than sent: the client's read ends short, which is not a socket error.
+                    self.send_response(200)
+                    self.send_header("Content-Length", "50000")
+                    self.end_headers()
+                    self.wfile.write(b'{"embeddings": [[0.0, ')
+                    self.wfile.flush()
+                    return self.connection.close()
                 return self.reply(*answers[outer.answer])
 
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -129,7 +137,8 @@ def assert_says_nothing(error, ollama, caplog):
 
 
 @pytest.mark.parametrize(
-    "answer", ["one vector too few", "not vectors", "not numbers", "no embeddings", "not json", "error", "hangs up"]
+    "answer",
+    ["one vector too few", "not vectors", "not numbers", "no embeddings", "not json", "error", "hangs up", "cut off"],
 )
 def test_an_ollama_that_does_not_give_what_was_asked_for_is_unavailable(ollama, caplog, answer):
     caplog.set_level(logging.DEBUG)
@@ -224,6 +233,10 @@ def test_the_ollama_is_this_machines_unless_a_setting_names_another(values, url)
         ({"ollama_url": "studio.example.test:11434"}, ["ollama_url"]),
         ({"ollama_url": "ftp://studio.example.test"}, ["ollama_url"]),
         ({"ollama_url": "http://"}, ["ollama_url"]),
+        ({"ollama_url": "http://studio.example.test:11434x"}, ["ollama_url"]),
+        ({"ollama_url": "http://studio.example.test:"}, ["ollama_url"]),
+        ({"ollama_url": "http://studio:example:11434"}, ["ollama_url"]),
+        ({"ollama_url": "http://studio.example.test:11434 "}, ["ollama_url"]),
         ({"ollama_url": ""}, ["ollama_url"]),
         ({"ollama_url": 11434}, ["ollama_url"]),
         ({"embedding": "hosted", "ollama_url": "studio.example.test"}, ["embedding", "ollama_url"]),
