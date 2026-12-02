@@ -24,7 +24,7 @@ OLLAMA_URL: Final = "ollama_url"
 OLLAMA_HERE: Final = "http://127.0.0.1:11434"
 # A host name or an IPv4 address, with a port of digits if it has one. An address the client could not
 # use would otherwise fail at every request and read as an Ollama that is down.
-_HTTP_ADDRESS: Final = re.compile(r"https?://[^/\s:]+(:\d{1,5})?(/\S*)?")
+_HTTP_ADDRESS: Final = re.compile(r"https?://[^/\s:?#]+(?::(\d{1,5}))?(/[^\s?#]*)?")
 
 
 class SettingsContext(Protocol):
@@ -90,15 +90,18 @@ def ollama_url(ctx: SettingsContext) -> str:
     """The address of the Ollama that embeds for this machine, with no trailing slash.
 
     `ctx` is as for `read`. OLLAMA_HERE unless the `ollama_url` setting names another, which has to be an
-    `http://` or `https://` address: a host name or an IPv4 address, and a port in digits if any. Raises Unusable, with code `config.missing` and the name of each
-    setting at fault, when `embedding` is set to anything but `local`, or `ollama_url` is set and is not
-    such an address. Whether an Ollama answers there is not checked.
+    `http://` or `https://` address: a host name or an IPv4 address, a port from 1 to 65535 if any, and
+    no query or fragment. Raises Unusable, with code `config.missing` and the name of each setting at
+    fault, when `embedding` is set to anything but `local`, or `ollama_url` is set and is not such an
+    address. Whether an Ollama answers there is not checked.
     """
     route, url = ctx.get_config(EMBEDDING), ctx.get_config(OLLAMA_URL)
     names: list[str] = []
     if route is not None and route != "local":
         names.append(f"plugins.entries.custom_build.settings.{EMBEDDING}")
-    if url is not None and not (isinstance(url, str) and _HTTP_ADDRESS.fullmatch(url)):
+    address = _HTTP_ADDRESS.fullmatch(url) if isinstance(url, str) else None
+    port: str | None = address.group(1) if address else None
+    if url is not None and (address is None or (port is not None and not 0 < int(port) < 65536)):
         names.append(f"plugins.entries.custom_build.settings.{OLLAMA_URL}")
     if names:
         raise Unusable("config.missing", names)
