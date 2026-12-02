@@ -20,6 +20,7 @@ import os
 import pathlib
 import subprocess
 
+import psycopg
 import pytest
 from agent.redact import register_redaction_patterns
 from agent.runtime_cwd import reset_session_cwd, set_session_cwd
@@ -27,7 +28,7 @@ from conftest import AGENT
 from test_eval_guides import SET, score
 
 import custom_build
-from custom_build import embedding, search, tool
+from custom_build import search, tool
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
@@ -64,11 +65,18 @@ def test_recall_over_the_guide_set(db, tmp_path):
     assert all(len(results) <= search.RESULTS == 5 for results in found.values())
 
     commit = subprocess.run(
-        ["git", "-C", str(ROOT), "rev-parse", "HEAD"], check=True, capture_output=True, text=True
+        # Marked "-dirty" when the working tree holds a change that is not committed, so that numbers
+        # are never put down to a commit that did not make them.
+        ["git", "-C", str(ROOT), "describe", "--always", "--dirty", "--abbrev=40"],
+        check=True,
+        capture_output=True,
+        text=True,
     ).stdout.strip()
+    with psycopg.connect(db["owner"], autocommit=True) as owner:
+        builds = [build for (build,) in owner.execute("select distinct embedding_model from memory.facts")]
     report = {
         "commit": commit,
-        "embedding": embedding.build(url, timeout=5),
+        "embedding": builds,  # as stored with the vectors
         "facts": len(stored),
         **score(SET["questions"], found),
     }

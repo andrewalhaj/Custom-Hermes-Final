@@ -60,7 +60,9 @@ def test_score_counts_a_hit_by_its_place_and_a_miss_as_nothing():
 
 def test_the_set_is_whole():
     facts = {fact["id"] for fact in SET["facts"]}
-    assert len(facts) == len(SET["facts"]) == 80 and len(SET["questions"]) == 45
+    assert len(facts) == len(SET["facts"]) == 80
+    kinds = [question["kind"] for question in SET["questions"]]
+    assert {kind: kinds.count(kind) for kind in KINDS} == {"shared": 15, "reworded": 20, "no_answer": 10}
     for question in SET["questions"]:
         assert question["kind"] in KINDS and set(question["answers"]) <= facts
         assert bool(question["answers"]) == (question["kind"] != "no_answer")
