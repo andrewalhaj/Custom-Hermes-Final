@@ -8,6 +8,10 @@ here; a run against a real Ollama is the maintainer's, recorded in the pull requ
 import http.server
 import json
 import logging
+import os
+import pathlib
+import subprocess
+import sys
 import threading
 import time
 
@@ -15,6 +19,7 @@ import pytest
 
 from custom_build import embedding, settings
 
+ROOT = pathlib.Path(__file__).resolve().parent.parent
 DIGEST = "df5bd2e3c74c" + "0" * 52
 TEXT = "The staging database runs Postgres 17."
 SETTING = "plugins.entries.custom_build.settings."
@@ -117,13 +122,27 @@ def test_each_text_gets_one_vector_of_the_models_size_in_order(ollama):
     assert body == {"model": "qwen3-embedding:4b", "input": [TEXT, "Andrew takes his coffee without sugar."]}
 
 
-def test_a_proxy_named_in_the_environment_is_not_used(ollama, monkeypatch):
-    # The request carries the text it embeds. A proxy that nothing listens on would fail it if it were used.
-    for name in ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"):
-        monkeypatch.setenv(name, "http://127.0.0.1:1")
-    monkeypatch.delenv("NO_PROXY", raising=False)
-    monkeypatch.delenv("no_proxy", raising=False)
-    assert len(embedding.embed(ollama.url, [TEXT], timeout=2)) == 1
+def test_a_proxy_named_in_the_environment_is_not_used(ollama):
+    # The request carries the text it embeds. A proxy that nothing listens on fails it if it is used.
+    # In a process of its own, because the proxy settings are read when the client is first imported:
+    # set any later, they would be ignored by a client that does use them, and prove nothing.
+    proxies = dict.fromkeys(
+        ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY"), "http://127.0.0.1:1"
+    )
+    kept = {name: value for name, value in os.environ.items() if name.lower() != "no_proxy"}
+    script = (
+        "import sys; from custom_build import embedding; print(len(embedding.embed(sys.argv[1], ['text'], timeout=2)))"
+    )
+    run = subprocess.run(
+        [sys.executable, "-c", script, ollama.url],
+        env=kept | proxies,
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert (run.returncode, run.stdout.strip()) == (0, "1"), run.stderr[-600:]
 
 
 # The failures: raised with their code, and with nothing that was sent or answered
