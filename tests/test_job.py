@@ -129,8 +129,8 @@ def test_a_job_whose_row_was_not_written_exits_non_zero(db, capsys):
     assert events(db) == []
 
 
-@pytest.mark.parametrize(("job", "status"), [(beat, 0), (crash, 1)])
-def test_the_wrapper_closes_the_connection_it_opened(db, monkeypatch, job, status):
+@pytest.mark.parametrize(("job", "expected"), [(beat, 0), (crash, 1)])
+def test_the_wrapper_closes_the_connection_it_opened(db, monkeypatch, job, expected):
     opened = []
     connect = failures.connect
 
@@ -139,7 +139,7 @@ def test_the_wrapper_closes_the_connection_it_opened(db, monkeypatch, job, statu
         return opened[-1], None
 
     monkeypatch.setattr(failures, "connect", keeping)
-    assert status("nightly", lambda: (AGENT, db["agent"]), job) == status
+    assert status("nightly", lambda: (AGENT, db["agent"]), job) == expected
     (conn,) = opened
     assert conn.closed
 

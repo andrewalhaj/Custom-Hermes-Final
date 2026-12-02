@@ -748,11 +748,13 @@ def test_the_failure_module_passes_with_its_wrapper_and_no_other_broad_handler(t
     script = step_script(HANDLER_STEP)
     module = (ROOT / FAILURE_MODULE).read_text(encoding="utf-8")
     assert refused_handlers(tmp_path / "as it is", script, module) == (0, [])
-    # The failing cases. Without its entry each wrapper is refused, and alone: so the module has the two
-    # handlers to admit and no other, and each entry is what admits its own.
-    for entry, name in ((BOUNDARY, "boundary.contain"), (JOB, "job")):
+    # The failing cases. Without its entry each wrapper is refused, and alone: so the module has their
+    # handlers to admit and no other, and each entry is what admits its own. The job wrapper has two: one
+    # around the job, and one around the recording of its crash.
+    for entry, name, handlers in ((BOUNDARY, "boundary.contain", 1), (JOB, "job", 2)):
         code, refused = refused_handlers(tmp_path / name, script.replace(f'"{entry}"', '"-"'), module)
-        assert code != 0 and len(refused) == 1 and refused[0].endswith(f" in {name}"), refused
+        assert code != 0 and len(refused) == handlers, refused
+        assert all(line.endswith(f" in {name}") for line in refused), refused
     # And a third broad handler in the same file is refused beside the wrappers.
     other = "\n\ndef other():\n    try:\n        x = 1\n    except Exception:\n        raise\n"
     code, refused = refused_handlers(tmp_path / "beside", script, module + other)

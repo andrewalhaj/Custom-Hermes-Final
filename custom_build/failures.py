@@ -413,23 +413,16 @@ def boundary(read_settings: ReadSettings, *, note: _R | None = None) -> Callable
     return wrap
 
 
-class _Crashed(Exception):
-    """A job raised. `where` is the sanitized diagnostic, which is all of the crash that is kept."""
-
-    def __init__(self, code: str, where: str) -> None:
-        super().__init__(code)
-        self.code, self.where = code, where
-
-
-def job(name: str, read_settings: ReadSettings, run: Callable[[psycopg.Connection[TupleRow], str], bool]) -> int:
-    """The job wrapper: run a scheduled job on a host and return the exit status for its process, 0 or 1.
+def job(name: str, read_settings: ReadSettings, run: Callable[[psycopg.Connection[TupleRow], str], bool]) -> None:
+    """The job wrapper: run a scheduled job on a host, and end the process with status 1 when it fails.
 
     `run(conn, machine_name)` is the job, called `name` in what is recorded and printed. `conn` is a
     connection as `connect` gives it, which the wrapper opens and closes. `run` returns whether the row
     of the job's own event was written. `read_settings` is as for `boundary`.
 
-    Returns 0 when `run` returned True, and prints nothing. Returns 1 in each case below, after printing
-    one line to stderr, "custom-build <name> failed: <what>", for whoever the scheduler alerts:
+    Returns when `run` returned True, and prints nothing. In each case below it prints one line to
+    stderr, "custom-build <name> failed: <what>", for whoever the scheduler alerts, and raises
+    SystemExit(1):
     - the settings are unusable (settings.Unusable): <what> is `config.missing` and each setting at
       fault. The job does not run. There is no machine to record under, so one `events.write_failed`
       line is logged at ERROR, with no source, that names `config.missing` as lost and the settings;
@@ -438,46 +431,45 @@ def job(name: str, read_settings: ReadSettings, run: Callable[[psycopg.Connectio
     - `run` raises an Exception of any type: <what> is "unhandled and job.failed". Both are recorded as
       failed under the machine's name, each with the job's name in its detail and the sanitized
       diagnostic as its reason: the exception's type and its stack locations, never its message. A
-      transaction the job left open is rolled back first, so that the two rows are committed;
+      transaction the job left open is rolled back first, so that the two rows are committed. When
+      recording raises an Exception of any type, a caller's bug among them, one `events.write_failed`
+      line is logged at ERROR instead, with no source, that names `unhandled` as lost, the type of the
+      error that stopped it, and the diagnostic, which is then not redacted and still holds the type and
+      the locations only;
     - `run` returned False: <what> is `events.write_failed`, which the helper logged.
-
-    Raises what recording a crash raises: a store that fails as the job's transaction is rolled back, or
-    whatever `record` raises. The crash is then not recorded, and the process ends on that error.
     """
+
+    def stop(what: str) -> SystemExit:
+        print(f"custom-build {name} failed: {what}", file=sys.stderr)
+        return SystemExit(1)
+
     try:
         machine_name, database_url = read_settings()
     except settings.Unusable as unusable:
         # The error's text names the settings at fault and never holds a value.
         _lost("events.write_failed", "config.missing", None, str(unusable), unusable)
-        print(f"custom-build {name} failed: {unusable}", file=sys.stderr)
-        return 1
-    conn, code = connect(machine_name, database_url)
-    if conn is None:
-        print(f"custom-build {name} failed: {code}", file=sys.stderr)
-        return 1
-    codes: tuple[str, ...] = ()
-    where, written = "", False
+        raise stop(str(unusable)) from unusable
+    opened = connect(machine_name, database_url)
+    if opened[0] is None:
+        raise stop(opened[1])
+    conn = opened[0]
     try:
         try:
+            written = run(conn, machine_name)
+        except Exception as exc:
+            where = type(exc).__name__  # what the fallback line says if the diagnostic cannot be built
             try:
-                written = run(conn, machine_name)
-            except Exception as exc:
-                raise _Crashed("unhandled", _locations(exc)) from exc
-        except _Crashed as crash:
-            # Noted here and recorded below, outside both handlers: an error raised in either would carry
-            # the job's exception as its context, and the traceback that ends the process would print its
-            # message.
-            codes, where = (crash.code, "job.failed"), crash.where
-        if codes:
-            if not conn.closed:
-                conn.rollback()
-            for crashed in codes:
-                record(conn, crashed, "failed", source=machine_name, reason=where, detail={"job": name})
-            print(f"custom-build {name} failed: unhandled and job.failed", file=sys.stderr)
-            return 1
+                where = _locations(exc)
+                if not conn.closed:
+                    conn.rollback()
+                for crashed in ("unhandled", "job.failed"):
+                    record(conn, crashed, "failed", source=machine_name, reason=where, detail={"job": name})
+            except Exception as broken:
+                # The recorder must not replace the crash it was recording.
+                _lost("events.write_failed", "unhandled", None, f"recording raised; the crash was: {where}", broken)
+                raise stop("unhandled and job.failed") from broken
+            raise stop("unhandled and job.failed") from exc
     finally:
         conn.close()
     if not written:
-        print(f"custom-build {name} failed: events.write_failed", file=sys.stderr)
-        return 1
-    return 0
+        raise stop("events.write_failed")

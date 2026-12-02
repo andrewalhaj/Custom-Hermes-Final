@@ -102,10 +102,10 @@ def _add_subcommands(parser: argparse.ArgumentParser) -> None:
     commands.add_parser("heartbeat", help="Record this host's heartbeat")
 
 
-def _run_command(args: argparse.Namespace) -> int:
-    """The exit status of `hermes custom-build <subcommand>`: Hermes exits with a return that is not 0."""
+def _run_command(args: argparse.Namespace) -> None:
+    """Run `hermes custom-build <subcommand>`. A job that fails ends the process, as `failures.job` says."""
     # The heartbeat is the only subcommand, and the parser requires one.
-    return failures.job("heartbeat", _read_settings, _beat)
+    failures.job("heartbeat", _read_settings, _beat)
 
 
 class RegisterContext(Protocol):
@@ -120,7 +120,7 @@ class RegisterContext(Protocol):
         name: str,
         help: str,
         setup_fn: Callable[[argparse.ArgumentParser], None],
-        handler_fn: Callable[[argparse.Namespace], int],
+        handler_fn: Callable[[argparse.Namespace], None],
     ) -> object: ...
 
 
