@@ -96,6 +96,7 @@ class Ollama:
         self.models = [{"name": "qwen2.5:14b", "digest": "0" * 64}, {"name": embedding.MODEL, "digest": DIGEST}]
         self.answer = "vectors"
         self.redirect = None  # (status, another server's address), to answer an embed call with a redirect
+        self.replaced_by = None  # the digest the model has once the next embed call has reached this server
         self.sent = []
         outer = self
 
@@ -119,6 +120,8 @@ class Ollama:
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 outer.sent.append((self.path, body))
+                if outer.replaced_by:
+                    outer.models = [{"name": embedding.MODEL, "digest": outer.replaced_by}]
                 texts = body["input"]
                 size = 3 if outer.answer == "short vectors" else embedding.DIMENSIONS
                 vectors = [[float(index)] * size for index, _ in enumerate(texts)]

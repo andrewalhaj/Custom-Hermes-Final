@@ -87,7 +87,8 @@ def test_workflow_runs_on_pull_requests_and_main():
     assert python["with"]["python-version"] == "3.14"
 
 
-POSTGRES_IMAGE = "postgres:17.11@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f"
+# Postgres 17 with pgvector, which the migrations turn on for the facts' vectors.
+POSTGRES_IMAGE = "pgvector/pgvector:0.8.7-pg17@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd"
 
 
 def test_tests_get_a_throwaway_postgres_17_to_apply_the_migrations_to():
