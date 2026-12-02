@@ -56,7 +56,7 @@ with work in it.
 |---|---|---|
 | 1. Deployment values | The settings module can read `<machine-name>` from the profile's `config.yaml` (#87); the memory provider reads it to name the machine when it records a crash (#103). It can read the `embedding` and `ollama_url` settings too (#146) | No host sets any of them. The plugin reads none of the others yet, and nothing reads `<model-digest>`: the build is read from the Ollama, and checking it against the store's is slice 6, part B |
 | 2. Where it runs | Nothing | No host runs this repository's build |
-| 3. Machine setup | Nothing | All of it, including a login in `memory_agent` for each agent host. No plugin release of this repository has been installed and tested (item 6) |
+| 3. Machine setup | Of item 1: the build reaches an Ollama directly, never through a proxy, and the `ollama_url` setting names one on another machine (#146) | The rest, including the check of the Ollama's build against the store's, and a login in `memory_agent` for each agent host. No plugin release of this repository has been installed and tested (item 6) |
 | 4. Scheduled jobs | `pg_cron` is installed on the Supabase project, with no job scheduled. Retention's function is in migration `0003`, run under no `pg_cron` yet (#84) | All of them: retention's `pg_cron` job, which a maintainer schedules once `0003` is applied (#88); the report, the job-health check and the heartbeat (#69). The report of the write gate's "always" answers, with the write gate |
 | 5. Upgrading Hermes | Hermes v0.23.1 pinned in CI from its own lock file (#61) | Nothing until the next Hermes version |
 | 6. Plugins from outside this repository | Nothing | Nothing is installed anywhere yet |

@@ -40,7 +40,8 @@ def build(url: str, *, timeout: float) -> str:
     """The build of the model that the Ollama at `url` serves, as it is stored with each of its vectors:
     `<model>@sha256:<digest>`, from the Ollama's list of models.
 
-    Raises Unavailable when the Ollama cannot be asked within `timeout` seconds or does not list the model.
+    Raises Unavailable when the Ollama cannot be asked or does not list the model. `timeout` is as for
+    `embed`.
     """
     answer = _ask(url, "/api/tags", None, timeout=timeout)
     # The casts in this module each follow an `isinstance` that proves a container and says nothing of
@@ -58,9 +59,14 @@ def build(url: str, *, timeout: float) -> str:
 def embed(url: str, texts: list[str], *, timeout: float) -> list[list[float]]:
     """One vector of DIMENSIONS numbers for each of `texts`, in their order, from the Ollama at `url`.
 
-    Raises Unavailable when the Ollama cannot be asked within `timeout` seconds, or does not answer with
-    one vector of numbers for each text; Mismatch when a vector is not DIMENSIONS numbers long, which is
-    another model's answer.
+    The texts are sent as they are given, to wherever `url` is, which may be another machine: a caller
+    redacts them first. Each connect and each read waits at most `timeout` seconds. Looking the host's
+    name up is not bounded, and neither is an answer that keeps arriving slowly, so a caller that
+    cannot wait bounds the whole call itself.
+
+    Raises Unavailable when the Ollama cannot be asked, or does not answer with one vector of numbers
+    for each text; Mismatch when a vector is not DIMENSIONS numbers long, which is another model's
+    answer.
     """
     answer = _ask(url, "/api/embed", {"model": MODEL, "input": texts}, timeout=timeout)
     given = cast(dict[str, object], answer).get("embeddings") if isinstance(answer, dict) else None
