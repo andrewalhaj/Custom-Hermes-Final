@@ -700,18 +700,20 @@ def test_handler_check(tmp_path, label, files, expect):
 
 FAILURE_MODULE = "custom_build/failures.py"
 BOUNDARY = f"{FAILURE_MODULE}:boundary.contain"  # the function that holds the boundary wrapper's handler
+JOB = f"{FAILURE_MODULE}:job"  # the job wrapper is one function, which holds its own handler
 
 
-def test_the_allow_list_admits_only_the_boundary_wrapper_by_its_qualified_name(tmp_path):
+def test_the_allow_list_admits_only_the_two_wrappers_by_their_qualified_names(tmp_path):
     # The boundary wrapper wraps each function Hermes calls (ARCHITECTURE.md section 2), so it is a decorator
     # with the handler in an inner function; a method of the same name in a class is not the wrapper.
     script = step_script(HANDLER_STEP)
-    assert f'ALLOWED = {{"{BOUNDARY}"}}' in script  # the job wrapper joins it when it is written
+    assert f'ALLOWED = {{"{BOUNDARY}", "{JOB}"}}' in script
     decorator = (
         "def boundary(fn):\n    def contain(*a):\n        try:\n            return fn(*a)\n"
         "        except BaseException:\n            raise\n    return contain\n"
     )
-    check(tmp_path, script, {FAILURE_MODULE: decorator}, None)
+    job = "def job(run):\n    try:\n        run()\n    except Exception:\n        return 1\n    return 0\n"
+    check(tmp_path, script, {FAILURE_MODULE: decorator + job}, None)
     method = "class Other:\n    def boundary(self):\n        try:\n            x = 1\n        except Exception:\n            raise\n"
     check(
         tmp_path / "method",
@@ -719,10 +721,19 @@ def test_the_allow_list_admits_only_the_boundary_wrapper_by_its_qualified_name(t
         {FAILURE_MODULE: decorator + method},
         f"broad handler outside the wrappers: {FAILURE_MODULE}:12 in Other.boundary",
     )
+    nested = (
+        "def outer():\n    def job():\n        try:\n            x = 1\n        except Exception:\n            raise\n"
+    )
+    check(
+        tmp_path / "nested",
+        script,
+        {FAILURE_MODULE: decorator + nested},  # a function of the job wrapper's name inside another is not it
+        f"broad handler outside the wrappers: {FAILURE_MODULE}:12 in outer.job",
+    )
     check(
         tmp_path / "elsewhere",
         script,
-        {"custom_build/other.py": decorator},  # the same name in another file is not it
+        {"custom_build/other.py": decorator + job},  # the same names in another file are not them
         "broad handler outside the wrappers: custom_build/other.py:5 in boundary.contain",
     )
 
@@ -737,11 +748,14 @@ def test_the_failure_module_passes_with_its_wrapper_and_no_other_broad_handler(t
     script = step_script(HANDLER_STEP)
     module = (ROOT / FAILURE_MODULE).read_text(encoding="utf-8")
     assert refused_handlers(tmp_path / "as it is", script, module) == (0, [])
-    # The failing cases. Without its entry the wrapper is refused, and it is the module's only broad handler:
-    # so the module has one to admit, and the entry is what admits it.
-    code, refused = refused_handlers(tmp_path / "unnamed", script.replace(f'"{BOUNDARY}"', ""), module)
-    assert code != 0 and len(refused) == 1 and refused[0].endswith(" in boundary.contain"), refused
-    # And a second broad handler in the same file is refused beside the wrapper.
+    # The failing cases. Without its entry each wrapper is refused, and alone: so the module has their
+    # handlers to admit and no other, and each entry is what admits its own. The job wrapper has two: one
+    # around the job, and one around the recording of its crash.
+    for entry, name, handlers in ((BOUNDARY, "boundary.contain", 1), (JOB, "job", 2)):
+        code, refused = refused_handlers(tmp_path / name, script.replace(f'"{entry}"', '"-"'), module)
+        assert code != 0 and len(refused) == handlers, refused
+        assert all(line.endswith(f" in {name}") for line in refused), refused
+    # And a third broad handler in the same file is refused beside the wrappers.
     other = "\n\ndef other():\n    try:\n        x = 1\n    except Exception:\n        raise\n"
     code, refused = refused_handlers(tmp_path / "beside", script, module + other)
     assert code != 0 and len(refused) == 1 and refused[0].endswith(" in other"), refused

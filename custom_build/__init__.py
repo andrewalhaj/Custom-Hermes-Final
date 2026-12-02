@@ -5,14 +5,18 @@ one, from `memory.provider`. Both hand Hermes the key formats its redactor does 
 provider never writes without them; only the provider load registers the provider. The package also
 holds the failure module (`failures`), the settings (`settings`), the project key (`project`), the
 two tools (`tool`), the filter on a stored fact (`write_path`), the search (`search`) and automatic
-recall (`recall`).
+recall (`recall`). The ordinary load also registers the `hermes custom-build` command, which scheduled
+jobs run under.
 """
 
+import argparse
 import json
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from typing import Final, Protocol
 
+import psycopg
 from agent.memory_provider import MemoryProvider
+from psycopg.rows import TupleRow
 
 from . import failures, recall, settings, tool
 
@@ -88,12 +92,36 @@ class CustomBuildProvider(MemoryProvider):
         raise ValueError(f"custom_build offers no tool named {tool_name!r}")
 
 
+def _beat(conn: psycopg.Connection[TupleRow], machine_name: str) -> bool:
+    """The heartbeat: one `host.heartbeat` event under the machine's name. Whether its row was written."""
+    return failures.record(conn, "host.heartbeat", "ok", source=machine_name)
+
+
+def _add_subcommands(parser: argparse.ArgumentParser) -> None:
+    commands = parser.add_subparsers(dest="custom_build_command", required=True)
+    commands.add_parser("heartbeat", help="Record this host's heartbeat")
+
+
+def _run_command(args: argparse.Namespace) -> None:
+    """Run `hermes custom-build <subcommand>`. A job that fails ends the process, as `failures.job` says."""
+    # The heartbeat is the only subcommand, and the parser requires one.
+    failures.job("heartbeat", _read_settings, _beat)
+
+
 class RegisterContext(Protocol):
     """What `register` uses of the context Hermes passes it, under either load."""
 
     def register_redaction_patterns(self, patterns: Iterable[str]) -> object: ...
 
     def register_memory_provider(self, provider: MemoryProvider) -> None: ...
+
+    def register_cli_command(
+        self,
+        name: str,
+        help: str,
+        setup_fn: Callable[[argparse.ArgumentParser], None],
+        handler_fn: Callable[[argparse.Namespace], None],
+    ) -> object: ...
 
 
 def register(ctx: RegisterContext) -> None:
@@ -103,3 +131,5 @@ def register(ctx: RegisterContext) -> None:
     # ordinary load's context would build the plugin's state store as a side effect.
     if not hasattr(type(ctx), "state"):
         ctx.register_memory_provider(CustomBuildProvider())
+    else:
+        ctx.register_cli_command("custom-build", "The custom build's commands", _add_subcommands, _run_command)

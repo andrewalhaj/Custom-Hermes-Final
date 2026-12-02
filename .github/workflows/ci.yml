@@ -177,7 +177,7 @@ jobs:
           # or `logging.config` imported by name, none of which ruff sees.
           python - <<'PY'
           import ast, subprocess, sys
-          ALLOWED = {"custom_build/failures.py:boundary.contain"}   # "path.py:qualified.name" of the boundary wrapper; the job wrapper joins it when it is written
+          ALLOWED = {"custom_build/failures.py:boundary.contain", "custom_build/failures.py:job"}   # "path.py:qualified.name" of the function that holds each wrapper's handler
           def broad(t, names):   # nothing (bare), or one of `names`, by any path, alone or in a tuple
               if isinstance(t, ast.Tuple):
                   return any(broad(e, names) for e in t.elts)

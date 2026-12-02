@@ -2,15 +2,16 @@
 (ARCHITECTURE.md sections 2, 6.1 and 7).
 
 Every event is logged as one JSON line and written to memory.events with the same fields, through
-`record`. `boundary` wraps each method Hermes calls on the memory provider; the job wrapper is not
-written yet. tests/test_failures.py holds the catalog to the table in ARCHITECTURE.md 6.1,
+`record`. `boundary` wraps each method Hermes calls on the memory provider, and `job` runs each
+scheduled job on a host. tests/test_failures.py holds the catalog to the table in ARCHITECTURE.md 6.1,
 tests/test_record.py drives each handler in the helper to the code it emits, and tests/test_boundary.py
-does the same for the wrapper.
+and tests/test_job.py do the same for the two wrappers.
 """
 
 import functools
 import json
 import logging
+import sys
 import traceback
 from collections.abc import Callable
 from typing import Final, Literal, ParamSpec, TypeVar, cast, get_args, overload
@@ -410,3 +411,71 @@ def boundary(read_settings: ReadSettings, *, note: _R | None = None) -> Callable
         return wrapped
 
     return wrap
+
+
+def job(name: str, read_settings: ReadSettings, run: Callable[[psycopg.Connection[TupleRow], str], bool]) -> None:
+    """The job wrapper: run a scheduled job on a host, and end the process with status 1 when it fails.
+
+    `run(conn, machine_name)` is the job, called `name` in what is recorded and printed. `conn` is a
+    connection as `connect` gives it, which the wrapper opens and closes. `run` returns whether the row
+    of the job's own event was written. `read_settings` is as for `boundary`.
+
+    Returns when `run` returned True, and prints nothing. In each case below it prints one line to
+    stderr, "custom-build <name> failed: <what>", for whoever the scheduler alerts, and raises
+    SystemExit(1):
+    - the settings are unusable (settings.Unusable): <what> is `config.missing` and each setting at
+      fault. The job does not run. There is no machine to record under, so one `events.write_failed`
+      line is logged at ERROR, with no source, that names `config.missing` as lost and the settings;
+    - the store cannot be opened: <what> is `db.auth` or `db.unreachable`, which `connect` recorded. The
+      job does not run;
+    - `run` raises an Exception of any type: <what> is "unhandled and job.failed". Both are recorded as
+      failed under the machine's name, each with the job's name in its detail and the sanitized
+      diagnostic as its reason: the exception's type and its stack locations, never its message. A
+      transaction the job left open is rolled back first, so that the two rows are committed. When
+      recording raises an Exception of any type, a caller's bug among them, one `events.write_failed`
+      line is logged at ERROR instead, with no source, that names `unhandled` as lost, the type of the
+      error that stopped it, and the diagnostic, which is then not redacted and still holds the type and
+      the locations only;
+    - `run` returned False: <what> is `events.write_failed`, which the helper logged.
+
+    Anything else that `read_settings` or `connect` raises is not caught: the process ends on that
+    error's traceback, before the job has started, with nothing recorded.
+    """
+
+    def stop(what: str) -> SystemExit:
+        print(f"custom-build {name} failed: {what}", file=sys.stderr)
+        return SystemExit(1)
+
+    try:
+        machine_name, database_url = read_settings()
+    except settings.Unusable as unusable:
+        # The error's text names the settings at fault and never holds a value.
+        _lost("events.write_failed", "config.missing", None, str(unusable), unusable)
+        raise stop(str(unusable)) from unusable
+    opened = connect(machine_name, database_url)
+    if opened[0] is None:
+        raise stop(opened[1])
+    conn = opened[0]
+    try:
+        try:
+            written = run(conn, machine_name)
+        except Exception as exc:
+            where = type(exc).__name__  # what the fallback line says if the diagnostic cannot be built
+            try:
+                where = _locations(exc)
+                if not conn.closed:
+                    conn.rollback()
+                # Redacted here too, so that a redactor that cannot be imported reaches the handler below,
+                # which keeps the diagnostic; the helper would log the loss without it.
+                reason = redact(where)
+                for crashed in ("unhandled", "job.failed"):
+                    record(conn, crashed, "failed", source=machine_name, reason=reason, detail={"job": name})
+            except Exception as broken:
+                # The recorder must not replace the crash it was recording.
+                _lost("events.write_failed", "unhandled", None, f"recording raised; the crash was: {where}", broken)
+                raise stop("unhandled and job.failed") from broken
+            raise stop("unhandled and job.failed") from exc
+    finally:
+        conn.close()
+    if not written:
+        raise stop("events.write_failed")
