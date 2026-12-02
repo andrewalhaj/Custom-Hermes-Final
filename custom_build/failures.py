@@ -437,6 +437,9 @@ def job(name: str, read_settings: ReadSettings, run: Callable[[psycopg.Connectio
       error that stopped it, and the diagnostic, which is then not redacted and still holds the type and
       the locations only;
     - `run` returned False: <what> is `events.write_failed`, which the helper logged.
+
+    Anything else that `read_settings` or `connect` raises is not caught: the process ends on that
+    error's traceback, before the job has started, with nothing recorded.
     """
 
     def stop(what: str) -> SystemExit:
@@ -462,8 +465,11 @@ def job(name: str, read_settings: ReadSettings, run: Callable[[psycopg.Connectio
                 where = _locations(exc)
                 if not conn.closed:
                     conn.rollback()
+                # Redacted here too, so that a redactor that cannot be imported reaches the handler below,
+                # which keeps the diagnostic; the helper would log the loss without it.
+                reason = redact(where)
                 for crashed in ("unhandled", "job.failed"):
-                    record(conn, crashed, "failed", source=machine_name, reason=where, detail={"job": name})
+                    record(conn, crashed, "failed", source=machine_name, reason=reason, detail={"job": name})
             except Exception as broken:
                 # The recorder must not replace the crash it was recording.
                 _lost("events.write_failed", "unhandled", None, f"recording raised; the crash was: {where}", broken)
