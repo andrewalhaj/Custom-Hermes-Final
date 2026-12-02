@@ -24,7 +24,7 @@ OLLAMA_URL: Final = "ollama_url"
 OLLAMA_HERE: Final = "http://127.0.0.1:11434"
 # A host name or an IPv4 address, with a port of digits if it has one. An address the client could not
 # use would otherwise fail at every request and read as an Ollama that is down.
-_HTTP_ADDRESS: Final = re.compile(r"https?://[^/\s:?#]+(?::(\d{1,5}))?(/[^\s?#]*)?")
+_HTTP_ADDRESS: Final = re.compile(r"https?://[^/\s:?#@]+(?::([0-9]{1,5}))?(/[^\s?#]*)?")
 
 
 class SettingsContext(Protocol):
@@ -91,7 +91,7 @@ def ollama_url(ctx: SettingsContext) -> str:
 
     `ctx` is as for `read`. OLLAMA_HERE unless the `ollama_url` setting names another, which has to be an
     `http://` or `https://` address: a host name or an IPv4 address, a port from 1 to 65535 if any, and
-    no query or fragment. Raises Unusable, with code `config.missing` and the name of each setting at
+    no sign-in, query or fragment. Raises Unusable, with code `config.missing` and the name of each setting at
     fault, when `embedding` is set to anything but `local`, or `ollama_url` is set and is not such an
     address. Whether an Ollama answers there is not checked.
     """
