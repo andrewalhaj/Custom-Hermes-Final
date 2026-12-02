@@ -11,6 +11,8 @@ import math
 import urllib.request
 from typing import ClassVar, Final, cast
 
+from . import failures
+
 MODEL: Final = "qwen3-embedding:4b"
 # The size of the model's vectors, which the store's column and its index are made for.
 DIMENSIONS: Final = 2560
@@ -60,19 +62,22 @@ def build(url: str, *, timeout: float) -> str:
 def embed(url: str, texts: list[str], *, timeout: float) -> list[list[float]]:
     """One vector of DIMENSIONS numbers for each of `texts`, in their order, from the Ollama at `url`.
 
-    The texts are sent as they are given, to wherever `url` is, which may be another machine: a caller
-    redacts them first. Each connect and each read waits at most `timeout` seconds. Looking the host's
+    The texts go to wherever `url` is, which may be another machine, so each goes through the forced
+    redaction first, as `failures.redact` gives it: the vector is of the text with its secrets masked,
+    which is also how a fact is stored. Each connect and each read waits at most `timeout` seconds. Looking the host's
     name up is not bounded, and neither is an answer that keeps arriving slowly, so a caller that
     cannot wait bounds the whole call itself.
 
     Raises Unavailable when the Ollama cannot be asked, or does not answer with one vector of finite
     numbers for each text, as when a text is longer than the model takes; Mismatch when a vector is not
     DIMENSIONS numbers long, which is another model's answer; ValueError, before anything is sent, when
-    `url` is not an `http://` or `https://` address.
+    `url` is not an `http://` or `https://` address. An ImportError when Hermes's redactor cannot be
+    imported is not caught, and nothing is sent.
     """
     # Without `truncate` off, Ollama embeds the start of a text longer than the model takes and answers
     # as if it had embedded all of it.
-    answer = _ask(url, "/api/embed", {"model": MODEL, "input": texts, "truncate": False}, timeout=timeout)
+    masked = [failures.redact(text) for text in texts]
+    answer = _ask(url, "/api/embed", {"model": MODEL, "input": masked, "truncate": False}, timeout=timeout)
     given = cast(dict[str, object], answer).get("embeddings") if isinstance(answer, dict) else None
     if not isinstance(given, list) or len(cast(list[object], given)) != len(texts):
         raise Unavailable("the Ollama did not answer with one vector for each text")
