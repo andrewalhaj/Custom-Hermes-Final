@@ -366,6 +366,27 @@ def test_a_store_lost_while_the_search_waits_is_answered_and_recorded_as_db_unre
     assert [line["code"] for _, line in lines()] == ["db.unreachable", "events.write_failed"]
 
 
+def test_a_search_the_store_cancels_once_the_build_is_checked_is_recorded_as_recall_timeout(db, lines, monkeypatch):
+    # The cases above stop at the first statement that waits on the store, which is the check of its build.
+    def cancelled(conn, query, vector, project):
+        conn.execute("select set_config('statement_timeout', '50', false)")
+        conn.execute("select pg_sleep(5)")
+
+    monkeypatch.setattr(search, "facts", cancelled)
+    assert find(db) == {"error": "recall.timeout"}
+    assert events(db) == [(AGENT, "recall.timeout", "failed", "s1")]
+
+
+def test_a_store_lost_once_the_build_is_checked_is_recorded_as_db_unreachable(db, lines, monkeypatch):
+    def lost(conn, query, vector, project):
+        conn.close()
+        conn.execute("select 1")
+
+    monkeypatch.setattr(search, "facts", lost)
+    assert find(db) == {"error": "db.unreachable"}
+    assert [line["code"] for _, line in lines()] == ["db.unreachable", "events.write_failed"]
+
+
 def test_a_failure_the_store_answers_with_is_a_crash_and_not_a_lost_connection(db, lines, monkeypatch):
     def failing(conn, query, vector, project):
         raise psycopg.OperationalError("the store answered, with a failure nobody expects here")

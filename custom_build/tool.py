@@ -247,24 +247,38 @@ def _search(
 ) -> list[search.Found] | str:
     """What the search found, or the code of why it found nothing, recorded first."""
     try:
-        # For every statement on this connection, which is closed after the search: the check of the
-        # store's build waits on the store as the search does, and has the same time to.
-        conn.execute("select set_config('statement_timeout', %s, false)", (str(search.DEADLINE_MS),))
-        vector, _ = embedding.for_store(conn, url, query[:QUERY_CHARS], timeout=EMBED_SECONDS)
-        return search.facts(conn, query, vector, key)
+        vector = _query_vector(conn, url, query[:QUERY_CHARS])
     # The messages of both hold a build's name at most: nothing of the query, and no address.
     except embedding.Unavailable as exc:
         return _failed(conn, "embed.unavailable", str(exc), machine_name, key, session_id)["error"]
     except embedding.Mismatch as exc:
         return _failed(conn, "embed.model_mismatch", str(exc), machine_name, key, session_id)["error"]
     except psycopg.errors.QueryCanceled:
+        # The store did not say in time which build it holds. The connection lives on, as below.
+        return _failed(conn, "recall.timeout", None, machine_name, key, session_id)["error"]
+    except psycopg.OperationalError:
+        if not conn.closed:  # the store answered with a failure that is not expected here
+            raise
+        return _failed(None, "db.unreachable", None, machine_name, key, session_id)["error"]
+    try:
+        return search.facts(conn, query, vector, key)
+    except psycopg.errors.QueryCanceled:
         # The statement was cancelled and the connection lives on, so the event is written through it.
         # A cancel by an operator, or by a shorter limit the store sets for the role, reads the same.
-        failures.record(conn, "recall.timeout", "failed", source=machine_name, project=key, session_id=session_id)
-        return "recall.timeout"
+        return _failed(conn, "recall.timeout", None, machine_name, key, session_id)["error"]
     except psycopg.OperationalError:
         if not conn.closed:  # the store answered with a failure that is not expected here
             raise
         # The connection is gone, so the event has nothing to be written through.
-        failures.record(None, "db.unreachable", "failed", source=machine_name, project=key, session_id=session_id)
-        return "db.unreachable"
+        return _failed(None, "db.unreachable", None, machine_name, key, session_id)["error"]
+
+
+def _query_vector(conn: psycopg.Connection[TupleRow], url: str, text: str) -> list[float]:
+    """The vector of a query's `text`, as `embedding.for_store` gives it and raises for it.
+
+    The store's time limit for a search is set for every statement on `conn` first, so that the check
+    of the store's build waits on the store no longer than the search may. `conn` is the search's own,
+    closed after it.
+    """
+    conn.execute("select set_config('statement_timeout', %s, false)", (str(search.DEADLINE_MS),))
+    return embedding.for_store(conn, url, text, timeout=EMBED_SECONDS)[0]
