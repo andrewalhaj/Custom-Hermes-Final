@@ -19,8 +19,9 @@ def load(path: pathlib.Path) -> tuple[int, tuple[re.Pattern[str], ...], float, i
     Raises ValueError, with a message that begins "write_path.toml: " and says what is wrong, when
     `min_length` is not a whole number above 0, `narration` is not a list of at least one pattern,
     each of them text that is not empty, `supersede.similarity` is not a number above 0 and at most 1,
-    or `supersede.short_chars` is not a whole number above 0. Not caught: the OSError of a file that cannot be read,
-    tomllib's error for one that is not TOML, and `re.error` for a pattern that does not compile.
+    or `supersede.short_chars` is not a whole number above 0. Not caught: the OSError of a file that
+    cannot be read, tomllib's error for one that is not TOML, and `re.error` for a pattern that does not
+    compile.
     """
     config = tomllib.loads(path.read_text(encoding="utf-8"))
     min_length: object = config.get("min_length")

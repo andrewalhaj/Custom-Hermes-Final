@@ -1,9 +1,10 @@
 """The two tools the provider offers: one stores a fact on purpose, one searches the stored facts.
 
 `store_fact` answers one of three ways, so that a failure never reads as a stored fact or as a refusal:
-`{"stored": id}`, with `"superseded": id` beside it when the new fact replaced a stored one; `{"refused": why}`, for a text the filter turns away or an argument the model got wrong;
-`{"error": code}`, for a failure the tool expects, which is recorded under that code first. A stored
-fact has its vector and the build that made it: a fact that cannot be embedded is not stored.
+`{"stored": id}`, with `"superseded": id` beside it when the new fact replaced a stored one;
+`{"refused": why}`, for a text the filter turns away or an argument the model got wrong; `{"error": code}`,
+for a failure the tool expects, which is recorded under that code first. A stored fact has its vector and
+the build that made it: a fact that cannot be embedded is not stored.
 `search_memory` answers `{"results": [...]}`, empty when there is nothing to find, or `{"error": ...}` with a reason
 in words for a query the model got wrong, or with the code of a failure, recorded first. `find` is the
 search under it, which automatic recall uses too.
@@ -140,15 +141,19 @@ def _failed(
     return {"error": code}
 
 
-# The live fact of a project that holds a text. The expression is the one the `body_hash` column is made
-# with: the two must stay the same, or a text the store holds is stored again.
+# The live fact that holds a text, among the facts of one project or of none. The expression is the one the
+# `body_hash` column is made with: the two must stay the same, or a text the store holds is stored again.
+# The project is compared with `=` or `is null`, which the index over live facts' hashes serves; `is not
+# distinct from` would be one statement and leave the index its second column only.
 _HELD: Final = r"""
 select id::text from memory.facts
-where superseded_by is null and project is not distinct from %s
+where superseded_by is null and {project}
   and body_hash = md5(lower(btrim(regexp_replace(%s, '\s+', ' ', 'g'))))
 order by created_at
 limit 1
 """
+_HELD_IN_PROJECT: Final = _HELD.format(project="project = %s")
+_HELD_IN_NO_PROJECT: Final = _HELD.format(project="project is null")
 
 
 def _store(
@@ -213,7 +218,9 @@ def _write(
     supersede the same fact. Raises what psycopg raises; nothing is written then.
     """
     with conn.transaction():
-        held = conn.execute(_HELD, (key, body)).fetchone()
+        held = (
+            conn.execute(_HELD_IN_NO_PROJECT, (body,)) if key is None else conn.execute(_HELD_IN_PROJECT, (key, body))
+        ).fetchone()
         if held is not None:
             same: str = held[0]
             return {"stored": same}
