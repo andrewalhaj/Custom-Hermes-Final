@@ -11,16 +11,18 @@ alter table memory.facts
   -- Made by the store, so that every fact has one whichever build wrote it: the text with its case
   -- folded and its whitespace collapsed. MD5, because a generated column takes only functions whose
   -- result can never change; it finds identical text and guards nothing.
+  -- Collapsed first and trimmed after: trimming takes spaces only, and a text can end in a newline.
   add column body_hash text generated always as
-    (md5(lower(regexp_replace(btrim(body), '\s+', ' ', 'g')))) stored,
+    (md5(lower(btrim(regexp_replace(body, '\s+', ' ', 'g'))))) stored,
   add column superseded_by uuid references memory.facts (id);   -- the fact that replaced this one
 
 -- Not unique: a build without the identical-text check may still store one text twice.
 create index facts_live_hash_idx on memory.facts (project, body_hash) where superseded_by is null;
 
--- The table's change above and this index come before the functions on purpose: they load pgvector's
--- library, which defines hnsw.iterative_scan, and until the library is loaded in this session a role
--- that is not a superuser may not set that parameter on a function.
+-- The table's change above, which rebuilds the index the vectors already have, and this index come
+-- before the functions on purpose: either loads pgvector's library, which defines
+-- hnsw.iterative_scan, and until the library is loaded in this session a role that is not a superuser
+-- may not set that parameter on a function.
 create index facts_live_embedding_idx on memory.facts using hnsw (embedding halfvec_cosine_ops)
   where superseded_by is null;
 
@@ -99,7 +101,10 @@ $function$;
 
 -- The one live fact nearest a vector, among the facts of exactly `query_project`: of that project, or
 -- of no project when it is null. A new fact is compared with what its own project holds, which is
--- narrower than what a session reads. No row when the project has no live fact with a vector.
+-- narrower than what a session reads. No row when the project has no live fact with a vector, or when
+-- the scan gave up before it reached one: pgvector stops after hnsw.max_scan_tuples rows, 20,000 unless
+-- the store sets another, so a project's only fact behind more nearer facts of other projects than
+-- that is not found.
 create function memory.nearest_fact(
   query_embedding public.halfvec(2560),
   query_project text
