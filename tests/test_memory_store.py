@@ -129,7 +129,9 @@ def test_the_search_by_meaning_finds_a_fact_in_scope_behind_many_nearer_ones_out
             (AGENT, at(0.8), BUILD),
         )
         conn.execute("analyze memory.facts")
-        conn.execute("set enable_seqscan = off")  # a table this small is otherwise read whole, without the index
+        # The vector index alone: a table this small is otherwise read whole, or by project, and sorted.
+        for way in ("seqscan", "bitmapscan", "sort"):
+            conn.execute(f"set enable_{way} = off")
         found = conn.execute(
             "select body, by_meaning from memory.search_facts(%s, 'nothing', null, 15, 20)", (at(0),)
         ).fetchall()

@@ -1,0 +1,231 @@
+"""What the store holds for a fact's lifecycle: the hash of its text, the pointer to the fact that replaced
+it, the indexes over live facts, and the two functions that read them.
+
+Run against the throwaway Postgres of the store tests, with every migration applied. A live fact is one
+that no other has superseded.
+"""
+
+import math
+
+import psycopg
+import pytest
+from conftest import AGENT
+from psycopg import sql
+
+BUILD = "a-model@sha256:" + "0" * 64
+STAGING = "The staging database runs Postgres 17."
+SEARCH = "(%s, 'postgres', null, 15, 20)"
+NEAREST = "select id::text, body, similarity from memory.nearest_fact(%s, %s)"
+
+
+def at(angle):
+    """A vector at `angle` from `at(0)`, all of them in one plane, so that each has near neighbours."""
+    return str([math.cos(angle), math.sin(angle)] + [0.0] * 2558)
+
+
+def keep(conn, body, *, project=None, angle=None):
+    """Store one fact as the connection's login, and return its id. With `angle`, it has that vector."""
+    return conn.execute(
+        "insert into memory.facts (body, basis, project, source, embedding, embedding_model)"
+        " values (%s, 'user_stated', %s, %s, %s, %s) returning id::text",
+        (body, project, AGENT, None if angle is None else at(angle), None if angle is None else BUILD),
+    ).fetchone()[0]
+
+
+def only_the_vector_index(conn):
+    """Leave the planner the vector index alone for the nearest rows. On a table this small it otherwise
+    reads every row, or the rows of one project, and sorts them, which is exact and tests nothing of the
+    index's scan."""
+    for way in ("seqscan", "bitmapscan", "sort"):
+        conn.execute(f"set enable_{way} = off")
+
+
+def outsider_of(db):
+    return psycopg.conninfo.conninfo_to_dict(db["outsider"])["user"]
+
+
+# The hash of a fact's text
+
+
+def test_texts_that_differ_in_case_and_spacing_alone_have_one_hash(db):
+    with psycopg.connect(db["agent"]) as conn:
+        same = [
+            keep(conn, STAGING),
+            keep(conn, "  the STAGING   database runs\npostgres 17. "),
+            keep(conn, "\t" + STAGING + "\n"),  # whitespace at the ends that is not a space
+        ]
+        other = keep(conn, "The staging database runs Postgres 16.")
+        hashes = dict(conn.execute("select id::text, body_hash from memory.facts").fetchall())
+    assert hashes[same[0]] == hashes[same[1]] == hashes[same[2]] != hashes[other]
+    assert all(len(value) == 32 for value in hashes.values())
+
+
+def test_the_store_makes_the_hash_and_no_login_writes_it(db):
+    with psycopg.connect(db["agent"]) as conn, pytest.raises(psycopg.errors.GeneratedAlways):
+        conn.execute(
+            "insert into memory.facts (body, basis, source, body_hash) values (%s, 'user_stated', %s, 'mine')",
+            (STAGING, AGENT),
+        )
+
+
+def test_the_same_text_can_still_be_stored_twice_as_a_plugin_without_the_check_does(db):
+    with psycopg.connect(db["agent"]) as conn:
+        assert keep(conn, STAGING) != keep(conn, STAGING)
+
+
+def test_live_facts_have_an_index_by_project_and_hash_that_is_not_unique(db):
+    with psycopg.connect(db["owner"]) as conn:
+        (definition,) = conn.execute(
+            "select indexdef from pg_indexes where schemaname = 'memory' and indexname = 'facts_live_hash_idx'"
+        ).fetchone()
+    assert definition.startswith("CREATE INDEX ") and "(project, body_hash)" in definition
+    assert definition.endswith("WHERE (superseded_by IS NULL)")
+
+
+# The pointer to the fact that replaced this one
+
+
+def test_a_machines_login_may_point_a_fact_at_its_replacement_and_change_nothing_else(db):
+    with psycopg.connect(db["agent"], autocommit=True) as conn:
+        old, new = keep(conn, STAGING), keep(conn, "The staging database runs Postgres 18.")
+        conn.execute("update memory.facts set superseded_by = %s where id = %s", (new, old))
+        assert conn.execute("select superseded_by::text from memory.facts where id = %s", (old,)).fetchone() == (new,)
+        for column, value in (("body", "Another text."), ("basis", "tool_observed"), ("embedding_model", BUILD)):
+            statement = sql.SQL("update memory.facts set {} = %s where id = %s").format(sql.Identifier(column))
+            with pytest.raises(psycopg.errors.InsufficientPrivilege):
+                conn.execute(statement, (value, new))
+
+
+def test_a_fact_is_superseded_only_by_a_fact_that_exists(db):
+    with psycopg.connect(db["agent"]) as conn:
+        old = keep(conn, STAGING)
+        with pytest.raises(psycopg.errors.ForeignKeyViolation):
+            conn.execute(
+                "update memory.facts set superseded_by = '00000000-0000-0000-0000-000000000000' where id = %s", (old,)
+            )
+
+
+def test_a_login_outside_the_group_supersedes_nothing(db):
+    with psycopg.connect(db["agent"], autocommit=True) as conn:
+        old, new = keep(conn, STAGING), keep(conn, "The staging database runs Postgres 18.")
+    with psycopg.connect(db["owner"], autocommit=True) as owner:
+        # The outsider gets into the schema, so that it is the table that refuses.
+        owner.execute(sql.SQL("grant usage on schema memory to {}").format(sql.Identifier(outsider_of(db))))
+    with psycopg.connect(db["outsider"]) as conn, pytest.raises(psycopg.errors.InsufficientPrivilege) as refused:
+        conn.execute("update memory.facts set superseded_by = %s where id = %s", (new, old))
+    assert "table facts" in str(refused.value)
+
+
+# The search over live facts
+
+
+def found(conn, function, vector=None):
+    return sorted(body for (body,) in conn.execute(f"select body from memory.{function}" + SEARCH, (vector or at(0),)))
+
+
+def test_the_search_over_live_facts_leaves_a_superseded_fact_out_and_the_earlier_search_does_not(db):
+    newer = "The staging database runs Postgres 18."
+    with psycopg.connect(db["agent"], autocommit=True) as conn:
+        old, new = keep(conn, STAGING, angle=0.1), keep(conn, newer, angle=0.2)
+        assert found(conn, "search_live_facts") == found(conn, "search_facts") == sorted([STAGING, newer])
+        conn.execute("update memory.facts set superseded_by = %s where id = %s", (new, old))
+        assert found(conn, "search_live_facts") == [newer]
+        # The function a plugin from before this migration calls answers as it did.
+        assert found(conn, "search_facts") == sorted([STAGING, newer])
+
+
+def test_the_search_over_live_facts_gives_what_the_earlier_search_gives(db):
+    with psycopg.connect(db["agent"], autocommit=True) as conn:
+        keep(conn, STAGING, angle=0.3)
+        keep(conn, "Andrew takes his coffee without sugar.", angle=0.1)
+        keep(conn, "Postgres needs a restart after a change to shared_buffers.")
+        rows = "select body, basis, created_at, by_meaning, by_words, score from memory.{}" + SEARCH
+        live = conn.execute(rows.format("search_live_facts"), (at(0),)).fetchall()
+        assert live == conn.execute(rows.format("search_facts"), (at(0),)).fetchall() and len(live) == 3
+
+
+def test_the_vectors_of_live_facts_have_an_index_of_their_own(db):
+    with psycopg.connect(db["owner"]) as conn:
+        (definition,) = conn.execute(
+            "select indexdef from pg_indexes where schemaname = 'memory' and indexname = 'facts_live_embedding_idx'"
+        ).fetchone()
+    assert "USING hnsw (embedding halfvec_cosine_ops)" in definition
+    assert definition.endswith("WHERE (superseded_by IS NULL)")
+
+
+def test_the_search_over_live_facts_finds_one_in_scope_behind_many_nearer_ones_out_of_it(db):
+    # Through the index, whose scan gives up after its nearest 40 unless the function tells it to go on.
+    with psycopg.connect(db["owner"], autocommit=True) as conn:
+        for number in range(1, 61):
+            keep(conn, f"Fact {number} of another project.", project="another-project", angle=number / 100)
+        keep(conn, "The one fact with no project.", angle=0.8)
+        conn.execute("analyze memory.facts")
+        only_the_vector_index(conn)
+        rows = conn.execute(
+            "select body, by_meaning from memory.search_live_facts(%s, 'nothing', null, 15, 20)", (at(0),)
+        ).fetchall()
+    assert rows == [("The one fact with no project.", 1)]
+
+
+# The one nearest fact, for the write path
+
+
+def test_the_nearest_fact_is_the_nearest_live_one_of_exactly_the_project_asked_for(db):
+    with psycopg.connect(db["agent"], autocommit=True) as conn:
+        keep(conn, "Nearer, and another project's.", project="another-project", angle=0.01)
+        keep(conn, "Nearer, and no project's.", angle=0.02)
+        replaced = keep(conn, "Nearer, and superseded.", project="this-project", angle=0.03)
+        mine = keep(conn, "The nearest live fact of this project.", project="this-project", angle=0.2)
+        keep(conn, "Further, in this project.", project="this-project", angle=0.5)
+        keep(conn, "No vector, in this project.", project="this-project")
+        conn.execute("update memory.facts set superseded_by = %s where id = %s", (mine, replaced))
+        ((found_id, body, similarity),) = conn.execute(NEAREST, (at(0), "this-project")).fetchall()
+        assert (found_id, body) == (mine, "The nearest live fact of this project.")
+        assert similarity == pytest.approx(math.cos(0.2), abs=1e-3)
+        # A fact with no project is compared with the facts that have none, and with no others.
+        ((_, body, _),) = conn.execute(NEAREST, (at(0), None)).fetchall()
+        assert body == "Nearer, and no project's."
+
+
+def test_a_project_with_no_fact_that_has_a_vector_has_no_nearest_fact(db):
+    with psycopg.connect(db["agent"], autocommit=True) as conn:
+        keep(conn, "No vector, in this project.", project="this-project")
+        keep(conn, "Another project's.", project="another-project", angle=0.1)
+        assert conn.execute(NEAREST, (at(0), "this-project")).fetchall() == []
+
+
+def test_the_nearest_fact_is_found_behind_many_nearer_ones_of_another_project(db):
+    # Through the index, with the scan told to go on in the true order of distance: the write path acts
+    # on the one row it is given, so it has to be the nearest.
+    with psycopg.connect(db["owner"], autocommit=True) as conn:
+        for number in range(1, 61):
+            keep(conn, f"Fact {number} of another project.", project="another-project", angle=number / 100)
+        keep(conn, "Further, in this project.", project="this-project", angle=0.9)
+        keep(conn, "The nearest of this project.", project="this-project", angle=0.8)
+        conn.execute("analyze memory.facts")
+        only_the_vector_index(conn)
+        ((_, body, _),) = conn.execute(NEAREST, (at(0), "this-project")).fetchall()
+    assert body == "The nearest of this project."
+
+
+# Who may run the two functions
+
+
+@pytest.mark.parametrize(
+    ("function", "call"),
+    [
+        ("search_live_facts", "select count(*) from memory.search_live_facts" + SEARCH),
+        ("nearest_fact", "select count(*) from memory.nearest_fact(%s, null)"),
+    ],
+)
+def test_a_machines_login_may_run_each_function_and_no_other_login_may(db, function, call):
+    with psycopg.connect(db["owner"], autocommit=True) as owner:
+        # The outsider gets everything short of the function itself, so that it is the function that refuses.
+        owner.execute(sql.SQL("grant usage on schema memory to {}").format(sql.Identifier(outsider_of(db))))
+        assert owner.execute("select prosecdef from pg_proc where proname = %s", (function,)).fetchall() == [(False,)]
+    with psycopg.connect(db["agent"]) as conn:
+        keep(conn, STAGING, angle=0.1)
+        assert conn.execute(call, (at(0),)).fetchone() == (1,)
+    with psycopg.connect(db["outsider"]) as conn, pytest.raises(psycopg.errors.InsufficientPrivilege) as refused:
+        conn.execute(call, (at(0),))
+    assert f"function {function}" in str(refused.value)

@@ -19,7 +19,7 @@ import psycopg
 import psycopg.conninfo
 import pytest
 from agent.runtime_cwd import reset_session_cwd, set_session_cwd
-from conftest import AGENT, DIGEST
+from conftest import AGENT, DIGEST, MIGRATIONS
 
 import custom_build
 from custom_build import embedding, failures, settings, tool, write_path
@@ -174,6 +174,30 @@ def test_a_fact_joins_a_store_that_holds_its_build_or_facts_with_no_vector(db):
 def test_the_surrounding_whitespace_is_not_stored(db):
     assert set(store(db, {"fact": f"  {FACT}\n", "basis": "user_stated"})) == {"stored"}
     assert facts(db)[0][0] == FACT
+
+
+# The newest migration, on a store the plugin already writes to
+
+
+def test_the_tools_store_and_find_across_the_newest_migration(db_before_newest):
+    # A migration reaches the store before any host's plugin is updated, so the plugin as it is has to
+    # go on working against the store on both sides of it, as a machine's login.
+    db = db_before_newest
+    before = store(db)
+    assert set(before) == {"stored"}
+    with psycopg.connect(db["owner"], autocommit=True) as owner:
+        owner.execute(MIGRATIONS[-1].read_text(encoding="utf-8"))
+        (level,) = owner.execute("select level from memory.schema_level").fetchone()
+    assert level == len(MIGRATIONS)
+    after = store(db, {"fact": "The staging database was moved to Postgres 18.", "basis": "tool_observed"})
+    assert set(after) == {"stored"}
+    found = tool.search_memory(
+        {"query": "staging database"},
+        session_id="s1",
+        read_settings=lambda: (AGENT, db["agent"]),
+        read_ollama_url=lambda: OLLAMA["url"],
+    )
+    assert {result["id"] for result in found["results"]} == {before["stored"], after["stored"]}
 
 
 # What is refused: the model's misuse, or a text not worth keeping. No code, and nothing recorded.
