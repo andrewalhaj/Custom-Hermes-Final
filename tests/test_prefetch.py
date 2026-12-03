@@ -322,11 +322,14 @@ def manager():
     return made
 
 
-def test_hermes_gets_the_notes_from_the_provider(db, monkeypatch):
+def test_hermes_gets_the_notes_from_the_provider(db, monkeypatch, model):
     keep(db, STAGING)
     monkeypatch.setattr(custom_build, "_read_settings", lambda: (AGENT, db["agent"]))
+    # The stand-in, and not whatever Ollama the machine the tests run on may have.
+    monkeypatch.setattr(custom_build, "_read_ollama_url", lambda: model.url)
     given = manager().prefetch_all("which postgres runs staging?", session_id="s1")
     assert recall.HEADER in given and STAGING in given
+    assert [path for path, _ in model.sent] == ["/api/tags", "/api/embed", "/api/tags"]
 
 
 def test_hermes_gets_the_failure_note_from_a_provider_with_no_settings(lines):
