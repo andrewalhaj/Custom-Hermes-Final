@@ -1,4 +1,5 @@
 -- 0006: the facts search, one function, and the index its search by meaning reads (issue #161).
+-- It needs pgvector 0.8.0 or later, for hnsw.iterative_scan.
 -- ARCHITECTURE.md section 3.4: the facts of the session's scope, by meaning and by words, each a ranked
 -- list of at most `pool` rows, fused by reciprocal rank with the constant `k`. A session in a project
 -- reads its own facts and those with no project; a session with no project, whose `query_project` is
@@ -9,11 +10,10 @@
 
 -- Over every fact that has a vector. The columns that make a fact live arrive later, with an index over
 -- live rows in place of this one.
+-- It comes before the function on purpose: building it loads pgvector's library, which defines
+-- hnsw.iterative_scan, and until the library is loaded in this session a role that is not a superuser
+-- may not set that parameter on the function.
 create index facts_embedding_idx on memory.facts using hnsw (embedding halfvec_cosine_ops);
-
--- pgvector's library defines hnsw.iterative_scan. Until the library is loaded in this session, a role
--- that is not a superuser may not set the parameter on the function below; using the type loads it.
-select '[0]'::public.halfvec;
 
 create function memory.search_facts(
   query_embedding public.halfvec(2560),
