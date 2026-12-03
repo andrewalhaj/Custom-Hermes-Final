@@ -47,6 +47,17 @@ def _drop_roles(admin, names):
 @pytest.fixture
 def db():
     """Connection strings for the database's owner, an agent login and a login outside every group."""
+    yield from _database(MIGRATIONS)
+
+
+@pytest.fixture
+def db_before_newest():
+    """As `db`, with every migration but the newest applied: the store a plugin runs against in the time
+    before the newest one reaches it."""
+    yield from _database(MIGRATIONS[:-1])
+
+
+def _database(migrations):
     url = os.environ.get("TEST_DATABASE_URL")
     if not url:
         pytest.fail("TEST_DATABASE_URL is not set: these tests need a Postgres 17 superuser connection")
@@ -65,7 +76,7 @@ def db():
         admin.execute(sql.SQL("create database {}").format(sql.Identifier(name)))
         try:
             with psycopg.connect(dsn(), autocommit=True) as owner:
-                for migration in MIGRATIONS:
+                for migration in migrations:
                     owner.execute(migration.read_text(encoding="utf-8"))
                 owner.execute(
                     sql.SQL("create role {} login password {} in role memory_agent").format(
