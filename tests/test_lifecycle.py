@@ -32,6 +32,14 @@ def keep(conn, body, *, project=None, angle=None):
     ).fetchone()[0]
 
 
+def only_the_vector_index(conn):
+    """Leave the planner the vector index alone for the nearest rows. On a table this small it otherwise
+    reads every row, or the rows of one project, and sorts them, which is exact and tests nothing of the
+    index's scan."""
+    for way in ("seqscan", "bitmapscan", "sort"):
+        conn.execute(f"set enable_{way} = off")
+
+
 def outsider_of(db):
     return psycopg.conninfo.conninfo_to_dict(db["outsider"])["user"]
 
@@ -144,7 +152,7 @@ def test_the_search_over_live_facts_finds_one_in_scope_behind_many_nearer_ones_o
             keep(conn, f"Fact {number} of another project.", project="another-project", angle=number / 100)
         keep(conn, "The one fact with no project.", angle=0.8)
         conn.execute("analyze memory.facts")
-        conn.execute("set enable_seqscan = off")  # a table this small is otherwise read whole, without the index
+        only_the_vector_index(conn)
         rows = conn.execute(
             "select body, by_meaning from memory.search_live_facts(%s, 'nothing', null, 15, 20)", (at(0),)
         ).fetchall()
@@ -187,7 +195,7 @@ def test_the_nearest_fact_is_found_behind_many_nearer_ones_of_another_project(db
         keep(conn, "Further, in this project.", project="this-project", angle=0.9)
         keep(conn, "The nearest of this project.", project="this-project", angle=0.8)
         conn.execute("analyze memory.facts")
-        conn.execute("set enable_seqscan = off")
+        only_the_vector_index(conn)
         ((_, body, _),) = conn.execute(NEAREST, (at(0), "this-project")).fetchall()
     assert body == "The nearest of this project."
 
