@@ -1,6 +1,6 @@
--- 0006: the facts search, one function, and the index its search by meaning reads (issue #161).
+-- 0006: the facts search, one function, and the index its search by meaning reads.
 -- It needs pgvector 0.8.0 or later, for hnsw.iterative_scan.
--- ARCHITECTURE.md section 3.4: the facts of the session's scope, by meaning and by words, each a ranked
+-- The function gives the facts of the session's scope, by meaning and by words, each a ranked
 -- list of at most `pool` rows, fused by reciprocal rank with the constant `k`. A session in a project
 -- reads its own facts and those with no project; a session with no project, whose `query_project` is
 -- null, reads only those with none, because a comparison with null is never true.
