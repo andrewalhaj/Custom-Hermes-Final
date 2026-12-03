@@ -29,6 +29,7 @@
 
 /tests/*
 !/tests/*.py
+!/tests/eval_guides.json
 
 /scripts/*
 !/scripts/*.py
