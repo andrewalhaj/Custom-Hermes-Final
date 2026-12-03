@@ -85,8 +85,8 @@ def store_fact(
 
     Anything else is not caught: settings.Unusable from `read_settings` or `read_ollama_url`, what
     `project.current` raises for a workspace it cannot key, an ImportError when Hermes's redactor cannot be
-    imported, and any other error from the store, such as a missing table or a statement it cancels. Nothing is stored in
-    any of those cases.
+    imported, and any other error from the store, such as a missing table or a statement it cancels.
+    Nothing is stored in any of those cases.
     """
     fact, basis = args.get("fact"), args.get("basis")
     if not isinstance(fact, str):
@@ -210,18 +210,17 @@ def find(
 
     A list, as `search.facts` gives it. A code, as text, after it is recorded as failed under the
     machine's name: `db.auth` or `db.unreachable` when the store cannot be opened; `embed.unavailable`
-    when the Ollama cannot give its build or a vector for the query's first QUERY_CHARS characters, each
-    connect and each read given EMBED_SECONDS; `embed.model_mismatch` when that vector is not the
-    model's size, or the store holds vectors from another build; `db.unreachable` when the connection
+    or `embed.model_mismatch` when `embedding.for_store` raises it for the query's first QUERY_CHARS
+    characters, each connect and each read given EMBED_SECONDS; `db.unreachable` when the connection
     is lost during the search; `recall.timeout` when the store cancels the search at its deadline. There
     is no search by words alone when the query cannot be embedded. The query is redacted before it is
     sent anywhere, and the connection is closed before returning. The deadline is the store's own: a
     store, an Ollama or a network that stops answering altogether is not bounded here, and a caller that
     cannot wait bounds it itself.
 
-    Anything else is not caught: settings.Unusable from `read_settings` or `read_ollama_url`, what `project.current` raises
-    for a workspace it cannot key, an ImportError when Hermes's redactor cannot be imported, and any
-    other error from the store, such as a missing column.
+    Anything else is not caught: settings.Unusable from `read_settings` or `read_ollama_url`, what
+    `project.current` raises for a workspace it cannot key, an ImportError when Hermes's redactor cannot be
+    imported, and any other error from the store, such as a missing column.
     """
     # Redacted like everything sent to the store. Stored facts are redacted too, so no match is lost.
     query = failures.redact(query)
@@ -248,21 +247,16 @@ def _search(
 ) -> list[search.Found] | str:
     """What the search found, or the code of why it found nothing, recorded first."""
     try:
-        build = embedding.build(url, timeout=EMBED_SECONDS)
-        (vector,) = embedding.embed(url, [query[:QUERY_CHARS]], timeout=EMBED_SECONDS)
+        # For every statement on this connection, which is closed after the search: the check of the
+        # store's build waits on the store as the search does, and has the same time to.
+        conn.execute("select set_config('statement_timeout', %s, false)", (str(search.DEADLINE_MS),))
+        vector, _ = embedding.for_store(conn, url, query[:QUERY_CHARS], timeout=EMBED_SECONDS)
+        return search.facts(conn, query, vector, key)
     # The messages of both hold a build's name at most: nothing of the query, and no address.
     except embedding.Unavailable as exc:
-        _failed(conn, "embed.unavailable", str(exc), machine_name, key, session_id)
-        return "embed.unavailable"
+        return _failed(conn, "embed.unavailable", str(exc), machine_name, key, session_id)["error"]
     except embedding.Mismatch as exc:
-        _failed(conn, "embed.model_mismatch", str(exc), machine_name, key, session_id)
-        return "embed.model_mismatch"
-    try:
-        return search.facts(conn, query, vector, build, key)
-    except embedding.Mismatch as exc:
-        # Raised inside the search's transaction, which is over by now, so the event can be written.
-        _failed(conn, "embed.model_mismatch", str(exc), machine_name, key, session_id)
-        return "embed.model_mismatch"
+        return _failed(conn, "embed.model_mismatch", str(exc), machine_name, key, session_id)["error"]
     except psycopg.errors.QueryCanceled:
         # The statement was cancelled and the connection lives on, so the event is written through it.
         # A cancel by an operator, or by a shorter limit the store sets for the role, reads the same.

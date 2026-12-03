@@ -96,7 +96,8 @@ def embed(url: str, texts: list[str], *, timeout: float) -> list[list[float]]:
 
 
 def for_store(conn: psycopg.Connection[TupleRow], url: str, text: str, *, timeout: float) -> tuple[list[float], str]:
-    """The vector of `text` and the build that made it, for a fact about to be written through `conn`.
+    """The vector of `text` and the build that made it, for a fact about to be written through `conn`, or
+    for a query about to be searched through it.
 
     A store keeps one build's vectors, because another build's cannot be compared with them. The store's
     build is the one its facts record: a store with no fact, or none that has a vector, holds no build
