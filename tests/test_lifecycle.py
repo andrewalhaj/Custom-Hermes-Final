@@ -49,10 +49,14 @@ def outsider_of(db):
 
 def test_texts_that_differ_in_case_and_spacing_alone_have_one_hash(db):
     with psycopg.connect(db["agent"]) as conn:
-        same = [keep(conn, STAGING), keep(conn, "  the STAGING   database runs\npostgres 17. ")]
+        same = [
+            keep(conn, STAGING),
+            keep(conn, "  the STAGING   database runs\npostgres 17. "),
+            keep(conn, "\t" + STAGING + "\n"),  # whitespace at the ends that is not a space
+        ]
         other = keep(conn, "The staging database runs Postgres 16.")
         hashes = dict(conn.execute("select id::text, body_hash from memory.facts").fetchall())
-    assert hashes[same[0]] == hashes[same[1]] != hashes[other]
+    assert hashes[same[0]] == hashes[same[1]] == hashes[same[2]] != hashes[other]
     assert all(len(value) == 32 for value in hashes.values())
 
 
@@ -104,8 +108,12 @@ def test_a_fact_is_superseded_only_by_a_fact_that_exists(db):
 def test_a_login_outside_the_group_supersedes_nothing(db):
     with psycopg.connect(db["agent"], autocommit=True) as conn:
         old, new = keep(conn, STAGING), keep(conn, "The staging database runs Postgres 18.")
-    with psycopg.connect(db["outsider"]) as conn, pytest.raises(psycopg.errors.InsufficientPrivilege):
+    with psycopg.connect(db["owner"], autocommit=True) as owner:
+        # The outsider gets into the schema, so that it is the table that refuses.
+        owner.execute(sql.SQL("grant usage on schema memory to {}").format(sql.Identifier(outsider_of(db))))
+    with psycopg.connect(db["outsider"]) as conn, pytest.raises(psycopg.errors.InsufficientPrivilege) as refused:
         conn.execute("update memory.facts set superseded_by = %s where id = %s", (new, old))
+    assert "table facts" in str(refused.value)
 
 
 # The search over live facts
