@@ -1,7 +1,7 @@
 """The two tools the provider offers: one stores a fact on purpose, one searches the stored facts.
 
 `store_fact` answers one of three ways, so that a failure never reads as a stored fact or as a refusal:
-`{"stored": id}`; `{"refused": why}`, for a text the filter turns away or an argument the model got wrong;
+`{"stored": id}`, with `"superseded": id` beside it when the new fact replaced a stored one; `{"refused": why}`, for a text the filter turns away or an argument the model got wrong;
 `{"error": code}`, for a failure the tool expects, which is recorded under that code first. A stored
 fact has its vector and the build that made it: a fact that cannot be embedded is not stored.
 `search_memory` answers `{"results": [...]}`, empty when there is nothing to find, or `{"error": ...}` with a reason
@@ -80,8 +80,10 @@ def store_fact(
     cannot be opened, `embed.unavailable` or `embed.model_mismatch` when `embedding.for_store` raises
     it for the text's first EMBED_CHARS characters, each connect and each read given EMBED_SECONDS,
     `db.unreachable` when the connection is lost during that or during the write, `db.query` when the
-    store refuses the write, by its row policy or for want of a grant. `{"stored": id}` with the new
-    row's id otherwise. The connection is closed before returning.
+    store refuses the write, by its row policy or for want of a grant. Otherwise what `_write` answers:
+    `{"stored": id}`, the id of the new row or of the live fact of this project that already holds the
+    text, and `"superseded": id` beside it when the new fact replaced a stored one. The connection is
+    closed before returning.
 
     Anything else is not caught: settings.Unusable from `read_settings` or `read_ollama_url`, what
     `project.current` raises for a workspace it cannot key, an ImportError when Hermes's redactor cannot be
@@ -120,7 +122,7 @@ def store_fact(
                 raise
             # Lost while the store was asked which build it holds, so the event has no connection either.
             return _failed(None, "db.unreachable", None, machine_name, key, session_id)
-        return _insert(conn, body, basis, key, machine_name, session_id, str(vector), build)
+        return _store(conn, body, basis, key, machine_name, session_id, str(vector), build)
     finally:
         conn.close()
 
@@ -138,7 +140,18 @@ def _failed(
     return {"error": code}
 
 
-def _insert(
+# The live fact of a project that holds a text. The expression is the one the `body_hash` column is made
+# with: the two must stay the same, or a text the store holds is stored again.
+_HELD: Final = r"""
+select id::text from memory.facts
+where superseded_by is null and project is not distinct from %s
+  and body_hash = md5(lower(btrim(regexp_replace(%s, '\s+', ' ', 'g'))))
+order by created_at
+limit 1
+"""
+
+
+def _store(
     conn: psycopg.Connection[TupleRow],
     body: str,
     basis: str,
@@ -148,16 +161,12 @@ def _insert(
     vector: str,
     build: str,
 ) -> dict[str, str]:
-    """Write the row and answer `{"stored": id}`, or record why not and answer `{"error": code}`.
+    """What `_write` answers, or `{"error": code}` after recording why the store did not take the fact.
 
     `vector` is the vector as text, which the column's type reads.
     """
     try:
-        row = conn.execute(
-            "insert into memory.facts (body, basis, project, source, session_id, embedding, embedding_model)"
-            " values (%s, %s, %s, %s, %s, %s, %s) returning id::text",
-            (body, basis, key, machine_name, session_id, vector, build),
-        ).fetchone()
+        return _write(conn, body, basis, key, machine_name, session_id, vector, build)
     except psycopg.OperationalError:
         if not conn.closed:  # the store answered: a cancelled or failed statement, which is not expected here
             raise
@@ -177,10 +186,62 @@ def _insert(
             reason=f"SQL state {exc.sqlstate}",
         )
         return {"error": "db.query"}
-    if row is None:
-        raise RuntimeError("the insert returned no row")
-    stored: str = row[0]
-    return {"stored": stored}
+
+
+def _write(
+    conn: psycopg.Connection[TupleRow],
+    body: str,
+    basis: str,
+    key: str | None,
+    machine_name: str,
+    session_id: str | None,
+    vector: str,
+    build: str,
+) -> dict[str, str]:
+    """Store one fact beside what its project already holds, in one transaction, and answer for it.
+
+    The project is exactly `key`: the facts with no project when it is None. Against that project's live facts:
+
+    - one holds the same text, case and spacing aside: nothing is written, and the answer is
+      `{"stored": id}` with that fact's id;
+    - the nearest in meaning is at `write_path.SUPERSEDE_SIMILARITY` or closer and both texts are
+      `write_path.SHORT_CHARS` characters or fewer: the new fact is written and the nearest is marked
+      as superseded by it, both or neither, and the answer is `{"stored": id, "superseded": id}`;
+    - otherwise the new fact is written beside them: `{"stored": id}`.
+
+    Two calls at the same moment do not see each other's fact, so each may store the same text or
+    supersede the same fact. Raises what psycopg raises; nothing is written then.
+    """
+    with conn.transaction():
+        held = conn.execute(_HELD, (key, body)).fetchone()
+        if held is not None:
+            same: str = held[0]
+            return {"stored": same}
+        nearest = conn.execute(
+            "select id::text, body, similarity from memory.nearest_fact(%s, %s)", (vector, key)
+        ).fetchone()
+        row = conn.execute(
+            "insert into memory.facts (body, basis, project, source, session_id, embedding, embedding_model)"
+            " values (%s, %s, %s, %s, %s, %s, %s) returning id::text",
+            (body, basis, key, machine_name, session_id, vector, build),
+        ).fetchone()
+        if row is None:
+            raise RuntimeError("the insert returned no row")
+        stored: str = row[0]
+        if nearest is None:
+            return {"stored": stored}
+        old, old_body, similarity = _nearest(nearest)
+        short = len(body) <= write_path.SHORT_CHARS and len(old_body) <= write_path.SHORT_CHARS
+        # A similarity that is not a number, as for a vector of zeros, is not at or above anything.
+        if not (short and similarity >= write_path.SUPERSEDE_SIMILARITY):
+            return {"stored": stored}
+        conn.execute("update memory.facts set superseded_by = %s where id = %s", (stored, old))
+        return {"stored": stored, "superseded": old}
+
+
+def _nearest(row: TupleRow) -> tuple[str, str, float]:
+    """The id, the text and the cosine similarity in a row of `memory.nearest_fact`."""
+    return row[0], row[1], row[2]
 
 
 def search_memory(
