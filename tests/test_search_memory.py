@@ -161,6 +161,15 @@ def test_a_fact_found_both_ways_comes_before_one_found_one_way(db, model):
     assert (second["fact"], second["by_meaning"], second["by_words"]) == (COFFEE, 1, None)
 
 
+def test_nearness_in_meaning_lifts_a_fact_over_one_that_matches_the_words_better(db, model):
+    keep(db, STAGING, vector=point({1: 1}), days_ago=1)
+    keep(db, RESTART)  # the newer of two equal matches, so first by words; it has no vector
+    model.vectors["postgres"] = point({1: 1})
+    first, second = find(db)["results"]
+    assert (first["fact"], first["by_meaning"], first["by_words"]) == (STAGING, 1, 2)
+    assert (second["fact"], second["by_meaning"], second["by_words"]) == (RESTART, None, 1)
+
+
 def test_the_search_by_meaning_reads_only_the_sessions_scope(db, model):
     keep(db, COFFEE, vector=point({1: 1}), project=OTHER)
     keep(db, STAGING, vector=point({2: 1}))
@@ -256,8 +265,11 @@ def test_a_session_with_no_project_reads_only_the_facts_with_no_project(db):
 
 
 @pytest.mark.parametrize("args", [{}, {"query": 17}, {"query": ""}, {"query": "  \n "}, {"query": ["postgres"]}])
-def test_a_query_that_is_missing_blank_or_not_text_is_answered_as_an_error_and_not_recorded(db, lines, args):
-    answer = tool.search_memory(args, session_id="s1", read_settings=lambda: (AGENT, db["agent"]))
+def test_a_query_that_is_missing_blank_or_not_text_is_answered_as_an_error_and_not_recorded(db, lines, model, args):
+    answer = tool.search_memory(
+        args, session_id="s1", read_settings=lambda: (AGENT, db["agent"]), read_ollama_url=lambda: OLLAMA["url"]
+    )
+    assert model.sent == []
     assert answer == {"error": "query must be text that is not blank"}
     assert lines() == []
 
