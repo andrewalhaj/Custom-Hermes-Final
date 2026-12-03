@@ -108,6 +108,11 @@ def test_a_machines_login_may_run_the_facts_search_and_no_other_login_may(db):
     assert "function search_facts" in str(refused.value)
 
 
+def test_the_facts_search_runs_with_its_callers_rights(db):
+    with psycopg.connect(db["owner"]) as conn:
+        assert conn.execute("select prosecdef from pg_proc where proname = 'search_facts'").fetchall() == [(False,)]
+
+
 def outsider_of(db):
     return psycopg.conninfo.conninfo_to_dict(db["outsider"])["user"]
 

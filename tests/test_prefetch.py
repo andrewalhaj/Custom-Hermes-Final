@@ -185,9 +185,9 @@ def test_a_key_in_the_message_never_reaches_the_store_or_a_log(db, monkeypatch, 
     sent = []
     facts = search.facts
 
-    def seeing(conn, query, vector, build, project):
+    def seeing(conn, query, vector, project):
         sent.append(query)
-        return facts(conn, query, vector, build, project)
+        return facts(conn, query, vector, project)
 
     monkeypatch.setattr(search, "facts", seeing)
     given = notes(db, f"is {FAKE_SECRET} the staging key?")

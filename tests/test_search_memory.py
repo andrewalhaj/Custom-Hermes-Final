@@ -232,9 +232,9 @@ def test_a_key_in_the_query_never_reaches_the_store_or_the_ollama(db, monkeypatc
     sent = []
     facts = search.facts
 
-    def seeing(conn, query, vector, build, project):
+    def seeing(conn, query, vector, project):
         sent.append(query)
-        return facts(conn, query, vector, build, project)
+        return facts(conn, query, vector, project)
 
     monkeypatch.setattr(search, "facts", seeing)
     assert found(db, f"is {FAKE_SECRET} the staging key") == [STAGING]
@@ -301,12 +301,21 @@ def test_an_ollama_that_cannot_embed_the_query_fails_the_search(db, lines, model
     assert events(db) == [(AGENT, "embed.unavailable", "failed", "s1")]
 
 
-def test_a_store_that_holds_another_builds_vectors_refuses_the_search(db, lines):
+def test_a_store_that_holds_another_builds_vectors_refuses_the_search(db, lines, model):
     keep(db, STAGING, vector=point({1: 1}), build=OTHER_BUILD)
     assert find(db) == {"error": "embed.model_mismatch"}
+    assert embedded(model) == []  # refused before the query is sent to be embedded
     ((level, event),) = lines()
     assert (level, event["code"], event["result"]) == ("WARNING", "embed.model_mismatch", "failed")
     assert BUILD in event["reason"] and OTHER_BUILD in event["reason"]
+    assert events(db) == [(AGENT, "embed.model_mismatch", "failed", "s1")]
+
+
+def test_a_model_replaced_while_the_query_is_embedded_refuses_the_search(db, model):
+    # The query's vector is the old build's or the new one's, and nothing says which.
+    keep(db, STAGING, vector=point({1: 1}))
+    model.replaced_by = "2" * 64
+    assert find(db) == {"error": "embed.model_mismatch"}
     assert events(db) == [(AGENT, "embed.model_mismatch", "failed", "s1")]
 
 
@@ -358,7 +367,7 @@ def test_a_store_lost_while_the_search_waits_is_answered_and_recorded_as_db_unre
 
 
 def test_a_failure_the_store_answers_with_is_a_crash_and_not_a_lost_connection(db, lines, monkeypatch):
-    def failing(conn, query, vector, build, project):
+    def failing(conn, query, vector, project):
         raise psycopg.OperationalError("the store answered, with a failure nobody expects here")
 
     monkeypatch.setattr(search, "facts", failing)
