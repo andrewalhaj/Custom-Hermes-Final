@@ -214,8 +214,9 @@ def _write(
       as superseded by it, both or neither, and the answer is `{"stored": id, "superseded": id}`;
     - otherwise the new fact is written beside them: `{"stored": id}`.
 
-    Two calls at the same moment do not see each other's fact, so each may store the same text or
-    supersede the same fact. Raises what psycopg raises; nothing is written then.
+    Two calls at the same moment do not see each other's fact, so each may store the same text. Raises
+    what psycopg raises, and RuntimeError when the nearest fact could not be marked: it is no longer
+    live, another call having replaced it, or the store hid it. Nothing is written then.
     """
     with conn.transaction():
         held = (
@@ -242,7 +243,12 @@ def _write(
         # A similarity that is not a number, as for a vector of zeros, is not at or above anything.
         if not (short and similarity >= write_path.SUPERSEDE_SIMILARITY):
             return {"stored": stored}
-        conn.execute("update memory.facts set superseded_by = %s where id = %s", (stored, old))
+        # Only a fact that is still live: another call may have replaced it since it was read.
+        marked = conn.execute(
+            "update memory.facts set superseded_by = %s where id = %s and superseded_by is null", (stored, old)
+        ).rowcount
+        if marked != 1:
+            raise RuntimeError(f"the supersede marked {marked} facts")
         return {"stored": stored, "superseded": old}
 
 
