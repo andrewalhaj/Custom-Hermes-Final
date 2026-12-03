@@ -19,7 +19,7 @@ import psycopg
 import psycopg.conninfo
 import pytest
 from agent.runtime_cwd import reset_session_cwd, set_session_cwd
-from conftest import AGENT, DIGEST
+from conftest import AGENT, DIGEST, point
 
 import custom_build
 from custom_build import embedding, failures, settings, tool, write_path
@@ -176,6 +176,129 @@ def test_the_surrounding_whitespace_is_not_stored(db):
     assert facts(db)[0][0] == FACT
 
 
+# What the store already holds: the same text, or a fact close to the new one in meaning
+
+
+NEWER = "The staging database was moved to Postgres 18."
+NEAR = {0: 1, 1: 0.1}  # cosine 0.995 with a vector along axis 0 alone
+FAR = {0: 1, 1: 0.5}  # cosine 0.894 with it: somewhat close
+
+
+def older(db, body=FACT, *, project=None, weights=None):
+    """A fact the store already holds, written as the machine's own, with a vector along axis 0; its id."""
+    with psycopg.connect(db["owner"], autocommit=True) as owner:
+        return owner.execute(
+            "insert into memory.facts (body, basis, project, source, embedding, embedding_model)"
+            " values (%s, 'user_stated', %s, %s, %s, %s) returning id::text",
+            (body, project, AGENT, str(point(weights or {0: 1})), BUILD),
+        ).fetchone()[0]
+
+
+def replaced(db):
+    """{a superseded fact's id: the id of the fact that replaced it}."""
+    with psycopg.connect(db["owner"], autocommit=True) as owner:
+        return dict(
+            owner.execute(
+                "select id::text, superseded_by::text from memory.facts where superseded_by is not null"
+            ).fetchall()
+        )
+
+
+def test_a_text_the_store_already_holds_is_not_stored_again_and_is_answered_with_its_id(db, lines):
+    first = store(db)
+    again = store(db, {"fact": "  the STAGING   database runs\npostgres 17. ", "basis": "user_stated"})
+    assert again == first and set(first) == {"stored"}
+    assert [body for body, *_ in facts(db)] == [FACT]
+    assert lines() == []
+
+
+def test_the_same_text_in_another_project_is_stored_beside_it(db):
+    there = older(db, project="another-project")
+    here = store(db)
+    assert here["stored"] != there and len(facts(db)) == 2 and replaced(db) == {}
+
+
+def test_the_same_text_as_a_superseded_fact_is_stored_again(db):
+    old, new = older(db), older(db, NEWER, weights={5: 1})
+    with psycopg.connect(db["owner"], autocommit=True) as owner:
+        owner.execute("update memory.facts set superseded_by = %s where id = %s", (new, old))
+    assert store(db)["stored"] not in (old, new)
+    assert len(facts(db)) == 3
+
+
+def test_a_short_fact_very_close_to_a_stored_one_supersedes_it(db, model, lines):
+    old = older(db)
+    model.vectors[NEWER] = point(NEAR)
+    answer = store(db, {"fact": NEWER, "basis": "tool_observed"})
+    assert answer == {"stored": answer["stored"], "superseded": old} and answer["stored"] != old
+    assert replaced(db) == {old: answer["stored"]}
+    # The fact that was replaced stays in the store.
+    assert [body for body, *_ in facts(db)] == [FACT, NEWER]
+    assert lines() == []
+
+
+def test_the_thresholds_are_the_ones_in_the_file():
+    assert (write_path.SUPERSEDE_SIMILARITY, write_path.SHORT_CHARS) == (0.92, 300)
+
+
+def test_a_fact_only_somewhat_close_to_a_stored_one_is_stored_beside_it(db, model):
+    old = older(db)
+    model.vectors[NEWER] = point(FAR)
+    assert set(store(db, {"fact": NEWER, "basis": "tool_observed"})) == {"stored"}
+    assert replaced(db) == {} and len(facts(db)) == 2 and old
+
+
+@pytest.mark.parametrize("long_one", ["the new fact", "the stored fact"])
+def test_a_long_text_supersedes_nothing_and_is_not_superseded_however_close(db, model, long_one):
+    long_text = "The staging database runs Postgres 17, " + "and so does its replica, " * 12 + "as of today."
+    assert len(long_text) > write_path.SHORT_CHARS
+    stored_text, new_text = (FACT, long_text) if long_one == "the new fact" else (long_text, NEWER)
+    older(db, stored_text)
+    model.vectors[new_text] = point(NEAR)
+    assert set(store(db, {"fact": new_text, "basis": "tool_observed"})) == {"stored"}
+    assert replaced(db) == {} and len(facts(db)) == 2
+
+
+def test_a_text_of_exactly_the_short_length_still_supersedes(db, model):
+    short = ("The staging database runs Postgres 17. " * 8)[: write_path.SHORT_CHARS - 1] + "."
+    assert len(short) == write_path.SHORT_CHARS
+    old = older(db)
+    model.vectors[short] = point(NEAR)
+    assert store(db, {"fact": short, "basis": "tool_observed"})["superseded"] == old
+
+
+def test_a_fact_supersedes_only_within_its_own_project(db, model):
+    # The session has no project here: a close fact of some project is not its to replace.
+    older(db, project="another-project")
+    model.vectors[NEWER] = point(NEAR)
+    assert set(store(db, {"fact": NEWER, "basis": "tool_observed"})) == {"stored"}
+    assert replaced(db) == {} and len(facts(db)) == 2
+
+
+def test_a_fact_that_cannot_mark_the_one_it_replaces_is_not_stored_either(db, model, lines):
+    # The new fact and the mark on the old one are written together or not at all.
+    old = older(db)
+    with psycopg.connect(db["owner"], autocommit=True) as owner:
+        owner.execute("revoke update (superseded_by) on memory.facts from memory_agent")
+    model.vectors[NEWER] = point(NEAR)
+    assert store(db, {"fact": NEWER, "basis": "tool_observed"}) == {"error": "db.query"}
+    assert [(event["code"], event["reason"]) for _, event in lines()] == [("db.query", "SQL state 42501")]
+    assert [body for body, *_ in facts(db)] == [FACT] and replaced(db) == {} and old
+
+
+def test_a_superseded_fact_is_not_found_by_a_search(db, model):
+    old = older(db)
+    model.vectors[NEWER] = point(NEAR)
+    new = store(db, {"fact": NEWER, "basis": "tool_observed"})["stored"]
+    found = tool.search_memory(
+        {"query": "staging database"},
+        session_id="s1",
+        read_settings=lambda: (AGENT, db["agent"]),
+        read_ollama_url=lambda: OLLAMA["url"],
+    )
+    assert [result["id"] for result in found["results"]] == [new] and old != new
+
+
 # What is refused: the model's misuse, or a text not worth keeping. No code, and nothing recorded.
 
 
@@ -213,9 +336,14 @@ def filter_file(tmp_path, text):
     return path
 
 
+FILTER = "min_length = 4\nnarration = ['^let me']\n"
+SUPERSEDE = "[supersede]\nsimilarity = 0.9\nshort_chars = 200\n"
+
+
 def test_the_filters_file_is_read_as_written(tmp_path):
-    length, patterns = write_path.load(filter_file(tmp_path, "min_length = 4\nnarration = ['^let me']\n"))
+    length, patterns, similarity, short = write_path.load(filter_file(tmp_path, FILTER + SUPERSEDE))
     assert length == 4 and [pattern.pattern for pattern in patterns] == ["^let me"]
+    assert (similarity, short) == (0.9, 200)
 
 
 @pytest.mark.parametrize(
@@ -230,6 +358,17 @@ def test_the_filters_file_is_read_as_written(tmp_path):
         "min_length = 10\nnarration = []\n",
         "min_length = 10\nnarration = ['^let me', 7]\n",
         "min_length = 10\nnarration = ['^let me', '']\n",  # an empty pattern matches every text
+        FILTER,  # no thresholds for superseding
+        FILTER + "[supersede]\nshort_chars = 200\n",
+        FILTER + "[supersede]\nsimilarity = 0.9\n",
+        FILTER + "[supersede]\nsimilarity = '0.9'\nshort_chars = 200\n",
+        FILTER + "[supersede]\nsimilarity = true\nshort_chars = 200\n",
+        FILTER + "[supersede]\nsimilarity = 0\nshort_chars = 200\n",  # every fact would supersede its nearest
+        FILTER + "[supersede]\nsimilarity = 1.5\nshort_chars = 200\n",  # no cosine reaches it
+        FILTER + "[supersede]\nsimilarity = 0.9\nshort_chars = 0\n",
+        FILTER + "[supersede]\nsimilarity = 0.9\nshort_chars = true\n",
+        FILTER + "[supersede]\nsimilarity = 0.9\nshort_chars = 200.5\n",
+        FILTER + "supersede = 3\n",
     ],
 )
 def test_a_filters_file_that_would_switch_the_filter_off_or_break_it_does_not_load(tmp_path, text):
