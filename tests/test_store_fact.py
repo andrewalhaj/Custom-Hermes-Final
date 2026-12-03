@@ -212,6 +212,17 @@ def test_a_text_the_store_already_holds_is_not_stored_again_and_is_answered_with
     assert lines() == []
 
 
+def test_a_text_the_project_already_holds_is_not_stored_again(db, workspace, tmp_path):
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "config", "remote.origin.url", "https://github.com/Team/Project.git"], check=True
+    )
+    workspace(repo)
+    assert store(db) == store(db, {"fact": FACT.upper(), "basis": "user_stated"})
+    assert [body for body, *_ in facts(db)] == [FACT]
+
+
 def test_the_same_text_in_another_project_is_stored_beside_it(db):
     there = older(db, project="another-project")
     here = store(db)
@@ -246,6 +257,15 @@ def test_a_fact_only_somewhat_close_to_a_stored_one_is_stored_beside_it(db, mode
     model.vectors[NEWER] = point(FAR)
     assert set(store(db, {"fact": NEWER, "basis": "tool_observed"})) == {"stored"}
     assert replaced(db) == {} and len(facts(db)) == 2 and old
+
+
+@pytest.mark.parametrize(("across", "superseded"), [(0.41, True), (0.44, False)])
+def test_the_line_between_very_close_and_somewhat_close_is_the_files_similarity(db, model, across, superseded):
+    # Cosine 0.925 and 0.915 with the stored fact: either side of 0.92, as near as a stored vector's
+    # half precision lets a test stand.
+    older(db)
+    model.vectors[NEWER] = point({0: 1, 1: across})
+    assert ("superseded" in store(db, {"fact": NEWER, "basis": "tool_observed"})) is superseded
 
 
 @pytest.mark.parametrize("long_one", ["the new fact", "the stored fact"])
@@ -490,13 +510,15 @@ def test_a_store_that_goes_away_before_it_is_asked_its_build_is_answered_and_rec
     assert facts(db) == []
 
 
-def test_a_store_lost_while_the_tool_waits_for_it_is_answered_and_recorded_as_db_unreachable(db, lines):
-    # The tool's first statement waits on a lock, and the server ends its session: a real loss, in the
-    # middle of the statement.
+@pytest.mark.parametrize("mode", ["access exclusive", "share"])
+def test_a_store_lost_while_the_tool_waits_for_it_is_answered_and_recorded_as_db_unreachable(db, lines, mode):
+    # A statement of the tool's waits on a lock, and the server ends its session: a real loss, in the
+    # middle of the statement. An exclusive lock stops its first read; a share lock lets it read and stops
+    # its insert, inside the transaction that stores the fact.
     answers = []
     here = contextvars.copy_context()  # the thread below needs the session's declared workspace
     with psycopg.connect(db["owner"]) as locker, psycopg.connect(db["owner"], autocommit=True) as server:
-        locker.execute("lock table memory.facts in access exclusive mode")
+        locker.execute(f"lock table memory.facts in {mode} mode")
         writing = threading.Thread(target=lambda: answers.append(here.run(store, db)), daemon=True)
         writing.start()
         waiting = "select pid from pg_stat_activity where usename = %s and wait_event_type = 'Lock'"
