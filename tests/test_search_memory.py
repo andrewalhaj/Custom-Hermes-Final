@@ -1,4 +1,4 @@
-"""The `search_memory` tool and the word search under it: what is found, in which order, by which session,
+"""The `search_memory` tool and the search under it, by meaning and by words: what is found, in which order, by which session,
 and how each failure is answered and recorded.
 
 Run against the throwaway Postgres of the store tests, with every migration applied. The session's
@@ -20,10 +20,10 @@ import psycopg
 import psycopg.conninfo
 import pytest
 from agent.runtime_cwd import reset_session_cwd, set_session_cwd
-from conftest import AGENT
+from conftest import AGENT, DIGEST, point
 
 import custom_build
-from custom_build import failures, search, tool
+from custom_build import embedding, failures, search, tool
 
 MIGRATION = pathlib.Path(__file__).resolve().parent.parent / "migrations" / "0004_memory_facts_search_text.sql"
 STAGING = "The staging database runs Postgres 17."
@@ -36,6 +36,10 @@ MARKER = "marker7Qx"
 # Shaped like Supabase's documented keys. A fake value, put together at run time so that no key-shaped
 # literal sits in the repository for a secret scanner to flag.
 FAKE_SECRET = "sb_" + "secret_" + "N7UNd0UgjKTV-Uodkm0Hg0_xSvQ7d3m"
+BUILD = f"{embedding.MODEL}@sha256:{DIGEST}"
+OTHER_BUILD = f"{embedding.MODEL}@sha256:{'1' * 64}"
+# Where the stand-in Ollama of the test that is running listens: every search embeds its query through it.
+OLLAMA = {}
 
 
 @pytest.fixture(autouse=True)
@@ -67,6 +71,13 @@ def workspace(tmp_path, monkeypatch):
         reset_session_cwd(token)
 
 
+@pytest.fixture(autouse=True)
+def model(ollama):
+    """The stand-in Ollama every search embeds its query through."""
+    OLLAMA["url"] = ollama.url
+    return ollama
+
+
 @pytest.fixture
 def lines(caplog):
     """(level name, the JSON object) for each line the failure module logged."""
@@ -74,19 +85,30 @@ def lines(caplog):
     return lambda: [(r.levelname, json.loads(r.getMessage())) for r in caplog.records if r.name == failures.__name__]
 
 
-def keep(db, body, *, project=None, basis="user_stated", days_ago=0):
-    """Put one fact in the store as its owner, and return its id."""
+def keep(db, body, *, project=None, basis="user_stated", days_ago=0, vector=None, build=BUILD):
+    """Put one fact in the store as its owner, and return its id. With `vector`, it has that vector, from `build`."""
     with psycopg.connect(db["owner"], autocommit=True) as owner:
         (fact_id,) = owner.execute(
-            "insert into memory.facts (body, basis, project, source, session_id, created_at)"
-            " values (%s, %s, %s, %s, 's0', now() - make_interval(days => %s)) returning id::text",
-            (body, basis, project, AGENT, days_ago),
+            "insert into memory.facts"
+            " (body, basis, project, source, session_id, created_at, embedding, embedding_model)"
+            " values (%s, %s, %s, %s, 's0', now() - make_interval(days => %s), %s, %s) returning id::text",
+            (body, basis, project, AGENT, days_ago, vector and str(vector), vector and build),
         ).fetchone()
         return fact_id
 
 
 def find(db, query="postgres", *, url=None):
-    return tool.search_memory({"query": query}, session_id="s1", read_settings=lambda: (AGENT, url or db["agent"]))
+    return tool.search_memory(
+        {"query": query},
+        session_id="s1",
+        read_settings=lambda: (AGENT, url or db["agent"]),
+        read_ollama_url=lambda: OLLAMA["url"],
+    )
+
+
+def embedded(model):
+    """The texts the stand-in Ollama was asked to embed."""
+    return [text for path, body in model.sent if path == "/api/embed" for text in body["input"]]
 
 
 def found(db, query="postgres"):
@@ -109,7 +131,58 @@ def test_a_fact_is_found_by_one_of_its_words_and_answered_with_what_a_note_needs
     with psycopg.connect(db["owner"], autocommit=True) as owner:
         (today,) = owner.execute("select current_date::text").fetchone()
     assert result["stored"] == today
+    # Found by its word, at the first place; it has no vector, so the search by meaning cannot find it.
+    assert (result["by_words"], result["by_meaning"]) == (1, None)
     assert lines() == [] and events(db) == []  # a search that ran is not an event
+
+
+# By meaning. The stand-in gives each query the vector a case chooses, and each fact has the one it is kept with.
+
+DRINK = "how does he like his hot drink in the morning"
+
+
+def test_a_fact_is_found_by_its_meaning_when_it_shares_no_word_with_the_query(db, model):
+    coffee = keep(db, COFFEE, vector=point({1: 1}))
+    keep(db, STAGING, vector=point({2: 1}))
+    model.vectors[DRINK] = point({1: 1, 2: 0.2})
+    first, second = find(db, DRINK)["results"]
+    assert (first["id"], first["fact"], first["by_meaning"], first["by_words"]) == (coffee, COFFEE, 1, None)
+    # With no floor yet, the search by meaning gives the facts nearest the query, however far the last is.
+    assert (second["fact"], second["by_meaning"], second["by_words"]) == (STAGING, 2, None)
+
+
+def test_a_fact_found_both_ways_comes_before_one_found_one_way(db, model):
+    keep(db, COFFEE, vector=point({1: 1}))
+    keep(db, STAGING, vector=point({2: 1}))
+    model.vectors["hot drink or postgres"] = point({1: 1, 2: 0.2})
+    first, second = find(db, "hot drink or postgres")["results"]
+    # The coffee fact is the nearer; the staging fact is second by meaning and first by words.
+    assert (first["fact"], first["by_meaning"], first["by_words"]) == (STAGING, 2, 1)
+    assert (second["fact"], second["by_meaning"], second["by_words"]) == (COFFEE, 1, None)
+
+
+def test_nearness_in_meaning_lifts_a_fact_over_one_that_matches_the_words_better(db, model):
+    keep(db, STAGING, vector=point({1: 1}), days_ago=1)
+    keep(db, RESTART)  # the newer of two equal matches, so first by words; it has no vector
+    model.vectors["postgres"] = point({1: 1})
+    first, second = find(db)["results"]
+    assert (first["fact"], first["by_meaning"], first["by_words"]) == (STAGING, 1, 2)
+    assert (second["fact"], second["by_meaning"], second["by_words"]) == (RESTART, None, 1)
+
+
+def test_the_search_by_meaning_reads_only_the_sessions_scope(db, model):
+    keep(db, COFFEE, vector=point({1: 1}), project=OTHER)
+    keep(db, STAGING, vector=point({2: 1}))
+    model.vectors[DRINK] = point({1: 1})
+    assert found(db, DRINK) == [STAGING]
+
+
+def test_the_start_of_a_long_query_is_embedded_and_all_of_it_is_searched_by_words(db, model):
+    keep(db, STAGING)
+    long = "tell me " * 200 + "postgres"
+    assert len(long) > tool.QUERY_CHARS == 1200
+    assert found(db, long) == [STAGING]
+    assert embedded(model) == [long[:1200]]
 
 
 @pytest.mark.parametrize("query", ["databases", "RUNNING on staging?", "which postgres version does production use"])
@@ -153,21 +226,22 @@ def test_a_fact_the_tool_stored_is_found_by_the_tool(db, ollama):
     assert [result["id"] for result in find(db, "staging")["results"]] == [stored["stored"]]
 
 
-def test_a_key_in_the_query_never_reaches_the_store(db, monkeypatch, caplog):
+def test_a_key_in_the_query_never_reaches_the_store_or_the_ollama(db, monkeypatch, caplog, model):
     caplog.set_level(logging.DEBUG)
     keep(db, STAGING)
     sent = []
     facts = search.facts
 
-    def seeing(conn, query, project):
+    def seeing(conn, query, vector, project):
         sent.append(query)
-        return facts(conn, query, project)
+        return facts(conn, query, vector, project)
 
     monkeypatch.setattr(search, "facts", seeing)
     assert found(db, f"is {FAKE_SECRET} the staging key") == [STAGING]
     (query,) = sent
     assert FAKE_SECRET not in query and query.startswith("is ") and query.endswith(" the staging key")
     assert FAKE_SECRET not in caplog.text
+    assert embedded(model) == [query]  # the Ollama is sent the same masked text
 
 
 # Which session reads what
@@ -191,8 +265,11 @@ def test_a_session_with_no_project_reads_only_the_facts_with_no_project(db):
 
 
 @pytest.mark.parametrize("args", [{}, {"query": 17}, {"query": ""}, {"query": "  \n "}, {"query": ["postgres"]}])
-def test_a_query_that_is_missing_blank_or_not_text_is_answered_as_an_error_and_not_recorded(db, lines, args):
-    answer = tool.search_memory(args, session_id="s1", read_settings=lambda: (AGENT, db["agent"]))
+def test_a_query_that_is_missing_blank_or_not_text_is_answered_as_an_error_and_not_recorded(db, lines, model, args):
+    answer = tool.search_memory(
+        args, session_id="s1", read_settings=lambda: (AGENT, db["agent"]), read_ollama_url=lambda: OLLAMA["url"]
+    )
+    assert model.sent == []
     assert answer == {"error": "query must be text that is not blank"}
     assert lines() == []
 
@@ -210,6 +287,50 @@ def test_a_store_nothing_answers_for_is_answered_and_recorded_as_db_unreachable(
     url = psycopg.conninfo.make_conninfo(db["agent"], host="127.0.0.1", port=1, password=MARKER)
     assert find(db, url=url) == {"error": "db.unreachable"}
     assert [line["code"] for _, line in lines()] == ["db.unreachable", "events.write_failed"]
+
+
+@pytest.mark.parametrize("answer", ["error", "hangs up", "not vectors"])
+def test_an_ollama_that_cannot_embed_the_query_fails_the_search(db, lines, model, answer):
+    # The fact shares a word with the query: there is no falling back to the search by words.
+    keep(db, STAGING)
+    model.answer = answer
+    assert find(db) == {"error": "embed.unavailable"}
+    assert [(level, event["code"], event["result"]) for level, event in lines()] == [
+        ("WARNING", "embed.unavailable", "failed")
+    ]
+    assert events(db) == [(AGENT, "embed.unavailable", "failed", "s1")]
+
+
+def test_a_store_that_holds_another_builds_vectors_refuses_the_search(db, lines, model):
+    keep(db, STAGING, vector=point({1: 1}), build=OTHER_BUILD)
+    assert find(db) == {"error": "embed.model_mismatch"}
+    assert embedded(model) == []  # refused before the query is sent to be embedded
+    ((level, event),) = lines()
+    assert (level, event["code"], event["result"]) == ("WARNING", "embed.model_mismatch", "failed")
+    assert BUILD in event["reason"] and OTHER_BUILD in event["reason"]
+    assert events(db) == [(AGENT, "embed.model_mismatch", "failed", "s1")]
+
+
+def test_a_model_replaced_while_the_query_is_embedded_refuses_the_search(db, model):
+    # The query's vector is the old build's or the new one's, and nothing says which.
+    keep(db, STAGING, vector=point({1: 1}))
+    model.replaced_by = "2" * 64
+    assert find(db) == {"error": "embed.model_mismatch"}
+    assert events(db) == [(AGENT, "embed.model_mismatch", "failed", "s1")]
+
+
+def test_a_query_vector_of_another_size_refuses_the_search(db, model):
+    keep(db, STAGING)
+    model.answer = "short vectors"
+    assert find(db) == {"error": "embed.model_mismatch"}
+    assert events(db) == [(AGENT, "embed.model_mismatch", "failed", "s1")]
+
+
+def test_an_ollama_slower_than_the_limit_fails_the_search(db, monkeypatch, model):
+    keep(db, STAGING)
+    monkeypatch.setattr(tool, "EMBED_SECONDS", 0.5)
+    model.answer = "slow"
+    assert find(db) == {"error": "embed.unavailable"}
 
 
 def test_a_search_the_store_does_not_answer_in_time_is_answered_and_recorded_as_recall_timeout(db, lines, monkeypatch):
@@ -245,8 +366,29 @@ def test_a_store_lost_while_the_search_waits_is_answered_and_recorded_as_db_unre
     assert [line["code"] for _, line in lines()] == ["db.unreachable", "events.write_failed"]
 
 
+def test_a_search_the_store_cancels_once_the_build_is_checked_is_recorded_as_recall_timeout(db, lines, monkeypatch):
+    # The cases above stop at the first statement that waits on the store, which is the check of its build.
+    def cancelled(conn, query, vector, project):
+        conn.execute("select set_config('statement_timeout', '50', false)")
+        conn.execute("select pg_sleep(5)")
+
+    monkeypatch.setattr(search, "facts", cancelled)
+    assert find(db) == {"error": "recall.timeout"}
+    assert events(db) == [(AGENT, "recall.timeout", "failed", "s1")]
+
+
+def test_a_store_lost_once_the_build_is_checked_is_recorded_as_db_unreachable(db, lines, monkeypatch):
+    def lost(conn, query, vector, project):
+        conn.close()
+        conn.execute("select 1")
+
+    monkeypatch.setattr(search, "facts", lost)
+    assert find(db) == {"error": "db.unreachable"}
+    assert [line["code"] for _, line in lines()] == ["db.unreachable", "events.write_failed"]
+
+
 def test_a_failure_the_store_answers_with_is_a_crash_and_not_a_lost_connection(db, lines, monkeypatch):
-    def failing(conn, query, project):
+    def failing(conn, query, vector, project):
         raise psycopg.OperationalError("the store answered, with a failure nobody expects here")
 
     monkeypatch.setattr(search, "facts", failing)
@@ -314,7 +456,8 @@ def test_the_provider_runs_the_search_with_the_session_hermes_last_named(monkeyp
 
     calls = []
 
-    def run(args, *, session_id, read_settings):
+    def run(args, *, session_id, read_settings, read_ollama_url):
+        assert read_ollama_url is custom_build._read_ollama_url
         calls.append((args, session_id))
         return {"results": []}
 

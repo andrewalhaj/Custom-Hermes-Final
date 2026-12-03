@@ -42,7 +42,9 @@ def failed(code: str) -> str:
     return f"Recall failed ({code}): memory could not be searched this turn, so its notes are unknown, not empty."
 
 
-def notes(message: str, *, session_id: str | None, read_settings: failures.ReadSettings) -> str:
+def notes(
+    message: str, *, session_id: str | None, read_settings: failures.ReadSettings, read_ollama_url: Callable[[], str]
+) -> str:
     """What `prefetch()` gives the coming turn for the user's `message`.
 
     The facts `tool.find` finds, one to a line under HEADER; the empty string when it finds none or
@@ -64,7 +66,7 @@ def notes(message: str, *, session_id: str | None, read_settings: failures.ReadS
 
     @failures.boundary(read_settings, note=failed("unhandled"))
     def search_for(*, session_id: str | None) -> str:
-        found = tool.find(message, session_id=session_id, read_settings=read_settings)
+        found = tool.find(message, session_id=session_id, read_settings=read_settings, read_ollama_url=read_ollama_url)
         if isinstance(found, str):
             return failed(found)
         return "\n".join([HEADER, *(_line(fact) for fact in found)]) if found else ""
@@ -73,8 +75,10 @@ def notes(message: str, *, session_id: str | None, read_settings: failures.ReadS
     def record_timeout(*, session_id: str | None) -> bool:
         # The store's own limit starts after the turn's wait does, so a store that stalls cancels the
         # search after the turn stopped waiting, and the search records that itself. Waited for here,
-        # for as long as the search's connection and its statement may each take.
-        searching.join(search.DEADLINE_MS / 1000 + failures.CONNECT_TIMEOUT)
+        # for as long as the search's connection, its two statements and its three requests to the
+        # Ollama may each take, a request being a connect and a read. An Ollama whose name is slow to look
+        # up, or whose answer keeps arriving slowly, can outlast it, and its timeout is then recorded twice.
+        searching.join(2 * search.DEADLINE_MS / 1000 + failures.CONNECT_TIMEOUT + 6 * tool.EMBED_SECONDS)
         if answers == [failed("recall.timeout")]:
             return False
         machine_name, database_url = read_settings()

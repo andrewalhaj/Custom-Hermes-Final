@@ -57,7 +57,9 @@ def test_recall_over_the_guide_set(db, tmp_path):
             stored[answer["stored"]] = fact["id"]
         found = {}
         for question in SET["questions"]:
-            results = tool.find(question["question"], session_id="eval", read_settings=read_settings)
+            results = tool.find(
+                question["question"], session_id="eval", read_settings=read_settings, read_ollama_url=lambda: url
+            )
             assert isinstance(results, list), (question["id"], results)
             found[question["id"]] = [stored[result["id"]] for result in results]
     finally:

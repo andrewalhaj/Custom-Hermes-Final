@@ -4,7 +4,7 @@
 `{"stored": id}`; `{"refused": why}`, for a text the filter turns away or an argument the model got wrong;
 `{"error": code}`, for a failure the tool expects, which is recorded under that code first. A stored
 fact has its vector and the build that made it: a fact that cannot be embedded is not stored.
-`search_memory` answers `{"results": [...]}`, empty when nothing matches, or `{"error": ...}` with a reason
+`search_memory` answers `{"results": [...]}`, empty when there is nothing to find, or `{"error": ...}` with a reason
 in words for a query the model got wrong, or with the code of a failure, recorded first. `find` is the
 search under it, which automatic recall uses too.
 """
@@ -21,6 +21,8 @@ BASES: Final = ("user_stated", "tool_observed", "assistant_inferred")
 # How much of a fact is embedded, from its start; all of it is stored. On an agent host with no GPU the
 # model takes about 3 seconds for 800 characters.
 EMBED_CHARS: Final = 4000
+# How much of a query is embedded, from its start; the search by words reads all of it.
+QUERY_CHARS: Final = 1200
 # How long each connect to the Ollama and each read from it may take; the tool runs inside the turn. It
 # does not bound a request as a whole, nor the three a fact takes: `embedding.embed` says what is left.
 EMBED_SECONDS: Final = 5.0
@@ -49,13 +51,14 @@ SCHEMA: Final[dict[str, object]] = {
 SEARCH_SCHEMA: Final[dict[str, object]] = {
     "name": "search_memory",
     "description": (
-        "Search long-term memory for stored facts that share a word with `query`: facts from this project "
-        "and facts that belong to no project. An empty list means nothing matched; an error means the "
-        "search did not run."
+        "Search long-term memory for the stored facts nearest `query` in meaning and those that share a "
+        "word with it: facts from this project and facts that belong to no project. The nearest facts "
+        "come back even when none is close, so read each before relying on it. An empty list means "
+        "there was nothing to find; an error means the search did not run."
     ),
     "parameters": {
         "type": "object",
-        "properties": {"query": {"type": "string", "description": "The words to look for."}},
+        "properties": {"query": {"type": "string", "description": "What to look for, as a question or in words."}},
         "required": ["query"],
     },
 }
@@ -82,8 +85,8 @@ def store_fact(
 
     Anything else is not caught: settings.Unusable from `read_settings` or `read_ollama_url`, what
     `project.current` raises for a workspace it cannot key, an ImportError when Hermes's redactor cannot be
-    imported, and any other error from the store, such as a missing table or a statement it cancels. Nothing is stored in
-    any of those cases.
+    imported, and any other error from the store, such as a missing table or a statement it cancels.
+    Nothing is stored in any of those cases.
     """
     fact, basis = args.get("fact"), args.get("basis")
     if not isinstance(fact, str):
@@ -181,7 +184,11 @@ def _insert(
 
 
 def search_memory(
-    args: dict[str, object], *, session_id: str | None, read_settings: failures.ReadSettings
+    args: dict[str, object],
+    *,
+    session_id: str | None,
+    read_settings: failures.ReadSettings,
+    read_ollama_url: Callable[[], str],
 ) -> dict[str, object]:
     """Run the search tool for one call and return its answer.
 
@@ -192,52 +199,86 @@ def search_memory(
     query = args.get("query")
     if not isinstance(query, str) or not query.strip():
         return {"error": "query must be text that is not blank"}
-    found = find(query, session_id=session_id, read_settings=read_settings)
+    found = find(query, session_id=session_id, read_settings=read_settings, read_ollama_url=read_ollama_url)
     return {"error": found} if isinstance(found, str) else {"results": found}
 
 
-def find(query: str, *, session_id: str | None, read_settings: failures.ReadSettings) -> list[search.Found] | str:
+def find(
+    query: str, *, session_id: str | None, read_settings: failures.ReadSettings, read_ollama_url: Callable[[], str]
+) -> list[search.Found] | str:
     """The facts a search for `query` finds for the active session, or the code of why it found none.
 
-    A list, empty when nothing matches. A code, as text, after it is recorded as failed under the
-    machine's name: `db.auth` or `db.unreachable` when the store cannot be opened, `db.unreachable` when
-    the connection is lost during the search, `recall.timeout` when the store cancels the search at its
-    deadline. The query is redacted before it is sent, and the connection is closed before returning.
-    The deadline is the store's own: a store or a network that stops answering altogether is not
-    bounded here, and a caller that cannot wait bounds it itself.
+    A list, as `search.facts` gives it. A code, as text, after it is recorded as failed under the
+    machine's name: `db.auth` or `db.unreachable` when the store cannot be opened; `embed.unavailable`
+    or `embed.model_mismatch` when `embedding.for_store` raises it for the query's first QUERY_CHARS
+    characters, each connect and each read given EMBED_SECONDS; `db.unreachable` when the connection
+    is lost during the search; `recall.timeout` when the store cancels the search at its deadline. There
+    is no search by words alone when the query cannot be embedded. The query is redacted before it is
+    sent anywhere, and the connection is closed before returning. The deadline is the store's own: a
+    store, an Ollama or a network that stops answering altogether is not bounded here, and a caller that
+    cannot wait bounds it itself.
 
-    Anything else is not caught: settings.Unusable from `read_settings`, what `project.current` raises
-    for a workspace it cannot key, an ImportError when Hermes's redactor cannot be imported, and any
-    other error from the store, such as a missing column.
+    Anything else is not caught: settings.Unusable from `read_settings` or `read_ollama_url`, what
+    `project.current` raises for a workspace it cannot key, an ImportError when Hermes's redactor cannot be
+    imported, and any other error from the store, such as a missing column.
     """
     # Redacted like everything sent to the store. Stored facts are redacted too, so no match is lost.
     query = failures.redact(query)
     machine_name, database_url = read_settings()
+    url = read_ollama_url()
     key = project.current()
     opened = failures.connect(machine_name, database_url)
     if opened[0] is None:
         return opened[1]
     conn = opened[0]
     try:
-        return _search(conn, query, key, machine_name, session_id)
+        return _search(conn, query, url, key, machine_name, session_id)
     finally:
         conn.close()
 
 
 def _search(
-    conn: psycopg.Connection[TupleRow], query: str, key: str | None, machine_name: str, session_id: str | None
+    conn: psycopg.Connection[TupleRow],
+    query: str,
+    url: str,
+    key: str | None,
+    machine_name: str,
+    session_id: str | None,
 ) -> list[search.Found] | str:
     """What the search found, or the code of why it found nothing, recorded first."""
     try:
-        return search.facts(conn, query, key)
+        vector = _query_vector(conn, url, query[:QUERY_CHARS])
+    # The messages of both hold a build's name at most: nothing of the query, and no address.
+    except embedding.Unavailable as exc:
+        return _failed(conn, "embed.unavailable", str(exc), machine_name, key, session_id)["error"]
+    except embedding.Mismatch as exc:
+        return _failed(conn, "embed.model_mismatch", str(exc), machine_name, key, session_id)["error"]
+    except psycopg.errors.QueryCanceled:
+        # The store did not say in time which build it holds. The connection lives on, as below.
+        return _failed(conn, "recall.timeout", None, machine_name, key, session_id)["error"]
+    except psycopg.OperationalError:
+        if not conn.closed:  # the store answered with a failure that is not expected here
+            raise
+        return _failed(None, "db.unreachable", None, machine_name, key, session_id)["error"]
+    try:
+        return search.facts(conn, query, vector, key)
     except psycopg.errors.QueryCanceled:
         # The statement was cancelled and the connection lives on, so the event is written through it.
         # A cancel by an operator, or by a shorter limit the store sets for the role, reads the same.
-        failures.record(conn, "recall.timeout", "failed", source=machine_name, project=key, session_id=session_id)
-        return "recall.timeout"
+        return _failed(conn, "recall.timeout", None, machine_name, key, session_id)["error"]
     except psycopg.OperationalError:
         if not conn.closed:  # the store answered with a failure that is not expected here
             raise
         # The connection is gone, so the event has nothing to be written through.
-        failures.record(None, "db.unreachable", "failed", source=machine_name, project=key, session_id=session_id)
-        return "db.unreachable"
+        return _failed(None, "db.unreachable", None, machine_name, key, session_id)["error"]
+
+
+def _query_vector(conn: psycopg.Connection[TupleRow], url: str, text: str) -> list[float]:
+    """The vector of a query's `text`, as `embedding.for_store` gives it and raises for it.
+
+    The store's time limit for a search is set for every statement on `conn` first, so that the check
+    of the store's build waits on the store no longer than the search may. `conn` is the search's own,
+    closed after it.
+    """
+    conn.execute("select set_config('statement_timeout', %s, false)", (str(search.DEADLINE_MS),))
+    return embedding.for_store(conn, url, text, timeout=EMBED_SECONDS)[0]

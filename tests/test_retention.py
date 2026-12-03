@@ -202,11 +202,13 @@ def test_a_role_like_supabases_postgres_applies_retention_runs_it_and_keeps_no_e
             sql.SQL("grant create on database {} to {}").format(sql.Identifier(dbname), sql.Identifier(applier))
         )
         try:
-            with psycopg.connect(
-                psycopg.conninfo.make_conninfo(db["owner"], user=applier, password=password), autocommit=True
-            ) as conn:
-                for migration in MIGRATIONS:
+            as_applier = psycopg.conninfo.make_conninfo(db["owner"], user=applier, password=password)
+            # Each migration in a session of its own, as it reaches a store: one that leans on what an
+            # earlier one left loaded in its session, as pgvector's library is, fails here.
+            for migration in MIGRATIONS:
+                with psycopg.connect(as_applier, autocommit=True) as conn:
                     conn.execute(renamed(migration))
+            with psycopg.connect(as_applier, autocommit=True) as conn:
                 conn.execute(sql.SQL("select {}.retain_events()").format(sql.Identifier(schema)))
                 ran = conn.execute(
                     sql.SQL("select detail from {}.events where code = 'job.succeeded'").format(sql.Identifier(schema))
