@@ -20,7 +20,7 @@ import psycopg
 import psycopg.conninfo
 import pytest
 from agent.runtime_cwd import reset_session_cwd, set_session_cwd
-from conftest import AGENT
+from conftest import AGENT, point
 
 import custom_build
 from custom_build import failures, recall, search, tool
@@ -33,6 +33,8 @@ MARKER = "marker7Qx"
 # Shaped like Supabase's documented keys. A fake value, put together at run time so that no key-shaped
 # literal sits in the repository for a secret scanner to flag.
 FAKE_SECRET = "sb_" + "secret_" + "N7UNd0UgjKTV-Uodkm0Hg0_xSvQ7d3m"
+# Where the stand-in Ollama of the test that is running listens: every recall embeds its message through it.
+OLLAMA = {}
 
 
 @pytest.fixture(autouse=True)
@@ -71,6 +73,13 @@ def recall_threads_end():
     settle()
 
 
+@pytest.fixture(autouse=True)
+def model(ollama):
+    """The stand-in Ollama every recall embeds its message through."""
+    OLLAMA["url"] = ollama.url
+    return ollama
+
+
 @pytest.fixture
 def lines(caplog):
     """(level name, the JSON object) for each line the failure module logged."""
@@ -95,7 +104,12 @@ def keep(db, body, *, project=None, basis="user_stated"):
 
 
 def notes(db, message="which postgres runs staging?", *, url=None):
-    return recall.notes(message, session_id="s1", read_settings=lambda: (AGENT, url or db["agent"]))
+    return recall.notes(
+        message,
+        session_id="s1",
+        read_settings=lambda: (AGENT, url or db["agent"]),
+        read_ollama_url=lambda: OLLAMA["url"],
+    )
 
 
 def events(db):
@@ -130,9 +144,30 @@ def test_a_message_that_matches_nothing_gets_nothing(db, lines):
 
 
 @pytest.mark.parametrize("message", ["", "   \n "])
-def test_a_blank_message_is_not_searched(db, monkeypatch, message):
+def test_a_blank_message_is_not_searched_or_embedded(db, monkeypatch, model, message):
     monkeypatch.setattr(tool, "find", lambda *args, **kwargs: pytest.fail("a blank message was searched"))
-    assert notes(db, message) == ""
+    assert notes(db, message) == "" and model.sent == []
+
+
+def test_a_message_gets_the_note_nearest_its_meaning_when_they_share_no_word(db, model):
+    with psycopg.connect(db["owner"], autocommit=True) as owner:
+        owner.execute(
+            "insert into memory.facts (body, basis, source, embedding, embedding_model)"
+            " values (%s, 'user_stated', %s, %s, 'qwen3-embedding:4b@sha256:' || %s)",
+            (COFFEE, AGENT, str(point({1: 1})), model.models[1]["digest"]),
+        )
+    model.vectors["how does he like his hot drink?"] = point({1: 1})
+    assert notes(db, "how does he like his hot drink?").splitlines()[1:] == [
+        f"- [user_stated, stored {today(db)}] {COFFEE}"
+    ]
+
+
+def test_an_ollama_that_cannot_embed_the_message_is_told_to_the_turn(db, lines, model):
+    keep(db, STAGING)
+    model.answer = "error"
+    assert notes(db) == recall.failed("embed.unavailable")
+    settle()
+    assert events(db) == [(AGENT, "embed.unavailable", "failed", "s1")]
 
 
 def test_the_search_runs_with_the_sessions_project(db, workspace):
@@ -150,9 +185,9 @@ def test_a_key_in_the_message_never_reaches_the_store_or_a_log(db, monkeypatch, 
     sent = []
     facts = search.facts
 
-    def seeing(conn, query, project):
+    def seeing(conn, query, vector, build, project):
         sent.append(query)
-        return facts(conn, query, project)
+        return facts(conn, query, vector, build, project)
 
     monkeypatch.setattr(search, "facts", seeing)
     given = notes(db, f"is {FAKE_SECRET} the staging key?")
@@ -190,7 +225,14 @@ def test_a_search_the_store_cancels_is_told_to_the_turn_as_recall_timeout(db, mo
 
 
 def test_every_failure_note_says_recall_failed_and_carries_a_code_a_turn_may_be_shown():
-    for code in ("db.auth", "db.unreachable", "recall.timeout", "unhandled"):
+    for code in (
+        "db.auth",
+        "db.unreachable",
+        "recall.timeout",
+        "embed.unavailable",
+        "embed.model_mismatch",
+        "unhandled",
+    ):
         assert recall.failed(code).startswith(f"Recall failed ({code}): ") and code in failures.SHOWN_IN_TURN
     assert custom_build.RECALL_CRASHED == recall.failed("unhandled")
 
@@ -256,7 +298,7 @@ def test_a_store_that_never_answers_costs_the_turn_no_more_than_the_deadline(db,
 
 
 def test_a_crash_in_the_search_is_recorded_as_unhandled_and_told_to_the_turn(db, lines, monkeypatch):
-    def crash(query, *, session_id, read_settings):
+    def crash(query, *, session_id, read_settings, read_ollama_url):
         raise RuntimeError("what the user said")
 
     monkeypatch.setattr(tool, "find", crash)

@@ -85,6 +85,33 @@ def test_a_vector_of_another_models_size_is_refused(db):
         )
 
 
+def test_the_vectors_have_an_index_for_the_search_by_meaning(db):
+    with psycopg.connect(db["owner"]) as conn:
+        (definition,) = conn.execute(
+            "select indexdef from pg_indexes where schemaname = 'memory' and indexname = 'facts_embedding_idx'"
+        ).fetchone()
+    assert "USING hnsw (embedding halfvec_cosine_ops)" in definition
+
+
+SEARCH = "select count(*) from memory.search_facts(%s, 'store', null, 15, 20)"
+
+
+def test_a_machines_login_may_run_the_facts_search_and_no_other_login_may(db):
+    with psycopg.connect(db["owner"], autocommit=True) as owner:
+        # The outsider gets everything short of the function itself, so that it is the function that refuses.
+        owner.execute(sql.SQL("grant usage on schema memory to {}").format(sql.Identifier(outsider_of(db))))
+    with psycopg.connect(db["agent"]) as conn:
+        add_fact(conn)
+        assert conn.execute(SEARCH, (VECTOR,)).fetchone() == (1,)
+    with psycopg.connect(db["outsider"]) as conn, pytest.raises(psycopg.errors.InsufficientPrivilege) as refused:
+        conn.execute(SEARCH, (VECTOR,))
+    assert "function search_facts" in str(refused.value)
+
+
+def outsider_of(db):
+    return psycopg.conninfo.conninfo_to_dict(db["outsider"])["user"]
+
+
 def add_event(conn, source=AGENT):
     return conn.execute(
         "insert into memory.events (source, code, result) values (%s, 'db.unreachable', 'failed') returning id",

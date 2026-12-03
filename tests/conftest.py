@@ -89,6 +89,14 @@ def db():
 DIGEST = "df5bd2e3c74c" + "0" * 52
 
 
+def point(weights):
+    """A vector of the model's size that is `weights[axis]` along each axis named and nothing along the rest.
+
+    Two such vectors are as near in meaning, to the store, as the axes they share.
+    """
+    return [float(weights.get(axis, 0)) for axis in range(embedding.DIMENSIONS)]
+
+
 class Ollama:
     """A stand-in for one Ollama: what it holds, how it answers an embed call, and what it was sent."""
 
@@ -96,6 +104,7 @@ class Ollama:
         self.models = [{"name": "qwen2.5:14b", "digest": "0" * 64}, {"name": embedding.MODEL, "digest": DIGEST}]
         self.answer = "vectors"
         self.redirect = None  # (status, another server's address), to answer an embed call with a redirect
+        self.vectors = {}  # the vector this server gives a text, where a case chooses one
         self.replaced_by = None  # the digest the model has once the next embed call has reached this server
         self.sent = []
         outer = self
@@ -124,7 +133,7 @@ class Ollama:
                     outer.models = [{"name": embedding.MODEL, "digest": outer.replaced_by}]
                 texts = body["input"]
                 size = 3 if outer.answer == "short vectors" else embedding.DIMENSIONS
-                vectors = [[float(index)] * size for index, _ in enumerate(texts)]
+                vectors = [outer.vectors.get(text, [float(index)] * size) for index, text in enumerate(texts)]
                 answers = {
                     "vectors": (200, json.dumps({"embeddings": vectors}).encode()),
                     "short vectors": (200, json.dumps({"embeddings": vectors}).encode()),
