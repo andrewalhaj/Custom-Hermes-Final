@@ -47,7 +47,7 @@ def _read_ollama_url() -> str:
 class CustomBuildProvider(MemoryProvider):
     """The memory provider Hermes selects with `memory.provider`.
 
-    It recalls by words before each turn and offers two tools, `store_fact` and `search_memory`; every
+    It recalls by meaning and by words before each turn and offers two tools, `store_fact` and `search_memory`; every
     method not defined here is Hermes's default. Each method Hermes calls goes through the boundary
     wrapper, so an unexpected exception is recorded as `unhandled`; prefetch() then returns
     RECALL_CRASHED, and any other method raises it again.
@@ -85,7 +85,12 @@ class CustomBuildProvider(MemoryProvider):
     @failures.boundary(_read_settings, note=RECALL_CRASHED)
     def prefetch(self, query: str, *, session_id: str = "") -> str:
         """The recalled notes for the coming turn, as `recall.notes` gives them."""
-        return recall.notes(query, session_id=session_id or self._session_id, read_settings=_read_settings)
+        return recall.notes(
+            query,
+            session_id=session_id or self._session_id,
+            read_settings=_read_settings,
+            read_ollama_url=_read_ollama_url,
+        )
 
     @failures.boundary(_read_settings)
     def get_tool_schemas(self) -> list[dict[str, object]]:
@@ -101,7 +106,11 @@ class CustomBuildProvider(MemoryProvider):
                 )
             )
         if tool_name == tool.SEARCH_SCHEMA["name"]:
-            return json.dumps(tool.search_memory(args, session_id=self._session_id, read_settings=_read_settings))
+            return json.dumps(
+                tool.search_memory(
+                    args, session_id=self._session_id, read_settings=_read_settings, read_ollama_url=_read_ollama_url
+                )
+            )
         raise ValueError(f"custom_build offers no tool named {tool_name!r}")
 
 
