@@ -306,6 +306,20 @@ def test_a_fact_that_cannot_mark_the_one_it_replaces_is_not_stored_either(db, mo
     assert [body for body, *_ in facts(db)] == [FACT] and replaced(db) == {} and old
 
 
+def test_a_mark_that_reaches_no_fact_raises_with_nothing_stored(db, model):
+    # A policy that hides the row makes the update change nothing, without an error from Postgres.
+    older(db)
+    with psycopg.connect(db["owner"], autocommit=True) as owner:
+        owner.execute("drop policy facts_agent_update on memory.facts")
+        owner.execute(
+            "create policy facts_agent_update on memory.facts for update to memory_agent using (false) with check (true)"
+        )
+    model.vectors[NEWER] = point(NEAR)
+    with pytest.raises(RuntimeError, match="marked 0 facts"):
+        store(db, {"fact": NEWER, "basis": "tool_observed"})
+    assert [body for body, *_ in facts(db)] == [FACT] and replaced(db) == {}
+
+
 def test_a_superseded_fact_is_not_found_by_a_search(db, model):
     old = older(db)
     model.vectors[NEWER] = point(NEAR)
