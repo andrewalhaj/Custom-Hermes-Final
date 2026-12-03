@@ -11,7 +11,8 @@ from psycopg.rows import TupleRow
 
 # How many facts one search gives back.
 RESULTS: Final = 5
-# How many facts each of the two searches may put forward to be fused.
+# How many facts each of the two searches may put forward to be fused: three times the results wanted
+# and at least 15, which is 15 for 5 results.
 POOL: Final = max(3 * RESULTS, 15)
 # The constant of the fusion by rank: the higher, the less a first place outweighs a second.
 FUSION_K: Final = 20
