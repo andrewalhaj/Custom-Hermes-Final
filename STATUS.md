@@ -7,7 +7,7 @@ describe the whole design and say nothing about progress; this file is the only 
 Update it in the pull request that changes what it says. Issue numbers here are this repository's. No
 secrets and no deployment identifiers go in it.
 
-Last updated: 2026-12-03.
+Last updated: 2026-12-02.
 
 ## ARCHITECTURE.md
 
