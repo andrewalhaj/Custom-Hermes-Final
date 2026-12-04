@@ -7,6 +7,7 @@ cannot be opened or written is a crash.
 """
 
 import contextlib
+import datetime
 import json
 import sqlite3
 from typing import Final, NamedTuple, cast
@@ -21,13 +22,16 @@ _TABLE: Final = (
 
 class Waiting(NamedTuple):
     """A fact as the store function takes it: its text, already redacted, what it rests on, the project's
-    key or None, the machine that stores it, and the session it came from or None."""
+    key or None, the machine that stores it, and the session it came from or None. `queued_at` is the time
+    `add` put it in the queue, as ISO text with its zone, by this machine's clock: None for a fact that
+    has not waited, and for one queued before the queue kept a time."""
 
     body: str
     basis: str
     project: str | None
     machine_name: str
     session_id: str | None
+    queued_at: str | None = None
 
 
 def _open() -> contextlib.closing[sqlite3.Connection]:
@@ -37,10 +41,12 @@ def _open() -> contextlib.closing[sqlite3.Connection]:
 
 
 def add(fact: Waiting) -> None:
-    """Put `fact` in the queue, with one try counted: the one that just failed."""
+    """Put `fact` in the queue, with one try counted, the one that just failed, and the time it is now
+    as its `queued_at`."""
+    queued = fact._replace(queued_at=datetime.datetime.now(datetime.UTC).isoformat())
     # The inner `db` commits, or rolls back when the insert raises.
     with _open() as db, db:
-        db.execute("insert into queued (fact, attempts) values (?, 1)", (json.dumps(fact._asdict()),))
+        db.execute("insert into queued (fact, attempts) values (?, 1)", (json.dumps(queued._asdict()),))
 
 
 def waiting() -> list[tuple[int, Waiting, int]]:

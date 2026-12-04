@@ -336,6 +336,9 @@ def _write(
       transaction, and the answer is `{"stored": id, "superseded": id}`;
     - otherwise the new fact is written beside them: `{"stored": id}`.
 
+    A fact that waited in the queue replaces nothing stored since `fact.queued_at`: the nearest fact is
+    then the later statement, the judge is not asked, and the new fact is written beside it.
+
     The judge is asked before the transaction opens, so the store waits on nothing while it answers. Two
     calls at the same moment do not see each other's fact; the store's unique index over a project's
     live texts refuses the second copy of a text. Raises what psycopg raises, what `_replaced` raises,
@@ -348,7 +351,9 @@ def _write(
     nearest = conn.execute(
         "select id::text, body, similarity from memory.nearest_fact(%s, %s)", (vector, fact.project)
     ).fetchone()
-    old = None if nearest is None else _replaced(*_nearest(nearest), fact.body, at)
+    old = None
+    if nearest is not None and not _stored_since(conn, nearest[0], fact.queued_at):
+        old = _replaced(*_nearest(nearest), fact.body, at)
     with conn.transaction():
         row = conn.execute(
             "insert into memory.facts (body, basis, project, source, session_id, embedding, embedding_model)"
@@ -367,6 +372,18 @@ def _write(
         if marked != 1:
             raise RuntimeError(f"the supersede marked {marked} facts")
         return {"stored": stored, "superseded": old}
+
+
+def _stored_since(conn: psycopg.Connection[TupleRow], stored: str, queued_at: str | None) -> bool:
+    """Whether the fact with the id `stored` was stored after `queued_at`; False when that is None."""
+    if queued_at is None:
+        return False
+    # shortcut: the queue's time is this machine's clock and `created_at` is the store's, so a fact stored
+    # within their difference of the queueing is judged wrongly; ask the store for the time if that shows.
+    newer = conn.execute(
+        "select 1 from memory.facts where id = %s and created_at > %s::timestamptz", (stored, queued_at)
+    ).fetchone()
+    return newer is not None
 
 
 def _replaced(old: str, old_body: str, similarity: float, body: str, at: judge.At) -> str | None:

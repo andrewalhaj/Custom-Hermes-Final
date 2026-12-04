@@ -24,14 +24,19 @@ def home(tmp_path, monkeypatch):
     return tmp_path
 
 
+def waits():
+    """Each waiting fact without the time it was queued, and its tries."""
+    return [(fact._replace(queued_at=None), tries) for _, fact, tries in queue.waiting()]
+
+
 def test_a_queue_nothing_was_added_to_holds_nothing():
     assert queue.waiting() == []
 
 
 def test_a_fact_waits_as_it_was_added_with_one_try_counted():
     queue.add(FACT)
-    ((row, fact, tries),) = queue.waiting()
-    assert (fact, tries) == (FACT, 1) and isinstance(row, int)
+    ((row, _, _),) = queue.waiting()
+    assert waits() == [(FACT, 1)] and isinstance(row, int)
 
 
 def test_a_fact_waits_with_the_time_it_was_queued():
@@ -50,7 +55,7 @@ def test_a_fact_queued_before_the_queue_kept_a_time_waits_with_none():
 def test_facts_wait_in_the_order_they_were_added():
     queue.add(FACT)
     queue.add(OTHER)
-    assert [fact for _, fact, _ in queue.waiting()] == [FACT, OTHER]
+    assert waits() == [(FACT, 1), (OTHER, 1)]
 
 
 def test_the_queue_is_a_file_of_the_plugins_own_under_the_hermes_home(home):
@@ -69,14 +74,14 @@ def test_a_fact_that_is_done_leaves_the_queue_and_the_others_stay():
     queue.add(OTHER)
     ((first, _, _), _) = queue.waiting()
     queue.done(first)
-    assert [fact for _, fact, _ in queue.waiting()] == [OTHER]
+    assert waits() == [(OTHER, 1)]
 
 
 def test_a_fact_tried_again_has_one_more_try_counted():
     queue.add(FACT)
     ((row, _, _),) = queue.waiting()
     queue.again(row)
-    assert [(fact, tries) for _, fact, tries in queue.waiting()] == [(FACT, 2)]
+    assert waits() == [(FACT, 2)]
 
 
 def test_the_facts_tried_least_wait_first_and_then_the_oldest():
@@ -85,4 +90,4 @@ def test_the_facts_tried_least_wait_first_and_then_the_oldest():
         queue.add(fact)
     ((row, _, _), _, _) = queue.waiting()
     queue.again(row)
-    assert [(fact, tries) for _, fact, tries in queue.waiting()] == [(OTHER, 1), (third, 1), (FACT, 2)]
+    assert waits() == [(OTHER, 1), (third, 1), (FACT, 2)]

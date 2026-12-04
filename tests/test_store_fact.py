@@ -331,7 +331,7 @@ def test_a_fact_the_judge_could_not_decide_on_is_queued_and_not_stored(
     assert store(db, {"fact": NEWER, "basis": "tool_observed"}) == {"error": "store.gate_error", "queued": True}
     assert [body for body, *_ in facts(db)] == [FACT] and replaced(db) == {}
     ((_, waiting, tries),) = queue.waiting()
-    assert waiting == queue.Waiting(NEWER, "tool_observed", None, AGENT, "s1") and tries == 1
+    assert waiting._replace(queued_at=None) == queue.Waiting(NEWER, "tool_observed", None, AGENT, "s1") and tries == 1
     # The judge's own failure first, so that it is on record whatever the queue then does.
     assert [(level, line["code"], line["result"], line["reason"]) for level, line in lines()] == [
         ("WARNING", code, "failed", None),
@@ -913,7 +913,7 @@ def retry(db, *, url=None):
 
 
 def waits():
-    return [(fact, tries) for _, fact, tries in queue.waiting()]
+    return [(fact._replace(queued_at=None), tries) for _, fact, tries in queue.waiting()]
 
 
 def test_a_queued_fact_the_judge_can_now_decide_on_is_stored_and_leaves_the_queue(db, model, judged, lines):
