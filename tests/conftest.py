@@ -31,6 +31,13 @@ GROUP_ROLES = ("memory_agent", "memory_maintenance")
 AGENT = "host-a"  # a machine's login is named as the machine
 
 
+@pytest.fixture(autouse=True)
+def hermes_home(tmp_path, monkeypatch):
+    """A Hermes home of the test's own. A provider that starts reads the queue of facts kept there, and
+    without this it would read, and could empty, the one of whoever runs the tests."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes-home"))
+
+
 def refuse_existing_roles(admin):
     """Fail before anything is created when the server already has a role the tests make (C7)."""
     found = admin.execute(

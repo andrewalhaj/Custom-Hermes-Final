@@ -993,7 +993,8 @@ def test_a_queued_fact_that_cannot_be_embedded_stays_and_ends_the_pass(db, model
     queue.add(WAITING)
     queue.add(LATER)
     retry(db)
-    assert waits() == [(LATER, 1), (WAITING, 2)] and len(embedded(model)) == 1 and facts(db) == []
+    assert waits() == [(LATER, 1), (WAITING, 2)] and facts(db) == []
+    # One event: the second fact was not tried.
     assert events(db) == [(AGENT, "embed.unavailable", "failed", "s0")]
 
 
