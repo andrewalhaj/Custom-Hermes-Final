@@ -232,7 +232,6 @@ def test_a_fact_the_tool_stored_is_found_by_the_tool(db, ollama):
         session_id="s1",
         read_settings=lambda: (AGENT, db["agent"]),
         read_ollama_url=lambda: ollama.url,
-        read_judge=lambda: JUDGE["at"],
     )
     assert [result["id"] for result in find(db, "staging")["results"]] == [stored["stored"]]
 
@@ -471,8 +470,8 @@ def test_the_provider_runs_the_search_with_the_session_hermes_last_named(monkeyp
 
     calls = []
 
-    def run(args, *, session_id, read_settings, read_ollama_url):
-        assert read_ollama_url is custom_build._read_ollama_url
+    def run(args, *, session_id, read_settings, read_ollama_url, read_judge):
+        assert read_ollama_url is custom_build._read_ollama_url and read_judge is custom_build._read_judge
         calls.append((args, session_id))
         return {"results": []}
 

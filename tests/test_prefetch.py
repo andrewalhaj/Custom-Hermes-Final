@@ -308,7 +308,7 @@ def test_a_store_that_never_answers_costs_the_turn_no_more_than_the_deadline(db,
 
 
 def test_a_crash_in_the_search_is_recorded_as_unhandled_and_told_to_the_turn(db, lines, monkeypatch):
-    def crash(query, *, session_id, read_settings, read_ollama_url):
+    def crash(query, *, session_id, read_settings, read_ollama_url, read_judge):
         raise RuntimeError("what the user said")
 
     monkeypatch.setattr(tool, "find", crash)
@@ -337,6 +337,7 @@ def test_hermes_gets_the_notes_from_the_provider(db, monkeypatch, model):
     monkeypatch.setattr(custom_build, "_read_settings", lambda: (AGENT, db["agent"]))
     # The stand-in, and not whatever Ollama the machine the tests run on may have.
     monkeypatch.setattr(custom_build, "_read_ollama_url", lambda: model.url)
+    monkeypatch.setattr(custom_build, "_read_judge", lambda: JUDGE["at"])
     given = manager().prefetch_all("which postgres runs staging?", session_id="s1")
     assert recall.HEADER in given and STAGING in given
     assert [path for path, _ in model.sent] == ["/api/tags", "/api/embed", "/api/tags"]
