@@ -1,0 +1,48 @@
+"""The queue a fact waits in when the judge could not decide on it: a file of the plugin's own, under the
+Hermes home of the machine. Each test has a Hermes home of its own."""
+
+import pytest
+
+from custom_build import store_queue as queue
+
+FACT = queue.Waiting(
+    body="The staging database runs Postgres 17.",
+    basis="tool_observed",
+    project=None,
+    machine_name="host-a",
+    session_id="s1",
+)
+OTHER = FACT._replace(body="Andrew takes his coffee without sugar.", project="a" * 64, session_id=None)
+
+
+@pytest.fixture(autouse=True)
+def home(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    return tmp_path
+
+
+def test_a_queue_nothing_was_added_to_holds_nothing():
+    assert queue.waiting() == []
+
+
+def test_a_fact_waits_as_it_was_added_with_one_try_counted():
+    queue.add(FACT)
+    ((row, fact, tries),) = queue.waiting()
+    assert (fact, tries) == (FACT, 1) and isinstance(row, int)
+
+
+def test_facts_wait_in_the_order_they_were_added():
+    queue.add(FACT)
+    queue.add(OTHER)
+    assert [fact for _, fact, _ in queue.waiting()] == [FACT, OTHER]
+
+
+def test_the_queue_is_a_file_of_the_plugins_own_under_the_hermes_home(home):
+    queue.add(FACT)
+    assert (home / "plugin-data" / "custom_build" / "store_queue.db").is_file()
+
+
+def test_another_hermes_home_has_a_queue_of_its_own(tmp_path, monkeypatch):
+    queue.add(FACT)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "another"))
+    assert queue.waiting() == []

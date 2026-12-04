@@ -36,7 +36,7 @@ from custom_build import judge, search, tool
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 
-def test_recall_over_the_guide_set(db, tmp_path):
+def test_recall_over_the_guide_set(db, tmp_path, monkeypatch):
     url = os.environ.get("EVAL_OLLAMA_URL")
     if not url:
         pytest.fail("EVAL_OLLAMA_URL is not set: this run needs an Ollama that has the pinned model")
@@ -45,6 +45,8 @@ def test_recall_over_the_guide_set(db, tmp_path):
         pytest.fail("EVAL_JUDGE_MODEL or EVAL_JUDGE_KEY is not set: this run needs the judge that reranks")
     at = judge.At(judge.URL, model, key)
     register_redaction_patterns(custom_build.REDACTION_PATTERNS, source="plugin:custom_build")
+    # A fact the judge cannot decide on is queued under the Hermes home: this run's own, never the machine's.
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes-home"))
 
     def read_settings():
         return AGENT, db["agent"]
@@ -53,14 +55,20 @@ def test_recall_over_the_guide_set(db, tmp_path):
     declared = set_session_cwd(str(tmp_path))
     try:
         stored = {}
+        superseded = []
         for fact in SET["facts"]:
             answer = tool.store_fact(
                 {"fact": fact["fact"], "basis": "tool_observed"},
                 session_id="eval",
                 read_settings=read_settings,
                 read_ollama_url=lambda: url,
+                read_judge=lambda: at,
             )
-            assert set(answer) == {"stored"}, (fact["id"], answer)
+            # A fact of the set can replace an earlier one, when the judge says it does: the earlier one
+            # is then out of every search, which the report has to say.
+            assert "stored" in answer, (fact["id"], answer)
+            if "superseded" in answer:
+                superseded.append([stored[answer["superseded"]], fact["id"]])
             stored[answer["stored"]] = fact["id"]
         found = {}
         for question in SET["questions"]:
@@ -96,6 +104,7 @@ def test_recall_over_the_guide_set(db, tmp_path):
         "embedding": builds,  # as stored with the vectors
         "judge": model,
         "rerank_fallbacks": dict(fallbacks),
+        "superseded": superseded,  # [the fact replaced, the fact that replaced it]
         "facts": len(stored),
         **score(SET["questions"], found),
     }

@@ -20,6 +20,23 @@ narration = [
 similarity = 0.92
 # Characters, at or under which a text counts as short.
 short_chars = 300
+# Cosine similarity from which a pair that does not supersede outright, being under the similarity above
+# or holding a long text, goes to the judge.
+ask_judge_from = 0.80
+# The probability both of the judge's answers must reach for the new fact to supersede the stored one.
+judge_threshold = 0.75
+
+# The judge's two questions about such a pair. The stored text and the new one are the request's state,
+# as `stored` and `new`.
+[supersede.questions.same_subject]
+instructions = "Are `stored` and `new` about the same subject?"
+criteria.true = "Both state something about the same thing: the same setting, machine, person, decision or preference."
+criteria.false = "They are about different things, even where they share words."
+
+[supersede.questions.supersedes]
+instructions = "Does `new` replace what `stored` says, so that `stored` should no longer be relied on?"
+criteria.true = "`new` updates, corrects or restates `stored`, so `stored` is out of date or redundant."
+criteria.false = "`stored` stays true and useful beside `new`: `new` adds something else, or is about another thing."
 
 # The rerank: the judge's probability that a recalled fact helps answer the user's message. The message is
 # the request's state, and each fact is in a question of its own, its text in place of {note}. A fact the

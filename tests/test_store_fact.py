@@ -11,6 +11,7 @@ import hashlib
 import json
 import logging
 import os
+import pathlib
 import subprocess
 import threading
 import time
@@ -22,7 +23,8 @@ from agent.runtime_cwd import reset_session_cwd, set_session_cwd
 from conftest import AGENT, DIGEST, MIGRATIONS, judge_at, point
 
 import custom_build
-from custom_build import embedding, failures, settings, tool, write_path
+from custom_build import embedding, failures, judge, settings, tool, write_path
+from custom_build import store_queue as queue
 
 # Shaped like Supabase's documented keys. A fake value, put together at run time so that no key-shaped
 # literal sits in the repository for a secret scanner to flag.
@@ -74,6 +76,12 @@ def judged(judge):
     return judge
 
 
+@pytest.fixture(autouse=True)
+def home(tmp_path, monkeypatch):
+    """A Hermes home of the test's own, where the queue of facts the judge could not decide on is kept."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes-home"))
+
+
 @pytest.fixture
 def lines(caplog):
     """(level name, the JSON object) for each line the failure module logged."""
@@ -123,6 +131,7 @@ def store(db, args=None, *, machine_name=AGENT, url=None):
         session_id="s1",
         read_settings=lambda: (machine_name, url or db["agent"]),
         read_ollama_url=lambda: OLLAMA["url"],
+        read_judge=lambda: JUDGE["at"],
     )
 
 
@@ -260,13 +269,138 @@ def test_a_short_fact_very_close_to_a_stored_one_supersedes_it(db, model, lines)
 
 def test_the_thresholds_are_the_ones_in_the_file():
     assert (write_path.SUPERSEDE_SIMILARITY, write_path.SHORT_CHARS) == (0.92, 300)
+    assert (write_path.ASK_JUDGE_FROM, write_path.JUDGE_THRESHOLD) == (0.8, 0.75)
 
 
-def test_a_fact_only_somewhat_close_to_a_stored_one_is_stored_beside_it(db, model):
+# Somewhat close, or very close and long: the judge says whether the new fact replaces the stored one.
+
+SAME, REPLACES = "same subject", "replace what"  # words of the two questions the stand-in judge knows them by
+
+
+def test_the_judge_is_asked_about_a_fact_somewhat_close_to_a_stored_one(db, model, judged):
+    older(db)
+    model.vectors[NEWER] = point(FAR)
+    store(db, {"fact": NEWER, "basis": "tool_observed"})
+    ((path, body, _),) = judged.sent
+    assert path == "/v1/systemone" and body["model"] == JUDGE["at"].model
+    assert body["state"] == {"stored": FACT, "new": NEWER}
+    assert set(body["questions"]) == {"same_subject", "supersedes"}
+
+
+def test_a_fact_the_judge_says_replaces_a_stored_one_supersedes_it(db, model, judged, lines):
     old = older(db)
     model.vectors[NEWER] = point(FAR)
+    judged.scores = {SAME: 0.75, REPLACES: 0.9}  # the threshold itself is enough
+    answer = store(db, {"fact": NEWER, "basis": "tool_observed"})
+    assert answer["superseded"] == old and replaced(db) == {old: answer["stored"]}
+    assert lines() == []
+
+
+@pytest.mark.parametrize("scores", [{SAME: 0.9, REPLACES: 0.74}, {SAME: 0.74, REPLACES: 0.9}, {}])
+def test_a_fact_the_judge_does_not_say_replaces_a_stored_one_is_stored_beside_it(db, model, judged, scores):
+    old = older(db)
+    model.vectors[NEWER] = point(FAR)
+    judged.scores = scores
     assert set(store(db, {"fact": NEWER, "basis": "tool_observed"})) == {"stored"}
     assert replaced(db) == {} and len(facts(db)) == 2 and old
+
+
+@pytest.mark.parametrize("weights", [NEAR, {0: 1, 1: 0.9}], ids=["very close and short", "under the asking line"])
+def test_the_judge_is_not_asked_about_a_pair_it_is_not_needed_for(db, model, judged, weights):
+    # Cosine 0.995, which supersedes outright, and 0.743, which is under 0.80.
+    older(db)
+    model.vectors[NEWER] = point(weights)
+    store(db, {"fact": NEWER, "basis": "tool_observed"})
+    assert judged.sent == []
+
+
+def test_a_store_with_no_fact_to_compare_with_asks_the_judge_nothing(db, judged):
+    assert set(store(db)) == {"stored"} and judged.sent == []
+
+
+@pytest.mark.parametrize(
+    ("answer", "code"), [("error", "judge.error"), ("not json", "judge.error"), ("slow", "judge.timeout")]
+)
+def test_a_fact_the_judge_could_not_decide_on_is_queued_and_not_stored(
+    db, model, judged, lines, monkeypatch, answer, code
+):
+    monkeypatch.setattr(judge, "DEADLINE", 0.3)
+    older(db)
+    model.vectors[NEWER] = point(FAR)
+    judged.answer = answer
+    assert store(db, {"fact": NEWER, "basis": "tool_observed"}) == {"error": "store.gate_error", "queued": True}
+    assert [body for body, *_ in facts(db)] == [FACT] and replaced(db) == {}
+    ((_, waiting, tries),) = queue.waiting()
+    assert waiting == queue.Waiting(NEWER, "tool_observed", None, AGENT, "s1") and tries == 1
+    # The judge's own failure first, so that it is on record whatever the queue then does.
+    assert [(level, line["code"], line["result"], line["reason"]) for level, line in lines()] == [
+        ("WARNING", code, "failed", None),
+        ("WARNING", "store.gate_error", "failed", f"{code}; the fact is queued for retry"),
+    ]
+    assert events(db) == [(AGENT, code, "failed", "s1"), (AGENT, "store.gate_error", "failed", "s1")]
+
+
+def test_a_fact_the_judge_refuses_to_read_is_recorded_and_neither_stored_nor_queued(db, model, judged, lines):
+    older(db)
+    model.vectors[NEWER] = point(FAR)
+    judged.answer = "too big"
+    assert store(db, {"fact": NEWER, "basis": "tool_observed"}) == {"error": "store.gate_error", "queued": False}
+    assert [body for body, *_ in facts(db)] == [FACT] and queue.waiting() == []
+    assert [(line["code"], line["result"], line["reason"]) for _, line in lines()] == [
+        ("judge.error", "failed", "the judge refused the request as over its context"),
+        ("store.gate_error", "failed", "the judge refused the request; the fact is dropped"),
+    ]
+    assert events(db) == [(AGENT, "judge.error", "failed", "s1"), (AGENT, "store.gate_error", "failed", "s1")]
+
+
+def test_a_judge_whose_settings_are_unusable_is_a_crash_before_anything_is_sent_or_stored(db, model, judged):
+    def unusable():
+        raise settings.Unusable("config.missing", ["TYPESAFE_API_KEY"])
+
+    with pytest.raises(settings.Unusable):
+        tool.store_fact(
+            ARGS,
+            session_id="s1",
+            read_settings=lambda: (AGENT, db["agent"]),
+            read_ollama_url=lambda: OLLAMA["url"],
+            read_judge=unusable,
+        )
+    assert model.sent == [] and judged.sent == [] and facts(db) == []
+
+
+def test_a_key_in_a_queued_fact_is_already_masked(db, model, judged):
+    from agent.redact import register_redaction_patterns
+
+    register_redaction_patterns(custom_build.REDACTION_PATTERNS, source="plugin:custom_build")
+    fake = "sb_" + "secret_" + "N7UNd0UgjKTV-Uodkm0Hg0_xSvQ7d3m"
+    older(db)
+    judged.answer = "error"
+    text = f"The staging database key is {fake} since the move."
+    masked = failures.redact(text)
+    assert fake not in masked and masked != text
+    # The Ollama is asked for the masked text's vector: somewhat close, so that the judge is asked and fails.
+    model.vectors[masked] = point(FAR)
+    assert store(db, {"fact": text, "basis": "tool_observed"}) == {"error": "store.gate_error", "queued": True}
+    ((_, waiting, _),) = queue.waiting()
+    assert waiting.body == masked
+    queued = (pathlib.Path(os.environ["HERMES_HOME"]) / "plugin-data" / "custom_build" / "store_queue.db").read_bytes()
+    assert fake.encode() not in queued and b"The staging database key is" in queued
+
+
+def test_a_queue_that_cannot_be_written_is_a_crash_and_nothing_is_stored(
+    db, model, judged, lines, tmp_path, monkeypatch
+):
+    blocked = tmp_path / "not-a-folder"
+    blocked.write_text("a file where the Hermes home should be", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(blocked))
+    older(db)
+    model.vectors[NEWER] = point(FAR)
+    judged.answer = "error"
+    with pytest.raises(OSError):
+        store(db, {"fact": NEWER, "basis": "tool_observed"})
+    assert [body for body, *_ in facts(db)] == [FACT]
+    # What the judge did is on record, and nothing says the fact was queued.
+    assert [line["code"] for _, line in lines()] == ["judge.error"]
 
 
 @pytest.mark.parametrize(("across", "superseded"), [(0.41, True), (0.44, False)])
@@ -287,6 +421,14 @@ def test_a_long_text_supersedes_nothing_and_is_not_superseded_however_close(db, 
     model.vectors[new_text] = point(NEAR)
     assert set(store(db, {"fact": new_text, "basis": "tool_observed"})) == {"stored"}
     assert replaced(db) == {} and len(facts(db)) == 2
+
+
+def test_a_long_text_very_close_to_a_stored_one_supersedes_it_when_the_judge_says_so(db, model, judged):
+    long_text = "The staging database runs Postgres 17, " + "and so does its replica, " * 12 + "as of today."
+    old = older(db)
+    model.vectors[long_text] = point(NEAR)
+    judged.scores = {SAME: 0.9, REPLACES: 0.9}
+    assert store(db, {"fact": long_text, "basis": "tool_observed"})["superseded"] == old
 
 
 def test_a_text_of_exactly_the_short_length_still_supersedes(db, model):
@@ -407,18 +549,24 @@ def filter_file(tmp_path, text):
 
 
 FILTER = "min_length = 4\nnarration = ['^let me']\n"
-SUPERSEDE = "[supersede]\nsimilarity = 0.9\nshort_chars = 200\n"
+PAIR = (
+    "[supersede.questions.same_subject]\ninstructions = 'Same subject?'\ncriteria.true = 'Yes.'\ncriteria.false = 'No.'\n"
+    "[supersede.questions.supersedes]\ninstructions = 'Replaces it?'\ncriteria.true = 'Yes.'\ncriteria.false = 'No.'\n"
+)
+CLOSE = "[supersede]\nsimilarity = 0.9\nshort_chars = 200\n"
+SUPERSEDE = CLOSE + "ask_judge_from = 0.7\njudge_threshold = 0.6\n" + PAIR
 ASKED = "[rerank.question]\ninstructions = 'Does {note} help?'\ncriteria.true = 'It helps.'\ncriteria.false = 'It does not.'\n"
 RERANK = "[rerank]\nfloor = 0.25\n" + ASKED
 
 
 def test_the_filters_file_is_read_as_written(tmp_path):
-    length, patterns, similarity, short, floor, question = write_path.load(
-        filter_file(tmp_path, FILTER + SUPERSEDE + RERANK)
-    )
-    assert length == 4 and [pattern.pattern for pattern in patterns] == ["^let me"]
-    assert (similarity, short, floor) == (0.9, 200, 0.25)
-    assert question == {"instructions": "Does {note} help?", "true": "It helps.", "false": "It does not."}
+    values = write_path.load(filter_file(tmp_path, FILTER + SUPERSEDE + RERANK))
+    assert values.min_length == 4 and [pattern.pattern for pattern in values.narration] == ["^let me"]
+    assert (values.supersede_similarity, values.short_chars, values.rerank_floor) == (0.9, 200, 0.25)
+    assert values.rerank_question == {"instructions": "Does {note} help?", "true": "It helps.", "false": "It does not."}
+    assert (values.ask_judge_from, values.judge_threshold) == (0.7, 0.6)
+    assert values.same_subject == {"instructions": "Same subject?", "true": "Yes.", "false": "No."}
+    assert values.supersedes == {"instructions": "Replaces it?", "true": "Yes.", "false": "No."}
 
 
 @pytest.mark.parametrize(
@@ -444,6 +592,23 @@ def test_the_filters_file_is_read_as_written(tmp_path):
         FILTER + "[supersede]\nsimilarity = 0.9\nshort_chars = true\n",
         FILTER + "[supersede]\nsimilarity = 0.9\nshort_chars = 200.5\n",
         FILTER + "supersede = 3\n",
+        FILTER + CLOSE + PAIR + RERANK,  # nothing says when the judge is asked, or what its answers must reach
+        FILTER + CLOSE + "ask_judge_from = 0.7\n" + PAIR + RERANK,
+        FILTER + CLOSE + "judge_threshold = 0.6\n" + PAIR + RERANK,
+        FILTER + CLOSE + "ask_judge_from = '0.7'\njudge_threshold = 0.6\n" + PAIR + RERANK,
+        FILTER
+        + CLOSE
+        + "ask_judge_from = 0\njudge_threshold = 0.6\n"
+        + PAIR
+        + RERANK,  # every pair would go to the judge
+        FILTER + CLOSE + "ask_judge_from = 0.95\njudge_threshold = 0.6\n" + PAIR + RERANK,  # above the similarity
+        FILTER + CLOSE + "ask_judge_from = 0.7\njudge_threshold = true\n" + PAIR + RERANK,
+        FILTER + CLOSE + "ask_judge_from = 0.7\njudge_threshold = 0\n" + PAIR + RERANK,  # any answer would do
+        FILTER + CLOSE + "ask_judge_from = 0.7\njudge_threshold = 1.5\n" + PAIR + RERANK,
+        FILTER + CLOSE + "ask_judge_from = 0.7\njudge_threshold = 0.6\n" + RERANK,  # no questions
+        FILTER + SUPERSEDE.replace("[supersede.questions.supersedes]", "[supersede.questions.other]") + RERANK,
+        FILTER + SUPERSEDE.replace("instructions = 'Same subject?'\n", "") + RERANK,
+        FILTER + SUPERSEDE.replace("criteria.false = 'No.'\n", "", 1) + RERANK,
         FILTER + SUPERSEDE,  # no floor and no question for the rerank
         FILTER + SUPERSEDE + "[rerank]\nfloor = 0.25\n",  # no question
         FILTER + SUPERSEDE + ASKED,  # no floor
@@ -688,8 +853,8 @@ def test_the_tool_runs_with_the_session_hermes_last_named(monkeypatch):
 
     calls = []
 
-    def run(args, *, session_id, read_settings, read_ollama_url):
-        assert read_ollama_url is custom_build._read_ollama_url
+    def run(args, *, session_id, read_settings, read_ollama_url, read_judge):
+        assert read_ollama_url is custom_build._read_ollama_url and read_judge is custom_build._read_judge
         calls.append(session_id)
         return {"stored": "an-id"}
 
@@ -717,7 +882,7 @@ def test_a_tool_the_provider_does_not_offer_raises():
 def test_a_crash_in_the_tool_is_recorded_and_reaches_the_agent_as_a_tool_error_through_hermes(lines, monkeypatch):
     from agent.memory_manager import MemoryManager
 
-    def crash(args, *, session_id, read_settings, read_ollama_url):
+    def crash(args, *, session_id, read_settings, read_ollama_url, read_judge):
         raise RuntimeError("the tool broke")
 
     monkeypatch.setattr(tool, "store_fact", crash)

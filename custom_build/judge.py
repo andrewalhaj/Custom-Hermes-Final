@@ -16,6 +16,8 @@ from . import failures
 URL: Final = "https://api.typesafe.ai"
 # Seconds one request to the judge may take.
 DEADLINE: Final = 2.0
+# The judge's name for a request over one of its context limits, in the body of its refusal.
+_OVER_CONTEXT: Final = "max_tokens_exceeded"
 
 
 class At(NamedTuple):
@@ -52,6 +54,11 @@ class Failed(Exception):
         super().__init__(f"{self.code}: {why}")
 
 
+class Refused(Failed):
+    """The judge refused the request as over its context, which the same request would get again. A
+    Failed, with its code: a caller that does not tell them apart treats it as any other failure."""
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     """A redirect is not followed: the request carries the key and the text, and urllib would send both on
     to whatever address the answer names. The redirect's own status then reaches the caller as an error."""
@@ -83,16 +90,16 @@ def relevance(
     host's name up is not bounded, and neither is an answer that keeps arriving slowly.
 
     Raises Timeout when the judge does not answer in time; Failed when it cannot be reached, answers with
-    an error status or a redirect, or does not answer with one probability from 0 to 1 for each note;
+    an error status or a redirect, or does not answer with one probability from 0 to 1 for each note,
+    and its Refused when the judge refuses the request as over its context;
     ValueError, before anything is sent, when `url` is not an `http://` or `https://` address. An
     ImportError when Hermes's redactor cannot be imported is not caught, and nothing is sent.
     """
-    if not url.startswith(("http://", "https://")):
-        raise ValueError("the judge's address is not an http or https address")
+    _check(url)
     if not notes:
         return []
     criteria = {"true": question["true"], "false": question["false"]}
-    questions = {
+    questions: dict[str, object] = {
         f"c{place}": {
             "type": "noul",
             "instructions": question["instructions"].replace("{note}", failures.redact(note)),
@@ -100,9 +107,46 @@ def relevance(
         }
         for place, note in enumerate(notes)
     }
-    answer = _ask(
-        url, {"model": model, "state": {"message": failures.redact(message)}, "questions": questions}, key, timeout
-    )
+    return _probabilities(url, {"message": failures.redact(message)}, questions, key, model, timeout)
+
+
+def supersede(
+    stored: str,
+    new: str,
+    same_subject: Question,
+    supersedes: Question,
+    *,
+    url: str,
+    key: str,
+    model: str,
+    timeout: float,
+) -> tuple[float, float]:
+    """The judge's two probabilities about a stored fact and a new one: that they are about the same
+    subject, and that the new one replaces what the stored one says.
+
+    One request, as for `relevance`: the two texts are the state, as `stored` and `new`, redacted first,
+    and the questions are asked as worded. Raises what `relevance` raises, and Refused, which is a
+    Failed, when the judge refuses the request as over its context.
+    """
+    questions: dict[str, object] = {
+        name: {
+            "type": "noul",
+            "instructions": question["instructions"],
+            "criteria": {"true": question["true"], "false": question["false"]},
+        }
+        for name, question in (("same_subject", same_subject), ("supersedes", supersedes))
+    }
+    state = {"stored": failures.redact(stored), "new": failures.redact(new)}
+    same, replaces = _probabilities(url, state, questions, key, model, timeout)
+    return same, replaces
+
+
+def _probabilities(
+    url: str, state: dict[str, str], questions: dict[str, object], key: str, model: str, timeout: float
+) -> list[float]:
+    """The judge's probability for each of `questions` about `state`, in the questions' order."""
+    _check(url)
+    answer = _ask(url, {"model": model, "state": state, "questions": questions}, key, timeout)
     # The casts in this module each follow an `isinstance` that proves a container and says nothing of
     # what it holds, which the lines after it check.
     given = cast(dict[str, object], answer).get("answers") if isinstance(answer, dict) else None
@@ -118,10 +162,17 @@ def relevance(
     return probabilities
 
 
+def _check(url: str) -> None:
+    """Raise ValueError for an address urllib would open as a file, or could not open at all. Its own
+    error for an address with no scheme quotes the address."""
+    if not url.startswith(("http://", "https://")):
+        raise ValueError("the judge's address is not an http or https address")
+
+
 def _ask(url: str, body: dict[str, object], key: str, timeout: float) -> object:
     """What the judge at `url` answers to `body`, as parsed JSON. Raises Timeout for a request that times
-    out, and Failed for one that fails, is answered with an error status, or with something that is not
-    JSON."""
+    out; Refused for one the judge refuses as over its context; and Failed for one that fails, is
+    answered with any other error status, or with something that is not JSON."""
     request = urllib.request.Request(
         url + "/v1/systemone",
         data=json.dumps(body).encode(),
@@ -129,6 +180,7 @@ def _ask(url: str, body: dict[str, object], key: str, timeout: float) -> object:
     )
     failed = ""
     answer: object = None
+    refusal: urllib.error.HTTPError | None = None
     try:
         with _OPENER.open(request, timeout=timeout) as response:
             answer = json.load(response)
@@ -137,12 +189,32 @@ def _ask(url: str, body: dict[str, object], key: str, timeout: float) -> object:
     # can quote what was sent or answered, and an exception raised in here would carry it as its context.
     except TimeoutError:
         failed = "judge.timeout"
+    except urllib.error.HTTPError as error:
+        failed = "judge.error"
+        # A 400 is kept to be read below: its body says whether the same request would be refused again.
+        if error.code == 400:
+            refusal = error
+        else:
+            error.close()
     except urllib.error.URLError as error:
         failed = "judge.timeout" if isinstance(error.reason, TimeoutError) else "judge.error"
     # Any other failure to connect or to read is an OSError; an answer cut off or garbled as it is read
     # is http.client's; one that is not JSON, or not text, is a ValueError.
     except (OSError, http.client.HTTPException, ValueError):
         failed = "judge.error"
+    told: object = None
+    if refusal is not None:
+        try:
+            told = json.load(refusal)
+        except (OSError, http.client.HTTPException, ValueError):
+            # A refusal that cannot be read is not known to repeat, so it stays an ordinary failure.
+            failed = "judge.error"
+        finally:
+            refusal.close()
+    detail = cast(dict[str, object], told).get("detail") if isinstance(told, dict) else None
+    # Only the judge's own name for the cause is read: the rest of the body is its text, and can repeat the request's.
+    if isinstance(detail, dict) and cast(dict[str, object], detail).get("error_type") == _OVER_CONTEXT:
+        raise Refused("the judge refused the request as over its context")
     if failed == "judge.timeout":
         raise Timeout("the judge did not answer in time")
     if failed:

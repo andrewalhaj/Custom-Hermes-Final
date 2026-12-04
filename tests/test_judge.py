@@ -203,3 +203,89 @@ def test_a_judge_setting_that_is_missing_or_not_text_is_config_missing_and_named
         settings.judge(Context(judge_model=model))
     assert (caught.value.code, caught.value.names) == ("config.missing", names)
     assert KEY not in f"{caught.value} {caught.value!r}"
+
+
+# A pair of facts: is the new one about the same subject as the stored one, and does it replace it?
+
+SAME: client.Question = {
+    "instructions": "Are `stored` and `new` about the same subject?",
+    "true": "Both state something about the same thing.",
+    "false": "They are about different things.",
+}
+REPLACES: client.Question = {
+    "instructions": "Does `new` replace what `stored` says?",
+    "true": "`new` updates or corrects `stored`.",
+    "false": "`stored` stays true beside `new`.",
+}
+STORED, NEW = "The staging database runs Postgres 16.", "The staging database runs Postgres 17."
+
+
+def decide(judge, *, stored=STORED, new=NEW, timeout=2.0):
+    return client.supersede(stored, new, SAME, REPLACES, url=judge.url, key=KEY, model=MODEL, timeout=timeout)
+
+
+def test_a_pair_gets_the_two_probabilities(judge):
+    judge.scores = {"same subject": 0.9, "replace": 0.2}
+    assert decide(judge) == (0.9, 0.2)
+    ((path, body, authorization),) = judge.sent
+    assert path == "/v1/systemone" and authorization == f"Bearer {KEY}"
+    assert body["state"] == {"stored": STORED, "new": NEW}
+    assert body["questions"] == {
+        "same_subject": {
+            "type": "noul",
+            "instructions": SAME["instructions"],
+            "criteria": {"true": SAME["true"], "false": SAME["false"]},
+        },
+        "supersedes": {
+            "type": "noul",
+            "instructions": REPLACES["instructions"],
+            "criteria": {"true": REPLACES["true"], "false": REPLACES["false"]},
+        },
+    }
+
+
+def test_a_key_in_either_text_of_a_pair_does_not_leave_the_host(judge):
+    from agent.redact import register_redaction_patterns
+
+    import custom_build
+
+    register_redaction_patterns(custom_build.REDACTION_PATTERNS, source="plugin:custom_build")
+    fake = "sb_" + "secret_" + "N7UNd0UgjKTV-Uodkm0Hg0_xSvQ7d3m"
+    decide(judge, stored=f"The old key was {fake}", new=f"The new key is {fake}")
+    ((_, body, _),) = judge.sent
+    assert fake not in json.dumps(body)
+    assert body["state"]["stored"].startswith("The old key was ") and body["state"]["new"].startswith("The new key is ")
+
+
+def test_a_request_refused_as_over_the_judges_context_is_told_apart(judge, caplog):
+    caplog.set_level(logging.DEBUG)
+    judge.answer = "too big"
+    with pytest.raises(client.Refused) as caught:
+        decide(judge)
+    assert isinstance(caught.value, client.Failed) and caught.value.code == "judge.error"
+    assert_says_nothing(caught.value, judge, caplog)
+
+
+@pytest.mark.parametrize(
+    "answer", ["bad request", "a refusal with no type", "a refusal that is not json", "error", "refused"]
+)
+def test_any_other_refusal_is_an_error_a_later_request_may_not_get(judge, caplog, answer):
+    caplog.set_level(logging.DEBUG)
+    judge.answer = answer
+    with pytest.raises(client.Failed) as caught:
+        decide(judge)
+    assert not isinstance(caught.value, client.Refused)
+    assert_says_nothing(caught.value, judge, caplog)
+
+
+def test_a_pair_the_judge_does_not_answer_in_time_has_timed_out(judge):
+    judge.answer = "slow"
+    with pytest.raises(client.Timeout):
+        decide(judge, timeout=0.3)
+
+
+def test_an_address_that_is_not_http_is_refused_whatever_is_asked():
+    with pytest.raises(ValueError, match="not an http or https address"):
+        client.relevance(MESSAGE, [], QUESTION, url="judge.example", key=KEY, model=MODEL, timeout=2)
+    with pytest.raises(ValueError, match="not an http or https address"):
+        client.supersede(STORED, NEW, SAME, REPLACES, url="judge.example", key=KEY, model=MODEL, timeout=2)
