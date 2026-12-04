@@ -44,10 +44,24 @@ def add(fact: Waiting) -> None:
 
 
 def waiting() -> list[tuple[int, Waiting, int]]:
-    """Every fact in the queue as (its row, the fact, the tries counted so far), in the order they were added."""
+    """Every fact in the queue as (its row, the fact, the tries counted so far): the facts tried least
+    first, and among those the oldest, so that a fact the judge keeps failing on moves behind the others."""
     with _open() as db:
         # The cast: sqlite3 gives rows of anything, and these three columns are what the table declares.
         rows = cast(
-            list[tuple[int, str, int]], db.execute("select id, fact, attempts from queued order by id").fetchall()
+            list[tuple[int, str, int]],
+            db.execute("select id, fact, attempts from queued order by attempts, id").fetchall(),
         )
     return [(row, Waiting(**json.loads(text)), attempts) for row, text, attempts in rows]
+
+
+def done(row: int) -> None:
+    """Take the fact at `row` out of the queue: it was stored, or never can be."""
+    with _open() as db, db:
+        db.execute("delete from queued where id = ?", (row,))
+
+
+def again(row: int) -> None:
+    """Count one more try for the fact at `row`, which stays in the queue."""
+    with _open() as db, db:
+        db.execute("update queued set attempts = attempts + 1 where id = ?", (row,))
