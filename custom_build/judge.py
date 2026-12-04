@@ -9,13 +9,21 @@ import http.client
 import json
 import urllib.error
 import urllib.request
-from typing import ClassVar, Final, TypedDict, cast
+from typing import ClassVar, Final, NamedTuple, TypedDict, cast
 
 from . import failures
 
 URL: Final = "https://api.typesafe.ai"
 # Seconds one request to the judge may take.
 DEADLINE: Final = 2.0
+
+
+class At(NamedTuple):
+    """Where the judge is and how it is asked: its address, the model's name, and the key."""
+
+    url: str
+    model: str
+    key: str
 
 
 class Question(TypedDict):
