@@ -157,7 +157,7 @@ def test_a_fact_is_found_by_its_meaning_when_it_shares_no_word_with_the_query(db
     model.vectors[DRINK] = point({1: 1, 2: 0.2})
     first, second = find(db, DRINK)["results"]
     assert (first["id"], first["fact"], first["by_meaning"], first["by_words"]) == (coffee, COFFEE, 1, None)
-    # With no floor yet, the search by meaning gives the facts nearest the query, however far the last is.
+    # The stand-in judge finds each as likely as the other to help, so the nearest facts come in their order.
     assert (second["fact"], second["by_meaning"], second["by_words"]) == (STAGING, 2, None)
 
 
@@ -547,8 +547,8 @@ def test_a_judge_that_fails_leaves_the_fused_order_and_is_recorded_as_degraded(
     results = find(db)["results"]
     assert [result["fact"] for result in results] == [f"Postgres note {number}." for number in range(1, 6)]
     assert all(result["ranked_by"] == "fusion" and result["score"] is None for result in results)
-    assert [(level, line["code"], line["result"], line["reason"]) for level, line in lines()] == [
-        ("WARNING", "rerank.fallback", "degraded", reason)
+    assert [(level, line["code"], line["result"], line["reason"], line["detail"]) for level, line in lines()] == [
+        ("WARNING", "rerank.fallback", "degraded", reason, {"asked": True})
     ]
     assert events(db) == [(AGENT, "rerank.fallback", "degraded", "s1")]
 
@@ -557,8 +557,9 @@ def test_a_rerank_with_no_time_left_is_not_asked_for(db, judged, lines, monkeypa
     monkeypatch.setattr(tool, "RERANK_MARGIN", search.DEADLINE_MS / 1000)
     keep(db, STAGING)
     assert found(db) == [STAGING] and judged.sent == []
-    assert [(line["code"], line["result"], line["reason"]) for _, line in lines()] == [
-        ("rerank.fallback", "degraded", "judge.timeout")
+    # The judge was not asked, which the event says: its reason alone would point at the judge.
+    assert [(line["code"], line["result"], line["reason"], line["detail"]) for _, line in lines()] == [
+        ("rerank.fallback", "degraded", "judge.timeout", {"asked": False})
     ]
 
 

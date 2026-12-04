@@ -110,3 +110,37 @@ def test_psycopg_does_quote_the_string_it_cannot_parse():
 
     with pytest.raises(psycopg.ProgrammingError, match=MARKER):
         psycopg.conninfo.conninfo_to_dict(UNPARSABLE)
+
+
+# The judge's model and key, through the same Hermes
+
+JUDGE_SCENARIO = SCENARIO.replace("list(settings.read(ctx))", "list(settings.judge(ctx))")
+# Not a key of any service: it stands for one, and is put together here so that no key-shaped literal
+# sits in the repository.
+STAND_IN_KEY = "stand-in-" + "judge-key-7Qx"
+
+
+def read_judge(tmp_path, *, model=None, key=None):
+    """What `settings.judge` gave in a throwaway home: `model` as a person types it after `judge_model:` in
+    config.yaml, `key` as the value after `TYPESAFE_API_KEY=` in .env, each None when it is not there."""
+    home = tmp_path / "home"
+    copy_plugin(home / "plugins" / "custom_build")
+    entry = "" if model is None else f"  entries:\n    custom_build:\n      settings:\n        judge_model: {model}\n"
+    (home / "config.yaml").write_text(f"plugins:\n  enabled:\n    - custom_build\n{entry}", encoding="utf-8")
+    if key is not None:
+        (home / ".env").write_text(f"TYPESAFE_API_KEY={key}\n", encoding="utf-8")
+    result = hermes(tmp_path, home, JUDGE_SCENARIO)
+    assert result.returncode == 0, result.stderr[-2000:]
+    return json.loads(result.stdout.strip().splitlines()[-1])
+
+
+def test_the_judges_model_and_key_are_read_through_hermes(tmp_path):
+    assert read_judge(tmp_path, model="jev-1.14.0", key=STAND_IN_KEY) == {"read": ["jev-1.14.0", STAND_IN_KEY]}
+
+
+def test_a_home_without_the_judges_settings_names_both(tmp_path):
+    answer = read_judge(tmp_path)
+    assert (answer["code"], answer["names"]) == (
+        "config.missing",
+        ["plugins.entries.custom_build.settings.judge_model", "TYPESAFE_API_KEY"],
+    )

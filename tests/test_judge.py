@@ -8,6 +8,7 @@ maintainer's, recorded in the pull request.
 import json
 import logging
 import time
+import urllib.error
 
 import pytest
 from conftest import Judge
@@ -113,6 +114,18 @@ def test_a_judge_that_does_not_answer_in_time_has_timed_out(judge, caplog):
         ask(judge, timeout=0.3)
     assert time.monotonic() - started < 1.2
     assert caught.value.code == "judge.timeout" and str(caught.value).startswith("judge.timeout: ")
+    assert_says_nothing(caught.value, judge, caplog)
+
+
+def test_a_judge_that_cannot_be_connected_to_in_time_has_timed_out(judge, caplog, monkeypatch):
+    # urllib wraps a timeout while connecting in its own error, where one while reading comes bare.
+    def refuse(request, timeout):
+        raise urllib.error.URLError(TimeoutError(f"timed out reaching {request.full_url}"))
+
+    monkeypatch.setattr(client._OPENER, "open", refuse)
+    caplog.set_level(logging.DEBUG)
+    with pytest.raises(client.Timeout) as caught:
+        ask(judge)
     assert_says_nothing(caught.value, judge, caplog)
 
 
