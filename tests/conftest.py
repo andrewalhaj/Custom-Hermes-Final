@@ -8,7 +8,8 @@ run at a time. The fixture fails before creating anything when the server alread
 including one left over from an interrupted run, and drops only the roles it created.
 
 `ollama` gives a test a stand-in for the Ollama that embeds: a server on this machine that speaks Ollama's
-two endpoints, the list of models and the embed call. No model runs here.
+two endpoints, the list of models and the embed call. `judge` gives one for the judge: a server that
+speaks its one endpoint. No model runs here.
 """
 
 import http.server
@@ -192,3 +193,97 @@ def ollama():
     yield stand_in
     stand_in.server.shutdown()
     stand_in.server.server_close()
+
+
+class Judge:
+    """A stand-in for the judge: how it answers a request, and what it was sent."""
+
+    def __init__(self):
+        self.answer = "scores"
+        self.scores = {}  # the probability this server gives a question whose instructions hold a text
+        self.redirect = None  # (status, another server's address), to answer a request with a redirect
+        self.sent = []  # (path, the body, the Authorization header) of each request
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def reply(self, status, body):
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self):
+                outer.sent.append((self.path, None, self.headers.get("Authorization")))
+                return self.reply(405, b"{}")
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                outer.sent.append((self.path, body, self.headers.get("Authorization")))
+                if outer.redirect:
+                    self.send_response(outer.redirect[0])
+                    self.send_header("Location", outer.redirect[1] + self.path)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return None
+
+                def score(question):
+                    held = [value for text, value in outer.scores.items() if text in question["instructions"]]
+                    return held[0] if held else 0.5
+
+                nouls = {name: {"type": "noul", "noul": score(asked)} for name, asked in body["questions"].items()}
+                first = next(iter(nouls))
+
+                def answers(given):
+                    whole = {"model": body["model"], "answers": given, "usage": {"input_tokens": 1, "output_tokens": 1}}
+                    return (200, json.dumps(whole).encode())
+
+                replies = {
+                    "scores": answers(nouls),
+                    "one answer too few": answers({name: noul for name, noul in nouls.items() if name != first}),
+                    "not a probability": answers({**nouls, first: {"type": "noul", "noul": "likely"}}),
+                    "a boolean": answers({**nouls, first: {"type": "noul", "noul": True}}),
+                    "above one": answers({**nouls, first: {"type": "noul", "noul": 1.5}}),
+                    "another type": answers({**nouls, first: {"type": "choice", "choice": "yes"}}),
+                    "answers not a mapping": answers(["high"]),
+                    "no answers": (200, b"{}"),
+                    "not json": (200, b"<html>bad gateway</html>"),
+                    # The service's refusals can repeat what was sent.
+                    "error": (500, json.dumps({"detail": f"could not read {body['state']}"}).encode()),
+                    "refused": (
+                        401,
+                        json.dumps({"detail": f"no such key: {self.headers.get('Authorization')}"}).encode(),
+                    ),
+                }
+                if outer.answer == "slow":
+                    time.sleep(1.5)
+                    return self.reply(*replies["scores"])
+                if outer.answer == "hangs up":
+                    return self.connection.close()
+                if outer.answer == "cut off":
+                    # More promised than sent: the client's read ends short, which is not a socket error.
+                    self.send_response(200)
+                    self.send_header("Content-Length", "50000")
+                    self.end_headers()
+                    self.wfile.write(b'{"answers": {"c0": ')
+                    self.wfile.flush()
+                    return self.connection.close()
+                return self.reply(*replies[outer.answer])
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def stop(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+@pytest.fixture
+def judge():
+    stand_in = Judge()
+    yield stand_in
+    stand_in.stop()
