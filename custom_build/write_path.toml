@@ -1,4 +1,5 @@
-# The pattern filter on a fact the agent stores on purpose. A fact that fails it is refused, not stored.
+# The write path's values: the pattern filter on a fact the agent stores on purpose, and when a new fact
+# supersedes a stored one. A fact that fails the filter is refused, not stored.
 
 # Characters, after surrounding whitespace is dropped.
 min_length = 10
@@ -11,3 +12,11 @@ narration = [
   '\b(my own methodology|my instincts?|my gut)\b',
   '''^\s*(let me|let's|I will|I'll|I am going to|I'm going to|now I|next I)\b''',
 ]
+
+# A new fact supersedes the nearest live fact of its project when the two are this close in meaning and
+# both are short. Changing either value is a change to what is remembered: measure it first.
+[supersede]
+# Cosine similarity, at or above which the two count as very close.
+similarity = 0.92
+# Characters, at or under which a text counts as short.
+short_chars = 300

@@ -1,4 +1,4 @@
-"""The search over stored facts, by meaning and by words.
+"""The search over stored facts, by meaning and by words. It reads live facts: those no other has superseded.
 
 A session in a project reads that project's facts and the facts with no project; a session with no project
 reads only the facts with no project, and never another project's.
@@ -22,7 +22,7 @@ DEADLINE_MS: Final = 6000
 # The function gives the pool back, best first.
 _FUSED: Final = """
 select id::text, body, basis, created_at::date::text, by_meaning, by_words
-from memory.search_facts(%(vector)s, %(query)s, %(project)s, %(pool)s, %(k)s)
+from memory.search_live_facts(%(vector)s, %(query)s, %(project)s, %(pool)s, %(k)s)
 limit %(limit)s
 """
 
@@ -42,7 +42,7 @@ def facts(conn: psycopg.Connection[TupleRow], query: str, vector: list[float], p
     """The facts nearest `vector` in meaning and those that share a word with `query`, fused, best first.
 
     `vector` is the query's, from the build whose vectors the store holds. At most RESULTS facts, from the scope of
-    a session whose project key is `project`; an empty list when the store has no fact with a vector in
+    a session whose project key is `project`; an empty list when the store has no live fact with a vector in
     that scope and none shares a word with `query`. `conn` is in autocommit mode with no transaction
     open, and is left that way.
 
