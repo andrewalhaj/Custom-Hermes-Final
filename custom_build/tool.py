@@ -83,8 +83,10 @@ def store_fact(
     `db.unreachable` when the connection is lost during that or during the write, `db.query` when the
     store refuses the write, by its row policy or for want of a grant. Otherwise what `_write` answers:
     `{"stored": id}`, the id of the new row or of the live fact of this project that already holds the
-    text, and `"superseded": id` beside it when the new fact replaced a stored one. The connection is
-    closed before returning.
+    text, and `"superseded": id` beside it when the new fact replaced a stored one. A fact the store
+    refuses as a second live copy of its text, which another call stored at the same moment, is answered
+    `{"stored": id}` with that call's fact too, after `db.query` is recorded as degraded: that event
+    goes with a stored fact, not a failure. The connection is closed before returning.
 
     Anything else is not caught: settings.Unusable from `read_settings` or `read_ollama_url`, what
     `project.current` raises for a workspace it cannot key, an ImportError when Hermes's redactor cannot be
