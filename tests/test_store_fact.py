@@ -1013,6 +1013,19 @@ def test_an_empty_queue_reads_no_setting_and_opens_nothing(model, judged):
     assert model.sent == [] and judged.sent == []
 
 
+def test_a_retried_fact_whose_event_the_store_refuses_still_leaves_the_queue_and_is_logged(db, lines):
+    with psycopg.connect(db["owner"], autocommit=True) as owner:
+        owner.execute("revoke insert on memory.events from memory_agent")
+    queue.add(WAITING)
+    retry(db)
+    # The fact is stored, so it has nothing left to wait for; what the store did not take is in the log.
+    assert waits() == [] and [body for body, *_ in facts(db)] == [NEWER] and events(db) == []
+    assert [(level, line["code"]) for level, line in lines()] == [
+        ("WARNING", "store.gate_error"),
+        ("ERROR", "events.write_failed"),
+    ]
+
+
 def test_a_queued_fact_whose_retry_crashes_moves_behind_the_others(db, monkeypatch):
     write = tool._write
 
