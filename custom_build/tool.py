@@ -163,9 +163,9 @@ def retry_queued(
     live fact of its project already holds, leaves the queue, and `store.gate_error` is recorded as
     degraded with the tries it took in its detail. One whose request the judge refuses as over its
     context leaves the queue too, recorded as `store_fact` records it, and the pass goes on. Any other
-    failure is recorded under its code as `store_fact` records it, counts one more try for the fact,
-    which stays, and ends the pass: a judge, an Ollama or a store that is down is asked once a start,
-    however many facts wait.
+    failure is recorded under its code as `store_fact` records it and ends the pass, the fact staying:
+    a judge, an Ollama or a store that is down is asked once a start, however many facts wait. A try
+    is counted for a fact before it is made, so one whose try raises is counted too.
 
     Nothing is read and nothing is opened for an empty queue. When the store cannot be opened,
     `failures.connect` records why and the queue is left as it was. Not caught: what `store_fact` does
@@ -182,6 +182,9 @@ def retry_queued(
         return
     try:
         for row, fact, attempts in queued:
+            # Counted before it is made: a try that crashes then still moves its fact behind the others,
+            # and the next start begins with another.
+            store_queue.again(row)
             answer = _attempt(conn, fact, url, at, waiting=True)
             if "stored" in answer:
                 # Recorded before the fact leaves: a queue that cannot be written then crashes with the
@@ -197,7 +200,6 @@ def retry_queued(
                     detail={"attempts": attempts + 1},
                 )
             elif answer.get("queued") is not False:
-                store_queue.again(row)
                 return
             # Stored, or refused by a judge that is up and would refuse it again.
             store_queue.done(row)
