@@ -260,6 +260,7 @@ def test_a_short_fact_very_close_to_a_stored_one_supersedes_it(db, model, lines)
 
 def test_the_thresholds_are_the_ones_in_the_file():
     assert (write_path.SUPERSEDE_SIMILARITY, write_path.SHORT_CHARS) == (0.92, 300)
+    assert (write_path.ASK_JUDGE_FROM, write_path.JUDGE_THRESHOLD) == (0.8, 0.75)
 
 
 def test_a_fact_only_somewhat_close_to_a_stored_one_is_stored_beside_it(db, model):
@@ -407,18 +408,24 @@ def filter_file(tmp_path, text):
 
 
 FILTER = "min_length = 4\nnarration = ['^let me']\n"
-SUPERSEDE = "[supersede]\nsimilarity = 0.9\nshort_chars = 200\n"
+PAIR = (
+    "[supersede.questions.same_subject]\ninstructions = 'Same subject?'\ncriteria.true = 'Yes.'\ncriteria.false = 'No.'\n"
+    "[supersede.questions.supersedes]\ninstructions = 'Replaces it?'\ncriteria.true = 'Yes.'\ncriteria.false = 'No.'\n"
+)
+CLOSE = "[supersede]\nsimilarity = 0.9\nshort_chars = 200\n"
+SUPERSEDE = CLOSE + "ask_judge_from = 0.7\njudge_threshold = 0.6\n" + PAIR
 ASKED = "[rerank.question]\ninstructions = 'Does {note} help?'\ncriteria.true = 'It helps.'\ncriteria.false = 'It does not.'\n"
 RERANK = "[rerank]\nfloor = 0.25\n" + ASKED
 
 
 def test_the_filters_file_is_read_as_written(tmp_path):
-    length, patterns, similarity, short, floor, question = write_path.load(
-        filter_file(tmp_path, FILTER + SUPERSEDE + RERANK)
-    )
-    assert length == 4 and [pattern.pattern for pattern in patterns] == ["^let me"]
-    assert (similarity, short, floor) == (0.9, 200, 0.25)
-    assert question == {"instructions": "Does {note} help?", "true": "It helps.", "false": "It does not."}
+    values = write_path.load(filter_file(tmp_path, FILTER + SUPERSEDE + RERANK))
+    assert values.min_length == 4 and [pattern.pattern for pattern in values.narration] == ["^let me"]
+    assert (values.supersede_similarity, values.short_chars, values.rerank_floor) == (0.9, 200, 0.25)
+    assert values.rerank_question == {"instructions": "Does {note} help?", "true": "It helps.", "false": "It does not."}
+    assert (values.ask_judge_from, values.judge_threshold) == (0.7, 0.6)
+    assert values.same_subject == {"instructions": "Same subject?", "true": "Yes.", "false": "No."}
+    assert values.supersedes == {"instructions": "Replaces it?", "true": "Yes.", "false": "No."}
 
 
 @pytest.mark.parametrize(
@@ -444,6 +451,23 @@ def test_the_filters_file_is_read_as_written(tmp_path):
         FILTER + "[supersede]\nsimilarity = 0.9\nshort_chars = true\n",
         FILTER + "[supersede]\nsimilarity = 0.9\nshort_chars = 200.5\n",
         FILTER + "supersede = 3\n",
+        FILTER + CLOSE + PAIR + RERANK,  # nothing says when the judge is asked, or what its answers must reach
+        FILTER + CLOSE + "ask_judge_from = 0.7\n" + PAIR + RERANK,
+        FILTER + CLOSE + "judge_threshold = 0.6\n" + PAIR + RERANK,
+        FILTER + CLOSE + "ask_judge_from = '0.7'\njudge_threshold = 0.6\n" + PAIR + RERANK,
+        FILTER
+        + CLOSE
+        + "ask_judge_from = 0\njudge_threshold = 0.6\n"
+        + PAIR
+        + RERANK,  # every pair would go to the judge
+        FILTER + CLOSE + "ask_judge_from = 0.95\njudge_threshold = 0.6\n" + PAIR + RERANK,  # above the similarity
+        FILTER + CLOSE + "ask_judge_from = 0.7\njudge_threshold = true\n" + PAIR + RERANK,
+        FILTER + CLOSE + "ask_judge_from = 0.7\njudge_threshold = 0\n" + PAIR + RERANK,  # any answer would do
+        FILTER + CLOSE + "ask_judge_from = 0.7\njudge_threshold = 1.5\n" + PAIR + RERANK,
+        FILTER + CLOSE + "ask_judge_from = 0.7\njudge_threshold = 0.6\n" + RERANK,  # no questions
+        FILTER + SUPERSEDE.replace("[supersede.questions.supersedes]", "[supersede.questions.other]") + RERANK,
+        FILTER + SUPERSEDE.replace("instructions = 'Same subject?'\n", "") + RERANK,
+        FILTER + SUPERSEDE.replace("criteria.false = 'No.'\n", "", 1) + RERANK,
         FILTER + SUPERSEDE,  # no floor and no question for the rerank
         FILTER + SUPERSEDE + "[rerank]\nfloor = 0.25\n",  # no question
         FILTER + SUPERSEDE + ASKED,  # no floor
