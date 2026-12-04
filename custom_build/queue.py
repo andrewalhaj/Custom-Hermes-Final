@@ -1,5 +1,5 @@
-"""The queue a fact waits in when the judge could not decide on it, so that it is never stored unchecked
-and never lost.
+"""The queue a fact waits in when the judge could not decide on it, so that it is neither stored
+unchecked nor forgotten.
 
 It is a file of the plugin's own under the Hermes home of the machine, which a reinstall of the plugin
 leaves in place. A fact is redacted before it comes here. Nothing in this module is caught: a queue that

@@ -95,6 +95,7 @@ def relevance(
     ValueError, before anything is sent, when `url` is not an `http://` or `https://` address. An
     ImportError when Hermes's redactor cannot be imported is not caught, and nothing is sent.
     """
+    _check(url)
     if not notes:
         return []
     criteria = {"true": question["true"], "false": question["false"]}
@@ -144,8 +145,7 @@ def _probabilities(
     url: str, state: dict[str, str], questions: dict[str, object], key: str, model: str, timeout: float
 ) -> list[float]:
     """The judge's probability for each of `questions` about `state`, in the questions' order."""
-    if not url.startswith(("http://", "https://")):
-        raise ValueError("the judge's address is not an http or https address")
+    _check(url)
     answer = _ask(url, {"model": model, "state": state, "questions": questions}, key, timeout)
     # The casts in this module each follow an `isinstance` that proves a container and says nothing of
     # what it holds, which the lines after it check.
@@ -160,6 +160,13 @@ def _probabilities(
             raise Failed("the judge did not answer with a probability for each question")
         probabilities.append(float(noul))
     return probabilities
+
+
+def _check(url: str) -> None:
+    """Raise ValueError for an address urllib would open as a file, or could not open at all. Its own
+    error for an address with no scheme quotes the address."""
+    if not url.startswith(("http://", "https://")):
+        raise ValueError("the judge's address is not an http or https address")
 
 
 def _ask(url: str, body: dict[str, object], key: str, timeout: float) -> object:
@@ -199,6 +206,8 @@ def _ask(url: str, body: dict[str, object], key: str, timeout: float) -> object:
         except (OSError, http.client.HTTPException, ValueError):
             # A refusal that cannot be read is not known to repeat, so it stays an ordinary failure.
             failed = "judge.error"
+        finally:
+            refusal.close()
     detail = cast(dict[str, object], told).get("detail") if isinstance(told, dict) else None
     # Only the judge's own name for the cause is read: the rest of the body is its text, and can repeat the request's.
     if isinstance(detail, dict) and cast(dict[str, object], detail).get("error_type") == _OVER_CONTEXT:

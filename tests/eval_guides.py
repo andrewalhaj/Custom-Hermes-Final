@@ -36,7 +36,7 @@ from custom_build import judge, search, tool
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 
-def test_recall_over_the_guide_set(db, tmp_path):
+def test_recall_over_the_guide_set(db, tmp_path, monkeypatch):
     url = os.environ.get("EVAL_OLLAMA_URL")
     if not url:
         pytest.fail("EVAL_OLLAMA_URL is not set: this run needs an Ollama that has the pinned model")
@@ -45,6 +45,8 @@ def test_recall_over_the_guide_set(db, tmp_path):
         pytest.fail("EVAL_JUDGE_MODEL or EVAL_JUDGE_KEY is not set: this run needs the judge that reranks")
     at = judge.At(judge.URL, model, key)
     register_redaction_patterns(custom_build.REDACTION_PATTERNS, source="plugin:custom_build")
+    # A fact the judge cannot decide on is queued under the Hermes home: this run's own, never the machine's.
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes-home"))
 
     def read_settings():
         return AGENT, db["agent"]
