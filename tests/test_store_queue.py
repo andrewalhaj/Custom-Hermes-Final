@@ -46,3 +46,27 @@ def test_another_hermes_home_has_a_queue_of_its_own(tmp_path, monkeypatch):
     queue.add(FACT)
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "another"))
     assert queue.waiting() == []
+
+
+def test_a_fact_that_is_done_leaves_the_queue_and_the_others_stay():
+    queue.add(FACT)
+    queue.add(OTHER)
+    ((first, _, _), _) = queue.waiting()
+    queue.done(first)
+    assert [fact for _, fact, _ in queue.waiting()] == [OTHER]
+
+
+def test_a_fact_tried_again_has_one_more_try_counted():
+    queue.add(FACT)
+    ((row, _, _),) = queue.waiting()
+    queue.again(row)
+    assert [(fact, tries) for _, fact, tries in queue.waiting()] == [(FACT, 2)]
+
+
+def test_the_facts_tried_least_wait_first_and_then_the_oldest():
+    third = FACT._replace(body="The office is closed on Fridays.")
+    for fact in (FACT, OTHER, third):
+        queue.add(fact)
+    ((row, _, _), _, _) = queue.waiting()
+    queue.again(row)
+    assert [(fact, tries) for _, fact, tries in queue.waiting()] == [(OTHER, 1), (third, 1), (FACT, 2)]

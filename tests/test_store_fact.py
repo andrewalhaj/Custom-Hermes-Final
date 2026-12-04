@@ -896,3 +896,138 @@ def test_a_crash_in_the_tool_is_recorded_and_reaches_the_agent_as_a_tool_error_t
     ((level, lost),) = lines()
     assert (level, lost["code"], lost["detail"]["lost"]) == ("ERROR", "events.write_failed", "unhandled")
     assert "RuntimeError at " in lost["reason"] and "the tool broke" not in lost["reason"]
+
+
+# The retry of the queue when the provider starts in a primary session
+
+WAITING = queue.Waiting(NEWER, "tool_observed", None, AGENT, "s0")
+LATER = WAITING._replace(body="The staging database is backed up at midnight.")
+
+
+def retry(db, *, url=None):
+    return tool.retry_queued(
+        read_settings=lambda: (AGENT, url or db["agent"]),
+        read_ollama_url=lambda: OLLAMA["url"],
+        read_judge=lambda: JUDGE["at"],
+    )
+
+
+def waits():
+    return [(fact, tries) for _, fact, tries in queue.waiting()]
+
+
+def test_a_queued_fact_the_judge_can_now_decide_on_is_stored_and_leaves_the_queue(db, model, judged, lines):
+    old = older(db)
+    model.vectors[NEWER] = point(FAR)
+    judged.scores = {SAME: 0.9, REPLACES: 0.9}
+    queue.add(WAITING)
+    queue.again(queue.waiting()[0][0])
+    retry(db)
+    assert waits() == []
+    # Stored as the call that queued it would have stored it: its own session, and the stored fact replaced.
+    assert facts(db)[-1] == (NEWER, "tool_observed", None, AGENT, "s0") and list(replaced(db)) == [old]
+    assert [(level, line["code"], line["result"], line["reason"], line["detail"]) for level, line in lines()] == [
+        ("WARNING", "store.gate_error", "degraded", "resolved on retry", {"attempts": 3})
+    ]
+    assert events(db) == [(AGENT, "store.gate_error", "degraded", "s0")]
+
+
+def test_the_copies_of_a_queued_fact_leave_the_queue_with_it_and_it_is_stored_once(db, model, judged):
+    queue.add(WAITING)
+    queue.add(WAITING)
+    retry(db)
+    assert waits() == [] and [body for body, *_ in facts(db)] == [NEWER]
+    assert events(db) == [(AGENT, "store.gate_error", "degraded", "s0")] * 2
+
+
+@pytest.mark.parametrize(("answer", "code"), [("error", "judge.error"), ("slow", "judge.timeout")])
+def test_a_judge_that_still_cannot_decide_ends_the_pass_at_its_first_fact(
+    db, model, judged, lines, monkeypatch, answer, code
+):
+    monkeypatch.setattr(judge, "DEADLINE", 0.3)
+    older(db)
+    model.vectors[NEWER] = model.vectors[LATER.body] = point(FAR)
+    judged.answer = answer
+    queue.add(WAITING)
+    queue.add(LATER)
+    retry(db)
+    # One request to a judge that is down, however many facts wait; the fact it was about goes to the back.
+    assert len(judged.sent) == 1 and waits() == [(LATER, 1), (WAITING, 2)]
+    assert [body for body, *_ in facts(db)] == [FACT]
+    assert [(line["code"], line["result"], line["reason"]) for _, line in lines()] == [
+        (code, "failed", None),
+        ("store.gate_error", "failed", f"{code}; the fact is queued for retry"),
+    ]
+
+
+def test_the_fact_tried_least_is_retried_first(db, model, judged):
+    older(db)
+    model.vectors[NEWER] = model.vectors[LATER.body] = point(FAR)
+    judged.answer = "error"
+    queue.add(WAITING)
+    queue.again(queue.waiting()[0][0])
+    queue.add(LATER)
+    retry(db)
+    ((_, body, _),) = judged.sent
+    assert body["state"]["new"] == LATER.body
+
+
+def test_a_queued_fact_the_judge_refuses_to_read_is_dropped_and_the_pass_goes_on(db, model, judged, lines):
+    older(db)
+    model.vectors[NEWER] = model.vectors[LATER.body] = point(FAR)
+    judged.answer = "too big"
+    queue.add(WAITING)
+    queue.add(LATER)
+    retry(db)
+    assert waits() == [] and len(judged.sent) == 2 and [body for body, *_ in facts(db)] == [FACT]
+    assert [(line["code"], line["result"], line["reason"]) for _, line in lines()] == [
+        ("judge.error", "failed", "the judge refused the request as over its context"),
+        ("store.gate_error", "failed", "the judge refused the request; the fact is dropped"),
+    ] * 2
+
+
+@pytest.mark.parametrize("answer", ["error", "slow"])
+def test_a_queued_fact_that_cannot_be_embedded_stays_and_ends_the_pass(db, model, monkeypatch, answer):
+    monkeypatch.setattr(tool, "EMBED_SECONDS", 0.5)
+    model.answer = answer
+    queue.add(WAITING)
+    queue.add(LATER)
+    retry(db)
+    assert waits() == [(LATER, 1), (WAITING, 2)] and len(embedded(model)) == 1 and facts(db) == []
+    assert events(db) == [(AGENT, "embed.unavailable", "failed", "s0")]
+
+
+def test_a_store_that_cannot_be_opened_leaves_the_queue_as_it_was(db, lines, model):
+    queue.add(WAITING)
+    retry(db, url=psycopg.conninfo.make_conninfo(db["agent"], host="127.0.0.1", port=1, password=MARKER))
+    assert waits() == [(WAITING, 1)] and model.sent == []
+    assert [line["code"] for _, line in lines()] == ["db.unreachable", "events.write_failed"]
+
+
+def test_an_empty_queue_reads_no_setting_and_opens_nothing(model, judged):
+    def unread():
+        raise AssertionError("an empty queue needs no setting")
+
+    tool.retry_queued(read_settings=unread, read_ollama_url=unread, read_judge=unread)
+    assert model.sent == [] and judged.sent == []
+
+
+def start(db, monkeypatch, **kwargs):
+    monkeypatch.setattr(custom_build, "_read_settings", lambda: (AGENT, db["agent"]))
+    monkeypatch.setattr(custom_build, "_read_ollama_url", lambda: OLLAMA["url"])
+    monkeypatch.setattr(custom_build, "_read_judge", lambda: JUDGE["at"])
+    custom_build.CustomBuildProvider().initialize("s1", hermes_home=os.environ["HERMES_HOME"], platform="cli", **kwargs)
+
+
+@pytest.mark.parametrize("kwargs", [{}, {"agent_context": "primary"}])
+def test_the_provider_retries_the_queue_when_it_starts_in_a_primary_session(db, monkeypatch, kwargs):
+    queue.add(WAITING)
+    start(db, monkeypatch, **kwargs)
+    assert waits() == [] and [body for body, *_ in facts(db)] == [NEWER]
+
+
+@pytest.mark.parametrize("context", ["subagent", "cron", "flush"])
+def test_the_provider_retries_nothing_when_it_starts_in_any_other_session(db, monkeypatch, model, context):
+    queue.add(WAITING)
+    start(db, monkeypatch, agent_context=context)
+    assert waits() == [(WAITING, 1)] and model.sent == [] and facts(db) == []
