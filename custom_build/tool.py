@@ -168,7 +168,10 @@ def _store(
 ) -> dict[str, str]:
     """What `_write` answers, or `{"error": code}` after recording why the store did not take the fact.
 
-    `vector` is the vector as text, which the column's type reads.
+    `vector` is the vector as text, which the column's type reads. When the store refuses the fact as a
+    second live copy of its text, which another call stored between this one's lookup and its insert, the
+    answer is `{"stored": id}` with that fact's id, and the refusal is recorded as `db.query`, degraded.
+    A refused copy of a text no live fact holds raises psycopg's UniqueViolation.
     """
     try:
         return _write(conn, body, basis, key, machine_name, session_id, vector, build)
@@ -191,6 +194,28 @@ def _store(
             reason=f"SQL state {exc.sqlstate}",
         )
         return {"error": "db.query"}
+    except psycopg.errors.UniqueViolation as exc:
+        held = _held(conn, body, key)
+        if held is None:
+            raise
+        failures.record(
+            conn,
+            "db.query",
+            "degraded",
+            source=machine_name,
+            project=key,
+            session_id=session_id,
+            reason=f"SQL state {exc.sqlstate}",
+        )
+        return {"stored": held}
+
+
+def _held(conn: psycopg.Connection[TupleRow], body: str, key: str | None) -> str | None:
+    """The id of the oldest live fact of exactly `key`'s project with `body`'s text, case and spacing aside."""
+    row = (
+        conn.execute(_HELD_IN_NO_PROJECT, (body,)) if key is None else conn.execute(_HELD_IN_PROJECT, (key, body))
+    ).fetchone()
+    return None if row is None else row[0]
 
 
 def _write(
@@ -214,17 +239,15 @@ def _write(
       as superseded by it, both or neither, and the answer is `{"stored": id, "superseded": id}`;
     - otherwise the new fact is written beside them: `{"stored": id}`.
 
-    Two calls at the same moment do not see each other's fact, so each may store the same text. Raises
+    Two calls at the same moment do not see each other's fact, so each may store the same text, unless
+    the store's index over a project's live texts is unique, when the second is refused. Raises
     what psycopg raises, and RuntimeError when the nearest fact could not be marked: it is no longer
     live, another call having replaced it, or the store hid it. Nothing is written then.
     """
     with conn.transaction():
-        held = (
-            conn.execute(_HELD_IN_NO_PROJECT, (body,)) if key is None else conn.execute(_HELD_IN_PROJECT, (key, body))
-        ).fetchone()
+        held = _held(conn, body, key)
         if held is not None:
-            same: str = held[0]
-            return {"stored": same}
+            return {"stored": held}
         nearest = conn.execute(
             "select id::text, body, similarity from memory.nearest_fact(%s, %s)", (vector, key)
         ).fetchone()
