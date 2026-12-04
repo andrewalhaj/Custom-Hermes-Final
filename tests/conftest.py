@@ -50,6 +50,13 @@ def db():
     yield from _database(MIGRATIONS)
 
 
+@pytest.fixture
+def db_before_newest():
+    """As `db`, with every migration but the newest applied: the store a plugin runs against in the time
+    before the newest one reaches it."""
+    yield from _database(MIGRATIONS[:-1])
+
+
 def _database(migrations):
     url = os.environ.get("TEST_DATABASE_URL")
     if not url:

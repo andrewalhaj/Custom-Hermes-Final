@@ -9,7 +9,7 @@ import math
 
 import psycopg
 import pytest
-from conftest import AGENT
+from conftest import AGENT, MIGRATIONS
 from psycopg import sql
 
 BUILD = "a-model@sha256:" + "0" * 64
@@ -68,18 +68,42 @@ def test_the_store_makes_the_hash_and_no_login_writes_it(db):
         )
 
 
-def test_the_same_text_can_still_be_stored_twice_as_a_plugin_without_the_check_does(db):
-    with psycopg.connect(db["agent"]) as conn:
-        assert keep(conn, STAGING) != keep(conn, STAGING)
+def test_a_project_holds_one_live_fact_of_a_text(db):
+    with psycopg.connect(db["agent"], autocommit=True) as conn:
+        keep(conn, STAGING)
+        keep(conn, STAGING, project="a-project")
+        for project in (None, "a-project"):  # no project counts as one project
+            with pytest.raises(psycopg.errors.UniqueViolation):
+                keep(conn, "the  STAGING database runs postgres 17.", project=project)
+        assert keep(conn, STAGING, project="another-project")
 
 
-def test_live_facts_have_an_index_by_project_and_hash_that_is_not_unique(db):
+def test_a_superseded_fact_does_not_stop_its_text_being_stored_again(db):
+    with psycopg.connect(db["agent"], autocommit=True) as conn:
+        old, new = keep(conn, STAGING), keep(conn, "The staging database runs Postgres 18.")
+        conn.execute("update memory.facts set superseded_by = %s where id = %s", (new, old))
+        assert keep(conn, STAGING) != old
+
+
+def test_live_facts_have_a_unique_index_by_project_and_hash(db):
     with psycopg.connect(db["owner"]) as conn:
         (definition,) = conn.execute(
             "select indexdef from pg_indexes where schemaname = 'memory' and indexname = 'facts_live_hash_idx'"
         ).fetchone()
-    assert definition.startswith("CREATE INDEX ") and "(project, body_hash)" in definition
+    assert definition.startswith("CREATE UNIQUE INDEX ") and "(project, body_hash) NULLS NOT DISTINCT" in definition
     assert definition.endswith("WHERE (superseded_by IS NULL)")
+
+
+def test_a_store_that_holds_one_text_twice_refuses_the_newest_migration_whole(db_before_newest):
+    # The unique index cannot be built over two live copies; nothing of the migration stays behind.
+    db = db_before_newest
+    with psycopg.connect(db["agent"], autocommit=True) as conn:
+        assert keep(conn, STAGING) != keep(conn, STAGING)
+    with psycopg.connect(db["owner"], autocommit=True) as owner:
+        with pytest.raises(psycopg.errors.UniqueViolation):
+            owner.execute(MIGRATIONS[-1].read_text(encoding="utf-8"))
+        assert owner.execute("select level from memory.schema_level").fetchone() == (len(MIGRATIONS) - 1,)
+        assert owner.execute("select count(*) from pg_proc where proname = 'search_facts'").fetchone() == (1,)
 
 
 # The pointer to the fact that replaced this one
@@ -123,25 +147,13 @@ def found(conn, function, vector=None):
     return sorted(body for (body,) in conn.execute(f"select body from memory.{function}" + SEARCH, (vector or at(0),)))
 
 
-def test_the_search_over_live_facts_leaves_a_superseded_fact_out_and_the_earlier_search_does_not(db):
+def test_the_search_over_live_facts_leaves_a_superseded_fact_out(db):
     newer = "The staging database runs Postgres 18."
     with psycopg.connect(db["agent"], autocommit=True) as conn:
         old, new = keep(conn, STAGING, angle=0.1), keep(conn, newer, angle=0.2)
-        assert found(conn, "search_live_facts") == found(conn, "search_facts") == sorted([STAGING, newer])
+        assert found(conn, "search_live_facts") == sorted([STAGING, newer])
         conn.execute("update memory.facts set superseded_by = %s where id = %s", (new, old))
         assert found(conn, "search_live_facts") == [newer]
-        # The function a plugin from before this migration calls answers as it did.
-        assert found(conn, "search_facts") == sorted([STAGING, newer])
-
-
-def test_the_search_over_live_facts_gives_what_the_earlier_search_gives(db):
-    with psycopg.connect(db["agent"], autocommit=True) as conn:
-        keep(conn, STAGING, angle=0.3)
-        keep(conn, "Andrew takes his coffee without sugar.", angle=0.1)
-        keep(conn, "Postgres needs a restart after a change to shared_buffers.")
-        rows = "select body, basis, created_at, by_meaning, by_words, score from memory.{}" + SEARCH
-        live = conn.execute(rows.format("search_live_facts"), (at(0),)).fetchall()
-        assert live == conn.execute(rows.format("search_facts"), (at(0),)).fetchall() and len(live) == 3
 
 
 def test_the_vectors_of_live_facts_have_an_index_of_their_own(db):

@@ -19,7 +19,7 @@ import psycopg
 import psycopg.conninfo
 import pytest
 from agent.runtime_cwd import reset_session_cwd, set_session_cwd
-from conftest import AGENT, DIGEST, point
+from conftest import AGENT, DIGEST, MIGRATIONS, point
 
 import custom_build
 from custom_build import embedding, failures, settings, tool, write_path
@@ -333,6 +333,30 @@ def test_a_superseded_fact_is_not_found_by_a_search(db, model):
     assert [result["id"] for result in found["results"]] == [new] and old != new
 
 
+# The newest migration, on a store the plugin already writes to
+
+
+def test_the_tools_store_and_find_across_the_newest_migration(db_before_newest):
+    # A migration reaches the store before any host's plugin is updated, so the plugin as it is has to
+    # go on working against the store on both sides of it, as a machine's login.
+    db = db_before_newest
+    before = store(db)
+    assert set(before) == {"stored"}
+    with psycopg.connect(db["owner"], autocommit=True) as owner:
+        owner.execute(MIGRATIONS[-1].read_text(encoding="utf-8"))
+        (level,) = owner.execute("select level from memory.schema_level").fetchone()
+    assert level == len(MIGRATIONS)
+    after = store(db, {"fact": "The staging database was moved to Postgres 18.", "basis": "tool_observed"})
+    assert set(after) == {"stored"}
+    found = tool.search_memory(
+        {"query": "staging database"},
+        session_id="s1",
+        read_settings=lambda: (AGENT, db["agent"]),
+        read_ollama_url=lambda: OLLAMA["url"],
+    )
+    assert {result["id"] for result in found["results"]} == {before["stored"], after["stored"]}
+
+
 # What is refused: the model's misuse, or a text not worth keeping. No code, and nothing recorded.
 
 
@@ -549,16 +573,10 @@ def test_a_store_lost_while_the_tool_waits_for_it_is_answered_and_recorded_as_db
 
 
 def test_a_text_another_call_stores_at_the_same_moment_is_answered_with_that_fact(db, lines):
-    # The other call's fact is not committed when the tool looks for the text, so the tool inserts too. A
-    # store whose hash index is unique makes that insert wait, and refuses it once the first is committed.
+    # The other call's fact is not committed when the tool looks for the text, so the tool inserts too. The
+    # store's unique index makes that insert wait, and refuses it once the first is committed.
     answers = []
     here = contextvars.copy_context()  # the thread below needs the session's declared workspace
-    with psycopg.connect(db["owner"], autocommit=True) as owner:
-        owner.execute("drop index memory.facts_live_hash_idx")
-        owner.execute(
-            "create unique index facts_live_hash_idx on memory.facts (project, body_hash) nulls not distinct"
-            " where superseded_by is null"
-        )
     with psycopg.connect(db["owner"]) as other, psycopg.connect(db["owner"], autocommit=True) as server:
         first = other.execute(
             "insert into memory.facts (body, basis, source) values (%s, 'user_stated', %s) returning id::text",
