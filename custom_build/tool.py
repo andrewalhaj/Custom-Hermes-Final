@@ -56,9 +56,11 @@ SEARCH_SCHEMA: Final[dict[str, object]] = {
     "name": "search_memory",
     "description": (
         "Search long-term memory for the stored facts nearest `query` in meaning and those that share a "
-        "word with it: facts from this project and facts that belong to no project. The nearest facts "
-        "come back even when none is close, so read each before relying on it. An empty list means "
-        "there was nothing to find; an error means the search did not run."
+        "word with it: facts from this project and facts that belong to no project. A judge orders them "
+        "by how likely each is to help answer the query and drops the unlikely ones; a result's "
+        "`ranked_by` says `fusion` when the judge could not be asked, and then the nearest facts come "
+        "back even when none is close, so read each before relying on it. An empty list means there "
+        "was nothing to find; an error means the search did not run."
     ),
     "parameters": {
         "type": "object",
@@ -409,9 +411,11 @@ def _reranked(
     session_id: str | None,
 ) -> list[search.Found]:
     """The results of a search whose `pool` was found: in the judge's order, or, when the judge cannot be
-    asked in the time left or fails, the pool's first facts as they are, after recording why."""
+    asked in the time left or fails, the pool's first facts as they are, after recording why, with
+    whether the judge was asked in the event's detail."""
     left = min(judge.DEADLINE, search.DEADLINE_MS / 1000 - (time.monotonic() - started) - RERANK_MARGIN)
-    why = "judge.timeout" if left <= 0 else ""
+    asked = left > 0
+    why = "" if asked else "judge.timeout"
     scores: list[float] = []
     if not why:
         try:
@@ -439,6 +443,8 @@ def _reranked(
         project=key,
         session_id=session_id,
         reason=why,
+        # Whether a request was made: with no time left none is, and the judge is not what was slow.
+        detail={"asked": asked},
     )
     return pool[: search.RESULTS]
 

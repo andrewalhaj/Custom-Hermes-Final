@@ -8,11 +8,11 @@ question is asked through the search that `prefetch()` uses, which the real judg
 The suite never collects this file. Run it on purpose, with the store tests' database, an Ollama that
 has the pinned model, and the judge's model and key:
 
-    EVAL_OLLAMA_URL=http://127.0.0.1:11434 EVAL_JUDGE_MODEL=<judge-model> EVAL_JUDGE_KEY=<the key> \
+    EVAL_OLLAMA_URL=http://127.0.0.1:11434 EVAL_JUDGE_MODEL=<judge-model> \
+        EVAL_JUDGE_KEY="$(<a command that prints the key from a secret store>)" \
         python -m pytest -q -s tests/eval_guides.py
 
-The key is read from the environment and is never an argument; give it from a secret store, not by
-typing it. Every question and every fact a search finds goes to the judge. It prints the report, and
+The key is read from the environment and is never an argument, and is never typed into the command. Every question and every fact a search finds goes to the judge. It prints the report, and
 writes it as JSON to the file EVAL_OUT names when that is set. It fails, and does not skip, without
 EVAL_OLLAMA_URL, EVAL_JUDGE_MODEL or EVAL_JUDGE_KEY. The set is small: a difference of two or three questions between
 two runs means nothing.
