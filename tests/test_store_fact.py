@@ -23,7 +23,8 @@ from agent.runtime_cwd import reset_session_cwd, set_session_cwd
 from conftest import AGENT, DIGEST, MIGRATIONS, judge_at, point
 
 import custom_build
-from custom_build import embedding, failures, judge, queue, settings, tool, write_path
+from custom_build import embedding, failures, judge, settings, tool, write_path
+from custom_build import store_queue as queue
 
 # Shaped like Supabase's documented keys. A fake value, put together at run time so that no key-shaped
 # literal sits in the repository for a secret scanner to flag.
@@ -347,6 +348,22 @@ def test_a_fact_the_judge_refuses_to_read_is_recorded_and_neither_stored_nor_que
         ("judge.error", "failed", "the judge refused the request as over its context"),
         ("store.gate_error", "failed", "the judge refused the request; the fact is dropped"),
     ]
+    assert events(db) == [(AGENT, "judge.error", "failed", "s1"), (AGENT, "store.gate_error", "failed", "s1")]
+
+
+def test_a_judge_whose_settings_are_unusable_is_a_crash_before_anything_is_sent_or_stored(db, model, judged):
+    def unusable():
+        raise settings.Unusable("config.missing", ["TYPESAFE_API_KEY"])
+
+    with pytest.raises(settings.Unusable):
+        tool.store_fact(
+            ARGS,
+            session_id="s1",
+            read_settings=lambda: (AGENT, db["agent"]),
+            read_ollama_url=lambda: OLLAMA["url"],
+            read_judge=unusable,
+        )
+    assert model.sent == [] and judged.sent == [] and facts(db) == []
 
 
 def test_a_key_in_a_queued_fact_is_already_masked(db, model, judged):
@@ -831,7 +848,7 @@ def test_the_tool_runs_with_the_session_hermes_last_named(monkeypatch):
     calls = []
 
     def run(args, *, session_id, read_settings, read_ollama_url, read_judge):
-        assert read_ollama_url is custom_build._read_ollama_url
+        assert read_ollama_url is custom_build._read_ollama_url and read_judge is custom_build._read_judge
         calls.append(session_id)
         return {"stored": "an-id"}
 

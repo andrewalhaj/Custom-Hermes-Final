@@ -3,7 +3,8 @@
 `store_fact` answers one of three ways, so that a failure never reads as a stored fact or as a refusal:
 `{"stored": id}`, with `"superseded": id` beside it when the new fact replaced a stored one;
 `{"refused": why}`, for a text the filter turns away or an argument the model got wrong; `{"error": code}`,
-for a failure the tool expects, which is recorded under that code first. A stored fact has its vector and
+for a failure the tool expects, which is recorded under that code first, with `"queued": true` or
+`false` beside `store.gate_error`, the one failure after which a fact may still be stored later. A stored fact has its vector and
 the build that made it: a fact that cannot be embedded is not stored.
 `search_memory` answers `{"results": [...]}`, empty when there is nothing to find, or `{"error": ...}` with a reason
 in words for a query the model got wrong, or with the code of a failure, recorded first. `find` is the
@@ -17,7 +18,7 @@ from typing import Final
 import psycopg
 from psycopg.rows import TupleRow
 
-from . import embedding, failures, judge, project, queue, search, write_path
+from . import embedding, failures, judge, project, search, store_queue, write_path
 
 BASES: Final = ("user_stated", "tool_observed", "assistant_inferred")
 # How much of a fact is embedded, from its start; all of it is stored. On an agent host with no GPU the
@@ -36,7 +37,9 @@ SCHEMA: Final[dict[str, object]] = {
     "description": (
         "Store one fact in long-term memory, for this session and later ones: a plain statement of "
         "something the user stated, a tool showed, or you inferred, with `basis` saying which. "
-        "Not a plan, a step you are about to take, or how something felt."
+        "Not a plan, a step you are about to take, or how something felt. An error of "
+        "`store.gate_error` with `queued` true means the fact was kept to be stored later: do not "
+        "store it again."
     ),
     "parameters": {
         "type": "object",
@@ -89,7 +92,7 @@ def store_fact(
     `db.unreachable` when the connection is lost during that or during the write, `db.query` when the
     store refuses the write, by its row policy or for want of a grant. `{"error": "store.gate_error",
     "queued": true or false}` when the judge had to decide whether the fact replaces a stored one and
-    could not: nothing is stored, and `queued` says whether the fact waits in `queue` to be tried again,
+    could not: nothing is stored, and `queued` says whether the fact waits in `store_queue` to be tried again,
     which it does unless the judge refused the request as over its context. Otherwise what `_write` answers:
     `{"stored": id}`, the id of the new row or of the live fact of this project that already holds the
     text, and `"superseded": id` beside it when the new fact replaced a stored one. A fact the store
@@ -100,7 +103,7 @@ def store_fact(
     Anything else is not caught: settings.Unusable from `read_settings`, `read_ollama_url` or
     `read_judge`, what `project.current` raises for a workspace it cannot key, an ImportError when
     Hermes's redactor cannot be imported, any other error from the store, such as a missing table or a
-    statement it cancels, and what `queue.add` raises for a queue that cannot be written. Nothing is
+    statement it cancels, and what `store_queue.add` raises for a queue that cannot be written. Nothing is
     stored in any of those cases.
     """
     fact, basis = args.get("fact"), args.get("basis")
@@ -136,7 +139,7 @@ def store_fact(
                 raise
             # Lost while the store was asked which build it holds, so the event has no connection either.
             return _failed(None, "db.unreachable", None, machine_name, key, session_id)
-        return _store(conn, queue.Waiting(body, basis, key, machine_name, session_id), str(vector), build, at)
+        return _store(conn, store_queue.Waiting(body, basis, key, machine_name, session_id), str(vector), build, at)
     finally:
         conn.close()
 
@@ -170,7 +173,7 @@ _HELD_IN_NO_PROJECT: Final = _HELD.format(project="project is null")
 
 
 def _store(
-    conn: psycopg.Connection[TupleRow], fact: queue.Waiting, vector: str, build: str, at: judge.At
+    conn: psycopg.Connection[TupleRow], fact: store_queue.Waiting, vector: str, build: str, at: judge.At
 ) -> Mapping[str, object]:
     """What `_write` answers, or `{"error": code}` after recording why the store did not take the fact.
 
@@ -180,7 +183,7 @@ def _store(
     A refused copy of a text no live fact holds raises psycopg's UniqueViolation.
 
     When the judge was asked about the fact and failed or did not answer in time, the fact is put in
-    `queue`, `store.gate_error` is recorded as failed with the judge's code, and the answer is
+    `store_queue`, `store.gate_error` is recorded as failed with the judge's code, and the answer is
     `{"error": "store.gate_error", "queued": True}`. When the judge refused the request as over its
     context, `judge.error` and `store.gate_error` are recorded as failed, the fact is not queued, and
     the answer says `"queued": False`. Nothing is stored in either case.
@@ -230,7 +233,7 @@ def _store(
     except judge.Failed:
         why = "judge.error"
     if why:
-        queue.add(fact)
+        store_queue.add(fact)
     reason = f"{why}; the fact is queued for retry" if why else "the judge refused the request; the fact is dropped"
     _failed(conn, "store.gate_error", reason, fact.machine_name, fact.project, fact.session_id)
     return {"error": "store.gate_error", "queued": bool(why)}
@@ -245,7 +248,7 @@ def _held(conn: psycopg.Connection[TupleRow], body: str, key: str | None) -> str
 
 
 def _write(
-    conn: psycopg.Connection[TupleRow], fact: queue.Waiting, vector: str, build: str, at: judge.At
+    conn: psycopg.Connection[TupleRow], fact: store_queue.Waiting, vector: str, build: str, at: judge.At
 ) -> dict[str, str]:
     """Store one fact beside what its project already holds, and answer for it.
 

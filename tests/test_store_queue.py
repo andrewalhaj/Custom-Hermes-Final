@@ -3,7 +3,7 @@ Hermes home of the machine. Each test has a Hermes home of its own."""
 
 import pytest
 
-from custom_build import queue
+from custom_build import store_queue as queue
 
 FACT = queue.Waiting(
     body="The staging database runs Postgres 17.",
