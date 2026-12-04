@@ -59,6 +59,7 @@ def test_recall_over_the_guide_set(db, tmp_path):
                 session_id="eval",
                 read_settings=read_settings,
                 read_ollama_url=lambda: url,
+                read_judge=lambda: at,
             )
             assert set(answer) == {"stored"}, (fact["id"], answer)
             stored[answer["stored"]] = fact["id"]

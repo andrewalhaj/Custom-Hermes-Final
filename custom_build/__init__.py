@@ -108,7 +108,11 @@ class CustomBuildProvider(MemoryProvider):
         if tool_name == tool.SCHEMA["name"]:
             return json.dumps(
                 tool.store_fact(
-                    args, session_id=self._session_id, read_settings=_read_settings, read_ollama_url=_read_ollama_url
+                    args,
+                    session_id=self._session_id,
+                    read_settings=_read_settings,
+                    read_ollama_url=_read_ollama_url,
+                    read_judge=_read_judge,
                 )
             )
         if tool_name == tool.SEARCH_SCHEMA["name"]:
