@@ -932,6 +932,18 @@ def test_a_queued_fact_the_judge_can_now_decide_on_is_stored_and_leaves_the_queu
     assert events(db) == [(AGENT, "store.gate_error", "degraded", "s0")]
 
 
+@pytest.mark.parametrize("weights", [NEAR, FAR], ids=["very close and short", "the judge would say it replaces"])
+def test_a_retried_fact_does_not_supersede_a_fact_stored_after_it_was_queued(db, model, judged, weights):
+    queue.add(WAITING)
+    # The correction: stored while the first fact waited, so the queued one is the older statement.
+    older(db)
+    model.vectors[NEWER] = point(weights)
+    judged.scores = {SAME: 0.9, REPLACES: 0.9}
+    retry(db)
+    assert waits() == [] and replaced(db) == {} and [body for body, *_ in facts(db)] == [FACT, NEWER]
+    assert judged.sent == []
+
+
 def test_the_copies_of_a_queued_fact_leave_the_queue_with_it_and_it_is_stored_once(db, model, judged):
     queue.add(WAITING)
     queue.add(WAITING)

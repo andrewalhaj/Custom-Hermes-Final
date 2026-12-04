@@ -1,6 +1,9 @@
 """The queue a fact waits in when the judge could not decide on it: a file of the plugin's own, under the
 Hermes home of the machine. Each test has a Hermes home of its own."""
 
+import datetime
+import json
+
 import pytest
 
 from custom_build import store_queue as queue
@@ -29,6 +32,19 @@ def test_a_fact_waits_as_it_was_added_with_one_try_counted():
     queue.add(FACT)
     ((row, fact, tries),) = queue.waiting()
     assert (fact, tries) == (FACT, 1) and isinstance(row, int)
+
+
+def test_a_fact_waits_with_the_time_it_was_queued():
+    before = datetime.datetime.now(datetime.UTC)
+    queue.add(FACT)
+    ((_, fact, _),) = queue.waiting()
+    assert before <= datetime.datetime.fromisoformat(fact.queued_at) <= datetime.datetime.now(datetime.UTC)
+
+
+def test_a_fact_queued_before_the_queue_kept_a_time_waits_with_none():
+    with queue._open() as db, db:
+        db.execute("insert into queued (fact, attempts) values (?, 1)", (json.dumps(FACT._asdict()),))
+    assert queue.waiting()[0][1].queued_at is None
 
 
 def test_facts_wait_in_the_order_they_were_added():
