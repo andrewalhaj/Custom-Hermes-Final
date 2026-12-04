@@ -10,13 +10,14 @@ in words for a query the model got wrong, or with the code of a failure, recorde
 search under it, which automatic recall uses too.
 """
 
+import time
 from collections.abc import Callable
 from typing import Final
 
 import psycopg
 from psycopg.rows import TupleRow
 
-from . import embedding, failures, project, search, write_path
+from . import embedding, failures, judge, project, search, write_path
 
 BASES: Final = ("user_stated", "tool_observed", "assistant_inferred")
 # How much of a fact is embedded, from its start; all of it is stored. On an agent host with no GPU the
@@ -27,6 +28,8 @@ QUERY_CHARS: Final = 1200
 # How long each connect to the Ollama and each read from it may take; the tool runs inside the turn. It
 # does not bound a request as a whole, nor the three a fact takes: `embedding.embed` says what is left.
 EMBED_SECONDS: Final = 5.0
+# Seconds of a search's time kept back from the rerank, to hand the results over once the judge has answered.
+RERANK_MARGIN: Final = 0.3
 
 SCHEMA: Final[dict[str, object]] = {
     "name": "store_fact",
@@ -53,9 +56,11 @@ SEARCH_SCHEMA: Final[dict[str, object]] = {
     "name": "search_memory",
     "description": (
         "Search long-term memory for the stored facts nearest `query` in meaning and those that share a "
-        "word with it: facts from this project and facts that belong to no project. The nearest facts "
-        "come back even when none is close, so read each before relying on it. An empty list means "
-        "there was nothing to find; an error means the search did not run."
+        "word with it: facts from this project and facts that belong to no project. A judge orders them "
+        "by how likely each is to help answer the query and drops the unlikely ones; a result's "
+        "`ranked_by` says `fusion` when the judge could not be asked, and then the nearest facts come "
+        "back even when none is close, so read each before relying on it. An empty list means there "
+        "was nothing to find; an error means the search did not run."
     ),
     "parameters": {
         "type": "object",
@@ -288,6 +293,7 @@ def search_memory(
     session_id: str | None,
     read_settings: failures.ReadSettings,
     read_ollama_url: Callable[[], str],
+    read_judge: Callable[[], judge.At],
 ) -> dict[str, object]:
     """Run the search tool for one call and return its answer.
 
@@ -298,40 +304,62 @@ def search_memory(
     query = args.get("query")
     if not isinstance(query, str) or not query.strip():
         return {"error": "query must be text that is not blank"}
-    found = find(query, session_id=session_id, read_settings=read_settings, read_ollama_url=read_ollama_url)
+    found = find(
+        query,
+        session_id=session_id,
+        read_settings=read_settings,
+        read_ollama_url=read_ollama_url,
+        read_judge=read_judge,
+    )
     return {"error": found} if isinstance(found, str) else {"results": found}
 
 
 def find(
-    query: str, *, session_id: str | None, read_settings: failures.ReadSettings, read_ollama_url: Callable[[], str]
+    query: str,
+    *,
+    session_id: str | None,
+    read_settings: failures.ReadSettings,
+    read_ollama_url: Callable[[], str],
+    read_judge: Callable[[], judge.At],
 ) -> list[search.Found] | str:
     """The facts a search for `query` finds for the active session, or the code of why it found none.
 
-    A list, as `search.facts` gives it. A code, as text, after it is recorded as failed under the
+    A list of at most search.RESULTS facts, best first. The judge reads the whole pool `search.facts`
+    gives against the query, in one request, and the list is in its order, without the facts it scores
+    under the floor, as `search.reranked` gives it. When the judge fails, times out, or has no time left
+    of the search's own, the list is the pool's first facts in their fused order with no floor, and
+    `rerank.fallback` is recorded as degraded with the judge's code as its reason. A code, as text, after it is recorded as failed under the
     machine's name: `db.auth` or `db.unreachable` when the store cannot be opened; `embed.unavailable`
     or `embed.model_mismatch` when `embedding.for_store` raises it for the query's first QUERY_CHARS
     characters, each connect and each read given EMBED_SECONDS; `db.unreachable` when the connection
     is lost during the search; `recall.timeout` when the store cancels the search at its deadline. There
     is no search by words alone when the query cannot be embedded. The query is redacted before it is
-    sent anywhere, and the connection is closed before returning. The deadline is the store's own: a
+    sent anywhere, and the connection is closed before returning. The judge has `judge.DEADLINE`
+    seconds, or what is left of the search's time less RERANK_MARGIN. The deadline is the store's own: a
     store, an Ollama or a network that stops answering altogether is not bounded here, and a caller that
     cannot wait bounds it itself.
 
-    Anything else is not caught: settings.Unusable from `read_settings` or `read_ollama_url`, what
-    `project.current` raises for a workspace it cannot key, an ImportError when Hermes's redactor cannot be
-    imported, and any other error from the store, such as a missing column.
+    Anything else is not caught: settings.Unusable from `read_settings`, `read_ollama_url` or
+    `read_judge`, raised before anything is sent anywhere, what `project.current` raises for a workspace
+    it cannot key, an ImportError when Hermes's redactor cannot be imported, and any other error from the
+    store, such as a missing column.
     """
+    started = time.monotonic()
     # Redacted like everything sent to the store. Stored facts are redacted too, so no match is lost.
     query = failures.redact(query)
     machine_name, database_url = read_settings()
     url = read_ollama_url()
+    at = read_judge()
     key = project.current()
     opened = failures.connect(machine_name, database_url)
     if opened[0] is None:
         return opened[1]
     conn = opened[0]
     try:
-        return _search(conn, query, url, key, machine_name, session_id)
+        pool = _search(conn, query, url, key, machine_name, session_id)
+        if isinstance(pool, str) or not pool:
+            return pool
+        return _reranked(conn, pool, query, at, started, key, machine_name, session_id)
     finally:
         conn.close()
 
@@ -344,7 +372,7 @@ def _search(
     machine_name: str,
     session_id: str | None,
 ) -> list[search.Found] | str:
-    """What the search found, or the code of why it found nothing, recorded first."""
+    """The pool the search found, or the code of why it found nothing, recorded first."""
     try:
         vector = _query_vector(conn, url, query[:QUERY_CHARS])
     # The messages of both hold a build's name at most: nothing of the query, and no address.
@@ -370,6 +398,55 @@ def _search(
             raise
         # The connection is gone, so the event has nothing to be written through.
         return _failed(None, "db.unreachable", None, machine_name, key, session_id)["error"]
+
+
+def _reranked(
+    conn: psycopg.Connection[TupleRow],
+    pool: list[search.Found],
+    query: str,
+    at: judge.At,
+    started: float,
+    key: str | None,
+    machine_name: str,
+    session_id: str | None,
+) -> list[search.Found]:
+    """The results of a search whose `pool` was found: in the judge's order, or, when the judge cannot be
+    asked in the time left or fails, the pool's first facts as they are, after recording why, with
+    whether the judge was asked in the event's detail."""
+    left = min(judge.DEADLINE, search.DEADLINE_MS / 1000 - (time.monotonic() - started) - RERANK_MARGIN)
+    asked = left > 0
+    why = "" if asked else "judge.timeout"
+    scores: list[float] = []
+    if not why:
+        try:
+            scores = judge.relevance(
+                query,
+                [fact["fact"] for fact in pool],
+                write_path.RERANK_QUESTION,
+                url=at.url,
+                key=at.key,
+                model=at.model,
+                timeout=left,
+            )
+        except judge.Timeout:
+            why = "judge.timeout"
+        except judge.Failed:
+            why = "judge.error"
+    if not why:
+        return search.reranked(pool, scores)[: search.RESULTS]
+    # The notes are still worth giving: the fused order stands, and the turn is not told of a failure.
+    failures.record(
+        conn,
+        "rerank.fallback",
+        "degraded",
+        source=machine_name,
+        project=key,
+        session_id=session_id,
+        reason=why,
+        # Whether a request was made: with no time left none is, and the judge is not what was slow.
+        detail={"asked": asked},
+    )
+    return pool[: search.RESULTS]
 
 
 def _query_vector(conn: psycopg.Connection[TupleRow], url: str, text: str) -> list[float]:

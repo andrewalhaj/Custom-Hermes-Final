@@ -3,15 +3,18 @@
 The set holds short facts taken from this repository's guides and questions of three kinds: `shared`
 uses the words of a fact that answers it, `reworded` avoids them, and `no_answer` is answered by no
 fact. The facts are stored through the `store_fact` tool, with vectors from a real Ollama, and each
-question is asked through the search that `prefetch()` uses.
+question is asked through the search that `prefetch()` uses, which the real judge reranks.
 
-The suite never collects this file. Run it on purpose, with the store tests' database and an Ollama
-that has the pinned model:
+The suite never collects this file. Run it on purpose, with the store tests' database, an Ollama that
+has the pinned model, and the judge's model and key:
 
-    EVAL_OLLAMA_URL=http://127.0.0.1:11434 python -m pytest -q -s tests/eval_guides.py
+    EVAL_OLLAMA_URL=http://127.0.0.1:11434 EVAL_JUDGE_MODEL=<judge-model> \
+        EVAL_JUDGE_KEY="$(<a command that prints the key from a secret store>)" \
+        python -m pytest -q -s tests/eval_guides.py
 
-It prints the report, and writes it as JSON to the file EVAL_OUT names when that is set. It fails, and
-does not skip, without EVAL_OLLAMA_URL. The set is small: a difference of two or three questions between
+The key is read from the environment and is never an argument, and is never typed into the command. Every question and every fact a search finds goes to the judge. It prints the report, and
+writes it as JSON to the file EVAL_OUT names when that is set. It fails, and does not skip, without
+EVAL_OLLAMA_URL, EVAL_JUDGE_MODEL or EVAL_JUDGE_KEY. The set is small: a difference of two or three questions between
 two runs means nothing.
 """
 
@@ -28,7 +31,7 @@ from conftest import AGENT
 from test_eval_guides import SET, score
 
 import custom_build
-from custom_build import search, tool
+from custom_build import judge, search, tool
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
@@ -37,6 +40,10 @@ def test_recall_over_the_guide_set(db, tmp_path):
     url = os.environ.get("EVAL_OLLAMA_URL")
     if not url:
         pytest.fail("EVAL_OLLAMA_URL is not set: this run needs an Ollama that has the pinned model")
+    model, key = os.environ.get("EVAL_JUDGE_MODEL"), os.environ.get("EVAL_JUDGE_KEY")
+    if not model or not key:
+        pytest.fail("EVAL_JUDGE_MODEL or EVAL_JUDGE_KEY is not set: this run needs the judge that reranks")
+    at = judge.At(judge.URL, model, key)
     register_redaction_patterns(custom_build.REDACTION_PATTERNS, source="plugin:custom_build")
 
     def read_settings():
@@ -58,7 +65,11 @@ def test_recall_over_the_guide_set(db, tmp_path):
         found = {}
         for question in SET["questions"]:
             results = tool.find(
-                question["question"], session_id="eval", read_settings=read_settings, read_ollama_url=lambda: url
+                question["question"],
+                session_id="eval",
+                read_settings=read_settings,
+                read_ollama_url=lambda: url,
+                read_judge=lambda: at,
             )
             assert isinstance(results, list), (question["id"], results)
             found[question["id"]] = [stored[result["id"]] for result in results]
@@ -76,9 +87,15 @@ def test_recall_over_the_guide_set(db, tmp_path):
     ).stdout.strip()
     with psycopg.connect(db["owner"], autocommit=True) as owner:
         builds = [build for (build,) in owner.execute("select distinct embedding_model from memory.facts")]
+        # A search whose rerank failed kept its fused order with no floor, so its numbers are another search's.
+        fallbacks = owner.execute(
+            "select coalesce(reason, ''), count(*) from memory.events where code = 'rerank.fallback' group by 1"
+        ).fetchall()
     report = {
         "commit": commit,
         "embedding": builds,  # as stored with the vectors
+        "judge": model,
+        "rerank_fallbacks": dict(fallbacks),
         "facts": len(stored),
         **score(SET["questions"], found),
     }

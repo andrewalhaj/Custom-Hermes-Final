@@ -1,7 +1,7 @@
 """The build's settings (ARCHITECTURE.md section 5.5; rule C3).
 
-The machine's name and the store's connection string, and where the embedding model's Ollama is. Each
-other setting arrives with the code that reads it. This module reads and checks; it records nothing and
+The machine's name and the store's connection string, where the embedding model's Ollama is, and the
+judge's model and key. Each other setting arrives with the code that reads it. This module reads and checks; it records nothing and
 opens no connection.
 """
 
@@ -22,6 +22,10 @@ EMBEDDING: Final = "embedding"
 # The Ollama's address when it is not this machine's own.
 OLLAMA_URL: Final = "ollama_url"
 OLLAMA_HERE: Final = "http://127.0.0.1:11434"
+# The judge's model, by version: an alias could move to a model whose answers the thresholds were not set for.
+JUDGE_MODEL: Final = "judge_model"
+# The judge's key: a secret, in the profile's .env.
+JUDGE_KEY: Final = "TYPESAFE_API_KEY"
 # A host name or an IPv4 address, with a port of digits if it has one. An address the client could not
 # use would otherwise fail at every request and read as an Ollama that is down.
 _HTTP_ADDRESS: Final = re.compile(r"https?://[^/\s:?#@]+(?::([0-9]{1,5}))?(/[^\s?#]*)?")
@@ -107,3 +111,23 @@ def ollama_url(ctx: SettingsContext) -> str:
         raise Unusable("config.missing", names)
     # The cast: a value that is set and reached this line matched the pattern, so it is text.
     return OLLAMA_HERE if url is None else cast(str, url).rstrip("/")
+
+
+def judge(ctx: SettingsContext) -> tuple[str, str]:
+    """The judge's model and its key, as Hermes v0.23.1 gives them to a plugin.
+
+    `ctx` is as for `read`. The model comes from its `get_config`, the key from Hermes's `get_secret`.
+    Raises Unusable, with code `config.missing` and the name of each setting at fault, when either is
+    not set, is not text or is blank. Whether the judge takes the key or has the model is not checked.
+    Anything else is not caught, as for `read`.
+    """
+    model, key = ctx.get_config(JUDGE_MODEL), get_secret(JUDGE_KEY)
+    names = [
+        name
+        for name, value in ((f"plugins.entries.custom_build.settings.{JUDGE_MODEL}", model), (JUDGE_KEY, key))
+        if not _is_text(value)
+    ]
+    if names:
+        raise Unusable("config.missing", names)
+    # No fault was found, so both passed `_is_text`: pyright cannot follow that check through the list above.
+    return cast(str, model), cast(str, key)

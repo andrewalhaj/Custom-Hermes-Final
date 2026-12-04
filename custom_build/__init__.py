@@ -18,7 +18,7 @@ import psycopg
 from agent.memory_provider import MemoryProvider
 from psycopg.rows import TupleRow
 
-from . import failures, recall, settings, tool
+from . import failures, judge, recall, settings, tool
 
 # Supabase API key formats (ARCHITECTURE.md section 7; rule L4).
 REDACTION_PATTERNS: Final = (r"sb_secret_[A-Za-z0-9_-]{20,}", r"sb_publishable_[A-Za-z0-9_-]{20,}")
@@ -42,6 +42,11 @@ def _read_settings() -> tuple[str, str]:
 def _read_ollama_url() -> str:
     """The address of the Ollama that embeds, or settings.Unusable, as `settings.ollama_url` gives it."""
     return settings.ollama_url(_context())
+
+
+def _read_judge() -> judge.At:
+    """Where the judge is, with its model and key, or settings.Unusable, as `settings.judge` gives them."""
+    return judge.At(judge.URL, *settings.judge(_context()))
 
 
 class CustomBuildProvider(MemoryProvider):
@@ -90,6 +95,7 @@ class CustomBuildProvider(MemoryProvider):
             session_id=session_id or self._session_id,
             read_settings=_read_settings,
             read_ollama_url=_read_ollama_url,
+            read_judge=_read_judge,
         )
 
     @failures.boundary(_read_settings)
@@ -108,7 +114,11 @@ class CustomBuildProvider(MemoryProvider):
         if tool_name == tool.SEARCH_SCHEMA["name"]:
             return json.dumps(
                 tool.search_memory(
-                    args, session_id=self._session_id, read_settings=_read_settings, read_ollama_url=_read_ollama_url
+                    args,
+                    session_id=self._session_id,
+                    read_settings=_read_settings,
+                    read_ollama_url=_read_ollama_url,
+                    read_judge=_read_judge,
                 )
             )
         raise ValueError(f"custom_build offers no tool named {tool_name!r}")

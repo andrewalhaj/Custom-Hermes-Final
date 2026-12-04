@@ -20,7 +20,7 @@ import psycopg
 import psycopg.conninfo
 import pytest
 from agent.runtime_cwd import reset_session_cwd, set_session_cwd
-from conftest import AGENT, point
+from conftest import AGENT, judge_at, point
 
 import custom_build
 from custom_build import failures, recall, search, tool
@@ -35,6 +35,7 @@ MARKER = "marker7Qx"
 FAKE_SECRET = "sb_" + "secret_" + "N7UNd0UgjKTV-Uodkm0Hg0_xSvQ7d3m"
 # Where the stand-in Ollama of the test that is running listens: every recall embeds its message through it.
 OLLAMA = {}
+JUDGE = {}
 
 
 @pytest.fixture(autouse=True)
@@ -80,6 +81,14 @@ def model(ollama):
     return ollama
 
 
+@pytest.fixture(autouse=True)
+def judged(judge):
+    """The stand-in judge every search reranks through. It gives each fact 0.5 unless a case says otherwise,
+    which leaves the fused order as it is."""
+    JUDGE["at"] = judge_at(judge)
+    return judge
+
+
 @pytest.fixture
 def lines(caplog):
     """(level name, the JSON object) for each line the failure module logged."""
@@ -109,6 +118,7 @@ def notes(db, message="which postgres runs staging?", *, url=None):
         session_id="s1",
         read_settings=lambda: (AGENT, url or db["agent"]),
         read_ollama_url=lambda: OLLAMA["url"],
+        read_judge=lambda: JUDGE["at"],
     )
 
 
@@ -298,7 +308,7 @@ def test_a_store_that_never_answers_costs_the_turn_no_more_than_the_deadline(db,
 
 
 def test_a_crash_in_the_search_is_recorded_as_unhandled_and_told_to_the_turn(db, lines, monkeypatch):
-    def crash(query, *, session_id, read_settings, read_ollama_url):
+    def crash(query, *, session_id, read_settings, read_ollama_url, read_judge):
         raise RuntimeError("what the user said")
 
     monkeypatch.setattr(tool, "find", crash)
@@ -327,6 +337,7 @@ def test_hermes_gets_the_notes_from_the_provider(db, monkeypatch, model):
     monkeypatch.setattr(custom_build, "_read_settings", lambda: (AGENT, db["agent"]))
     # The stand-in, and not whatever Ollama the machine the tests run on may have.
     monkeypatch.setattr(custom_build, "_read_ollama_url", lambda: model.url)
+    monkeypatch.setattr(custom_build, "_read_judge", lambda: JUDGE["at"])
     given = manager().prefetch_all("which postgres runs staging?", session_id="s1")
     assert recall.HEADER in given and STAGING in given
     assert [path for path, _ in model.sent] == ["/api/tags", "/api/embed", "/api/tags"]
@@ -338,3 +349,12 @@ def test_hermes_gets_the_failure_note_from_a_provider_with_no_settings(lines):
     assert recall.failed("unhandled") in given
     settle()
     assert [line["detail"]["lost"] for _, line in lines()] == ["unhandled"]
+
+
+def test_the_notes_come_in_the_judges_order_without_those_under_the_floor(db, judged):
+    keep(db, "The staging database runs Postgres 17.")
+    keep(db, "Postgres needs a restart after a change to shared_buffers.")
+    keep(db, "Postgres 12 is what the old laptop ran.")
+    judged.scores = {"staging database": 0.5, "restart": 0.9, "old laptop": 0.1}
+    header, first, second = notes(db).splitlines()
+    assert header == recall.HEADER and "restart" in first and "staging database" in second

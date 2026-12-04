@@ -1,0 +1,205 @@
+"""The judge client: one request of typed questions about a state, answered with a probability for each.
+
+The client is run against a stand-in server on this machine that speaks the judge's one endpoint and can
+be told to answer wrongly, slowly or not at all. No model runs here; a run against the real judge is the
+maintainer's, recorded in the pull request.
+"""
+
+import json
+import logging
+import time
+import urllib.error
+
+import pytest
+from conftest import Judge
+
+from custom_build import failures, settings
+from custom_build import judge as client
+
+MESSAGE = "Which Postgres does staging run?"
+NOTES = ["The staging database runs Postgres 17.", "Andrew takes his coffee without sugar."]
+QUESTION: client.Question = {
+    "instructions": "Does this note help answer the user's message in `message`? Note: {note}",
+    "true": "The note gives something a reply to `message` can use.",
+    "false": "The note is about something else.",
+}
+KEY = "a-key-" + "for-the-stand-in"
+MODEL = "jev-0.0.0"
+
+
+def ask(judge, *, message=MESSAGE, notes=NOTES, timeout=2.0, url=None):
+    return client.relevance(message, notes, QUESTION, url=url or judge.url, key=KEY, model=MODEL, timeout=timeout)
+
+
+def test_each_note_gets_its_probability_in_order(judge):
+    judge.scores = {"Postgres 17": 0.9, "coffee": 0.1}
+    assert ask(judge) == [0.9, 0.1]
+    assert ask(judge, notes=list(reversed(NOTES))) == [0.1, 0.9]
+
+
+def test_one_request_carries_the_message_as_state_and_a_question_for_each_note(judge):
+    ask(judge)
+    ((path, body, authorization),) = judge.sent
+    assert path == "/v1/systemone" and authorization == f"Bearer {KEY}"
+    assert body["model"] == MODEL and body["state"] == {"message": MESSAGE}
+    assert [question["instructions"] for question in body["questions"].values()] == [
+        QUESTION["instructions"].replace("{note}", note) for note in NOTES
+    ]
+    assert all(
+        question["type"] == "noul" and question["criteria"] == {"true": QUESTION["true"], "false": QUESTION["false"]}
+        for question in body["questions"].values()
+    )
+    assert KEY not in json.dumps(body)
+
+
+def test_no_notes_ask_nothing(judge):
+    assert ask(judge, notes=[]) == [] and judge.sent == []
+
+
+def test_a_key_in_the_message_or_a_note_does_not_leave_the_host(judge):
+    # What Hermes does with the patterns `register()` hands it; the key is a fake, put together at run time
+    # so that no key-shaped literal sits in the repository.
+    from agent.redact import register_redaction_patterns
+
+    import custom_build
+
+    register_redaction_patterns(custom_build.REDACTION_PATTERNS, source="plugin:custom_build")
+    fake = "sb_" + "secret_" + "N7UNd0UgjKTV-Uodkm0Hg0_xSvQ7d3m"
+    ask(judge, message=f"Is {fake} the staging key?", notes=[f"The staging key is {fake}", NOTES[0]])
+    ((_, body, _),) = judge.sent
+    assert fake not in json.dumps(body)
+    # Masked, not dropped: the rest of each text goes out as it is.
+    assert body["state"]["message"].startswith("Is ") and body["state"]["message"].endswith(" the staging key?")
+    assert NOTES[0] in body["questions"]["c1"]["instructions"]
+
+
+def assert_says_nothing(error, judge, caplog):
+    said = f"{error} {error.args} {caplog.text}"
+    for private in (MESSAGE, "Postgres", "coffee", KEY, "127.0.0.1", judge.url, "bad gateway", "could not read"):
+        assert private not in said
+    assert error.__cause__ is None and error.__context__ is None
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "one answer too few",
+        "not a probability",
+        "a boolean",
+        "above one",
+        "another type",
+        "answers not a mapping",
+        "no answers",
+        "not json",
+        "error",
+        "refused",
+        "hangs up",
+        "cut off",
+    ],
+)
+def test_a_judge_that_does_not_give_what_was_asked_for_has_errored(judge, caplog, answer):
+    caplog.set_level(logging.DEBUG)
+    judge.answer = answer
+    with pytest.raises(client.Failed) as caught:
+        ask(judge)
+    assert caught.value.code == "judge.error" and str(caught.value).startswith("judge.error: ")
+    assert_says_nothing(caught.value, judge, caplog)
+
+
+def test_a_judge_that_does_not_answer_in_time_has_timed_out(judge, caplog):
+    caplog.set_level(logging.DEBUG)
+    judge.answer = "slow"
+    started = time.monotonic()
+    with pytest.raises(client.Timeout) as caught:
+        ask(judge, timeout=0.3)
+    assert time.monotonic() - started < 1.2
+    assert caught.value.code == "judge.timeout" and str(caught.value).startswith("judge.timeout: ")
+    assert_says_nothing(caught.value, judge, caplog)
+
+
+def test_a_judge_that_cannot_be_connected_to_in_time_has_timed_out(judge, caplog, monkeypatch):
+    # urllib wraps a timeout while connecting in its own error, where one while reading comes bare.
+    def refuse(request, timeout):
+        raise urllib.error.URLError(TimeoutError(f"timed out reaching {request.full_url}"))
+
+    monkeypatch.setattr(client._OPENER, "open", refuse)
+    caplog.set_level(logging.DEBUG)
+    with pytest.raises(client.Timeout) as caught:
+        ask(judge)
+    assert_says_nothing(caught.value, judge, caplog)
+
+
+def test_an_address_nothing_listens_on_has_errored(judge, caplog):
+    caplog.set_level(logging.DEBUG)
+    closed = Judge()
+    closed.stop()
+    with pytest.raises(client.Failed) as caught:
+        ask(judge, url=closed.url)
+    assert_says_nothing(caught.value, judge, caplog)
+
+
+# 307 keeps the method, the body and the headers where a client follows it.
+@pytest.mark.parametrize("status", [302, 307])
+def test_a_redirect_sends_neither_the_key_nor_the_text_to_another_address(judge, caplog, status):
+    caplog.set_level(logging.DEBUG)
+    other = Judge()
+    try:
+        judge.redirect = (status, other.url)
+        with pytest.raises(client.Failed) as caught:
+            ask(judge)
+    finally:
+        other.stop()
+    assert other.sent == [] and len(judge.sent) == 1
+    assert_says_nothing(caught.value, judge, caplog)
+
+
+@pytest.mark.parametrize("address", ["file:///etc/hosts", "ftp://judge.example", "judge.example", ""])
+def test_an_address_that_is_not_http_is_refused_before_anything_is_sent(address):
+    with pytest.raises(ValueError, match="not an http or https address") as caught:
+        client.relevance(MESSAGE, NOTES, QUESTION, url=address, key=KEY, model=MODEL, timeout=2)
+    assert not address or address not in str(caught.value)
+
+
+def test_both_codes_are_in_the_catalog():
+    assert {client.Timeout.code, client.Failed.code} <= set(failures.CATALOG)
+    assert client.DEADLINE == 2 and client.URL == "https://api.typesafe.ai"
+
+
+# The judge's settings
+
+
+class Context:
+    """What `settings.judge` uses of Hermes's plugin context: the plugin's own settings, by key."""
+
+    def __init__(self, **values):
+        self.values = values
+
+    def get_config(self, key):
+        return self.values.get(key)
+
+
+SETTING = "plugins.entries.custom_build.settings.judge_model"
+
+
+def test_the_judges_model_and_key_are_read_through_hermes(monkeypatch):
+    monkeypatch.setattr(settings, "get_secret", {"TYPESAFE_API_KEY": KEY}.get)
+    assert settings.judge(Context(judge_model="jev-1.14.0")) == ("jev-1.14.0", KEY)
+
+
+@pytest.mark.parametrize(
+    ("model", "key", "names"),
+    [
+        (None, KEY, [SETTING]),
+        ("   ", KEY, [SETTING]),
+        (1.14, KEY, [SETTING]),  # YAML reads an unquoted number as a number
+        ("jev-1.14.0", None, ["TYPESAFE_API_KEY"]),
+        ("jev-1.14.0", "  ", ["TYPESAFE_API_KEY"]),
+        (None, None, [SETTING, "TYPESAFE_API_KEY"]),
+    ],
+)
+def test_a_judge_setting_that_is_missing_or_not_text_is_config_missing_and_named(monkeypatch, model, key, names):
+    monkeypatch.setattr(settings, "get_secret", {"TYPESAFE_API_KEY": key}.get)
+    with pytest.raises(settings.Unusable) as caught:
+        settings.judge(Context(judge_model=model))
+    assert (caught.value.code, caught.value.names) == ("config.missing", names)
+    assert KEY not in f"{caught.value} {caught.value!r}"
