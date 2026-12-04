@@ -254,6 +254,7 @@ class Judge:
                     # A request over the judge's context, which the same request would get again.
                     "too big": (400, json.dumps({"detail": {"error_type": "max_tokens_exceeded"}}).encode()),
                     "bad request": (400, json.dumps({"detail": {"error_type": "invalid_question"}}).encode()),
+                    "a refusal that is not json": (400, b"<html>bad request</html>"),
                     "a refusal with no type": (400, json.dumps({"detail": f"too long: {body['state']}"}).encode()),
                     # The service's refusals can repeat what was sent.
                     "error": (500, json.dumps({"detail": f"could not read {body['state']}"}).encode()),

@@ -11,6 +11,7 @@ import hashlib
 import json
 import logging
 import os
+import pathlib
 import subprocess
 import threading
 import time
@@ -356,12 +357,27 @@ def test_a_key_in_a_queued_fact_is_already_masked(db, model, judged):
     older(db)
     judged.answer = "error"
     text = f"The staging database key is {fake} since the move."
-    # The stand-in Ollama is asked for the masked text's vector, so the case names it by a word of it.
-    model.vectors = {key: point(FAR) for key in [text]}
-    model.answer = "vectors"
-    stored = store(db, {"fact": text, "basis": "tool_observed"})
-    queued = [fact.body for _, fact, _ in queue.waiting()]
-    assert fake not in json.dumps(queued) and stored
+    masked = failures.redact(text)
+    assert fake not in masked and masked != text
+    # The Ollama is asked for the masked text's vector: somewhat close, so that the judge is asked and fails.
+    model.vectors[masked] = point(FAR)
+    assert store(db, {"fact": text, "basis": "tool_observed"}) == {"error": "store.gate_error", "queued": True}
+    ((_, waiting, _),) = queue.waiting()
+    assert waiting.body == masked
+    queued = (pathlib.Path(os.environ["HERMES_HOME"]) / "plugin-data" / "custom_build" / "store_queue.db").read_bytes()
+    assert fake.encode() not in queued and b"The staging database key is" in queued
+
+
+def test_a_queue_that_cannot_be_written_is_a_crash_and_nothing_is_stored(db, model, judged, tmp_path, monkeypatch):
+    blocked = tmp_path / "not-a-folder"
+    blocked.write_text("a file where the Hermes home should be", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(blocked))
+    older(db)
+    model.vectors[NEWER] = point(FAR)
+    judged.answer = "error"
+    with pytest.raises(OSError):
+        store(db, {"fact": NEWER, "basis": "tool_observed"})
+    assert [body for body, *_ in facts(db)] == [FACT]
 
 
 @pytest.mark.parametrize(("across", "superseded"), [(0.41, True), (0.44, False)])

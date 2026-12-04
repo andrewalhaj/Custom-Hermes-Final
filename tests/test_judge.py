@@ -266,7 +266,9 @@ def test_a_request_refused_as_over_the_judges_context_is_told_apart(judge, caplo
     assert_says_nothing(caught.value, judge, caplog)
 
 
-@pytest.mark.parametrize("answer", ["bad request", "a refusal with no type", "error", "refused"])
+@pytest.mark.parametrize(
+    "answer", ["bad request", "a refusal with no type", "a refusal that is not json", "error", "refused"]
+)
 def test_any_other_refusal_is_an_error_a_later_request_may_not_get(judge, caplog, answer):
     caplog.set_level(logging.DEBUG)
     judge.answer = answer
@@ -280,3 +282,10 @@ def test_a_pair_the_judge_does_not_answer_in_time_has_timed_out(judge):
     judge.answer = "slow"
     with pytest.raises(client.Timeout):
         decide(judge, timeout=0.3)
+
+
+def test_an_address_that_is_not_http_is_refused_whatever_is_asked():
+    with pytest.raises(ValueError, match="not an http or https address"):
+        client.relevance(MESSAGE, [], QUESTION, url="judge.example", key=KEY, model=MODEL, timeout=2)
+    with pytest.raises(ValueError, match="not an http or https address"):
+        client.supersede(STORED, NEW, SAME, REPLACES, url="judge.example", key=KEY, model=MODEL, timeout=2)
