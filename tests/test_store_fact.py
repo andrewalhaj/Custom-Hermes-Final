@@ -332,10 +332,12 @@ def test_a_fact_the_judge_could_not_decide_on_is_queued_and_not_stored(
     assert [body for body, *_ in facts(db)] == [FACT] and replaced(db) == {}
     ((_, waiting, tries),) = queue.waiting()
     assert waiting == queue.Waiting(NEWER, "tool_observed", None, AGENT, "s1") and tries == 1
+    # The judge's own failure first, so that it is on record whatever the queue then does.
     assert [(level, line["code"], line["result"], line["reason"]) for level, line in lines()] == [
-        ("WARNING", "store.gate_error", "failed", f"{code}; the fact is queued for retry")
+        ("WARNING", code, "failed", None),
+        ("WARNING", "store.gate_error", "failed", f"{code}; the fact is queued for retry"),
     ]
-    assert events(db) == [(AGENT, "store.gate_error", "failed", "s1")]
+    assert events(db) == [(AGENT, code, "failed", "s1"), (AGENT, "store.gate_error", "failed", "s1")]
 
 
 def test_a_fact_the_judge_refuses_to_read_is_recorded_and_neither_stored_nor_queued(db, model, judged, lines):
@@ -385,7 +387,9 @@ def test_a_key_in_a_queued_fact_is_already_masked(db, model, judged):
     assert fake.encode() not in queued and b"The staging database key is" in queued
 
 
-def test_a_queue_that_cannot_be_written_is_a_crash_and_nothing_is_stored(db, model, judged, tmp_path, monkeypatch):
+def test_a_queue_that_cannot_be_written_is_a_crash_and_nothing_is_stored(
+    db, model, judged, lines, tmp_path, monkeypatch
+):
     blocked = tmp_path / "not-a-folder"
     blocked.write_text("a file where the Hermes home should be", encoding="utf-8")
     monkeypatch.setenv("HERMES_HOME", str(blocked))
@@ -395,6 +399,8 @@ def test_a_queue_that_cannot_be_written_is_a_crash_and_nothing_is_stored(db, mod
     with pytest.raises(OSError):
         store(db, {"fact": NEWER, "basis": "tool_observed"})
     assert [body for body, *_ in facts(db)] == [FACT]
+    # What the judge did is on record, and nothing says the fact was queued.
+    assert [line["code"] for _, line in lines()] == ["judge.error"]
 
 
 @pytest.mark.parametrize(("across", "superseded"), [(0.41, True), (0.44, False)])
