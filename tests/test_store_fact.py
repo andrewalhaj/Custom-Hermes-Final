@@ -1013,6 +1013,26 @@ def test_an_empty_queue_reads_no_setting_and_opens_nothing(model, judged):
     assert model.sent == [] and judged.sent == []
 
 
+def test_a_queued_fact_whose_retry_crashes_moves_behind_the_others(db, monkeypatch):
+    write = tool._write
+
+    def crash(conn, fact, vector, build, at):
+        if fact.body == NEWER:
+            raise RuntimeError("the supersede marked 0 facts")
+        return write(conn, fact, vector, build, at)
+
+    monkeypatch.setattr(tool, "_write", crash)
+    queue.add(WAITING)
+    queue.add(LATER)
+    with pytest.raises(RuntimeError):
+        retry(db)
+    # The try is counted before it is made, so the next start begins with the other fact.
+    assert waits() == [(LATER, 1), (WAITING, 2)]
+    with pytest.raises(RuntimeError):
+        retry(db)
+    assert waits() == [(WAITING, 3)] and [body for body, *_ in facts(db)] == [LATER.body]
+
+
 def start(db, monkeypatch, **kwargs):
     """Start the provider the way Hermes does, through its own memory manager, which hands on what it is
     told of the session; returns the provider."""
