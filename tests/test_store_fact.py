@@ -1014,10 +1014,18 @@ def test_an_empty_queue_reads_no_setting_and_opens_nothing(model, judged):
 
 
 def start(db, monkeypatch, **kwargs):
+    """Start the provider the way Hermes does, through its own memory manager, which hands on what it is
+    told of the session; returns the provider."""
+    from agent.memory_manager import MemoryManager
+
     monkeypatch.setattr(custom_build, "_read_settings", lambda: (AGENT, db["agent"]))
     monkeypatch.setattr(custom_build, "_read_ollama_url", lambda: OLLAMA["url"])
     monkeypatch.setattr(custom_build, "_read_judge", lambda: JUDGE["at"])
-    custom_build.CustomBuildProvider().initialize("s1", hermes_home=os.environ["HERMES_HOME"], platform="cli", **kwargs)
+    provider = custom_build.CustomBuildProvider()
+    manager = MemoryManager()
+    manager.add_provider(provider)
+    manager.initialize_all("s1", platform="cli", **kwargs)
+    return provider
 
 
 @pytest.mark.parametrize("kwargs", [{}, {"agent_context": "primary"}])
@@ -1032,3 +1040,35 @@ def test_the_provider_retries_nothing_when_it_starts_in_any_other_session(db, mo
     queue.add(WAITING)
     start(db, monkeypatch, agent_context=context)
     assert waits() == [(WAITING, 1)] and model.sent == [] and facts(db) == []
+
+
+def test_a_queued_row_that_is_not_a_fact_of_this_build_is_a_crash_of_the_start_that_is_logged(lines):
+    from plugins.plugin_storage import plugin_db
+
+    queue.add(WAITING)
+    # The shape an earlier build of the plugin queued, in the same file and table.
+    with plugin_db("custom_build", "store_queue.db") as file:
+        file.execute("update queued set fact = ?", (json.dumps({"body": NEWER, "source": AGENT}),))
+    provider = custom_build.CustomBuildProvider()
+    with pytest.raises(TypeError):
+        provider.initialize("s1")
+    # The session is named before the retry, so the tools of a provider whose retry crashed still name it.
+    assert provider._session_id == "s1"
+    # This process has no profile with the build's settings, so the wrapper's event has no store to go to.
+    assert [line["detail"]["lost"] for _, line in lines()] == ["unhandled"]
+    # Nothing is taken out of a queue that cannot be read.
+    with plugin_db("custom_build", "store_queue.db") as file:
+        assert file.execute("select count(*) from queued").fetchone() == (1,)
+
+
+def test_a_key_in_a_queued_fact_reaches_neither_the_store_nor_the_ollama_nor_the_judge_on_retry(db, model, judged):
+    older(db)
+    text = f"The staging database key is {FAKE_SECRET} since the move."
+    masked = failures.redact(text)
+    model.vectors[masked] = point(FAR)
+    judged.answer = "error"
+    assert store(db, {"fact": text, "basis": "tool_observed"}) == {"error": "store.gate_error", "queued": True}
+    judged.answer = "scores"
+    retry(db)
+    assert waits() == [] and [body for body, *_ in facts(db)] == [FACT, masked]
+    assert FAKE_SECRET not in masked and FAKE_SECRET not in json.dumps([model.sent, judged.sent])
