@@ -10,21 +10,56 @@ the plugin from loading.
 import pathlib
 import re
 import tomllib
-from typing import Final, cast
+from typing import Final, NamedTuple, cast
 
 from . import judge
 
 
-def load(path: pathlib.Path) -> tuple[int, tuple[re.Pattern[str], ...], float, int, float, judge.Question]:
-    """The minimum length, the narration patterns, the similarity and the short length of `[supersede]`,
-    and the floor and the question of `[rerank]`, in the file at `path`.
+class Values(NamedTuple):
+    """What the file holds, checked."""
+
+    min_length: int
+    narration: tuple[re.Pattern[str], ...]
+    supersede_similarity: float
+    short_chars: int
+    ask_judge_from: float
+    judge_threshold: float
+    same_subject: judge.Question
+    supersedes: judge.Question
+    rerank_floor: float
+    rerank_question: judge.Question
+
+
+def _question(table: object, name: str, *, holds: str = "") -> judge.Question:
+    """The question in `table`, a TOML table, or a ValueError that calls it `name`. Its instructions must
+    hold `holds`, when given."""
+    # The casts: `isinstance` proves a table and says nothing of its values, which the lines below check.
+    asked = cast(dict[str, object], table) if isinstance(table, dict) else {}
+    inner = asked.get("criteria")
+    criteria = cast(dict[str, object], inner) if isinstance(inner, dict) else {}
+    instructions, true, false = asked.get("instructions"), criteria.get("true"), criteria.get("false")
+    if not isinstance(instructions, str) or not instructions or holds not in instructions:
+        raise ValueError(
+            f"write_path.toml: {name}.instructions must be text" + (f" with {holds} in it" if holds else "")
+        )
+    if not isinstance(true, str) or not true or not isinstance(false, str) or not false:
+        raise ValueError(f"write_path.toml: {name}.criteria needs text for true and for false")
+    return judge.Question(instructions=instructions, true=true, false=false)
+
+
+def load(path: pathlib.Path) -> Values:
+    """The values in the file at `path`: the minimum length, the narration patterns, what `[supersede]`
+    holds for a pair of facts, and the floor and the question of `[rerank]`.
 
     Raises ValueError, with a message that begins "write_path.toml: " and says what is wrong, when
     `min_length` is not a whole number above 0, `narration` is not a list of at least one pattern,
     each of them text that is not empty, `supersede.similarity` is not a number above 0 and at most 1,
-    `supersede.short_chars` is not a whole number above 0, `rerank.floor` is not a number above 0 and at
-    most 1, or `rerank.question` lacks instructions with `{note}` in them or the text of either
-    criterion. Not caught: the OSError of a file that
+    `supersede.short_chars` is not a whole number above 0, `supersede.ask_judge_from` is not a number
+    above 0 and at most `supersede.similarity`, `supersede.judge_threshold` is not a number above 0 and
+    at most 1, either question of `supersede.questions`, `same_subject` and `supersedes`, lacks its
+    instructions or the text of a criterion, `rerank.floor` is not a number above 0 and at most 1, or
+    `rerank.question` lacks instructions with `{note}` in them or the text of either criterion. Not
+    caught: the OSError of a file that
     cannot be read, tomllib's error for one that is not TOML, and `re.error` for a pattern that does not
     compile.
     """
@@ -53,35 +88,56 @@ def load(path: pathlib.Path) -> tuple[int, tuple[re.Pattern[str], ...], float, i
     short_chars: object = supersede.get("short_chars")
     if not isinstance(short_chars, int) or isinstance(short_chars, bool) or short_chars < 1:
         raise ValueError("write_path.toml: supersede.short_chars must be a whole number above 0")
+    ask_from: object = supersede.get("ask_judge_from")
+    # At 0 every pair would go to the judge; above the similarity, none that it is meant for would.
+    if not isinstance(ask_from, (int, float)) or isinstance(ask_from, bool) or not 0 < ask_from <= similarity:
+        raise ValueError(
+            "write_path.toml: supersede.ask_judge_from must be a number above 0 and at most supersede.similarity"
+        )
+    threshold: object = supersede.get("judge_threshold")
+    # At 0 any answer of the judge's would supersede, and no probability is above 1.
+    if not isinstance(threshold, (int, float)) or isinstance(threshold, bool) or not 0 < threshold <= 1:
+        raise ValueError("write_path.toml: supersede.judge_threshold must be a number above 0 and at most 1")
+    table = supersede.get("questions")
+    pair = cast(dict[str, object], table) if isinstance(table, dict) else {}
+    same_subject = _question(pair.get("same_subject"), "supersede.questions.same_subject")
+    supersedes = _question(pair.get("supersedes"), "supersede.questions.supersedes")
     table = config.get("rerank")
     rerank = cast(dict[str, object], table) if isinstance(table, dict) else {}
     floor: object = rerank.get("floor")
     # Above 1 no fact would pass; at 0 the judge's "no" would drop nothing.
     if not isinstance(floor, (int, float)) or isinstance(floor, bool) or not 0 < floor <= 1:
         raise ValueError("write_path.toml: rerank.floor must be a number above 0 and at most 1")
-    table = rerank.get("question")
-    asked = cast(dict[str, object], table) if isinstance(table, dict) else {}
-    table = asked.get("criteria")
-    criteria = cast(dict[str, object], table) if isinstance(table, dict) else {}
-    instructions, true, false = asked.get("instructions"), criteria.get("true"), criteria.get("false")
-    if not isinstance(instructions, str) or "{note}" not in instructions:
-        raise ValueError("write_path.toml: rerank.question.instructions must be text with {note} in it")
-    if not isinstance(true, str) or not true or not isinstance(false, str) or not false:
-        raise ValueError("write_path.toml: rerank.question.criteria needs text for true and for false")
-    question = judge.Question(instructions=instructions, true=true, false=false)
-    return min_length, tuple(patterns), float(similarity), short_chars, float(floor), question
+    return Values(
+        min_length=min_length,
+        narration=tuple(patterns),
+        supersede_similarity=float(similarity),
+        short_chars=short_chars,
+        ask_judge_from=float(ask_from),
+        judge_threshold=float(threshold),
+        same_subject=same_subject,
+        supersedes=supersedes,
+        rerank_floor=float(floor),
+        rerank_question=_question(rerank.get("question"), "rerank.question", holds="{note}"),
+    )
 
 
 _LOADED: Final = load(pathlib.Path(__file__).with_name("write_path.toml"))
-MIN_LENGTH: Final = _LOADED[0]
-NARRATION: Final = _LOADED[1]
+MIN_LENGTH: Final = _LOADED.min_length
+NARRATION: Final = _LOADED.narration
 # A new fact supersedes its nearest live fact at this cosine similarity or above, when both texts are
 # SHORT_CHARS characters or fewer.
-SUPERSEDE_SIMILARITY: Final = _LOADED[2]
-SHORT_CHARS: Final = _LOADED[3]
+SUPERSEDE_SIMILARITY: Final = _LOADED.supersede_similarity
+SHORT_CHARS: Final = _LOADED.short_chars
+# From this similarity up, a pair that does not supersede outright goes to the judge, and the new fact
+# supersedes when both of the judge's answers reach JUDGE_THRESHOLD.
+ASK_JUDGE_FROM: Final = _LOADED.ask_judge_from
+JUDGE_THRESHOLD: Final = _LOADED.judge_threshold
+SAME_SUBJECT: Final = _LOADED.same_subject
+SUPERSEDES: Final = _LOADED.supersedes
 # A fact the judge gives a lower probability of helping to answer the message is not given to the turn.
-RERANK_FLOOR: Final = _LOADED[4]
-RERANK_QUESTION: Final = _LOADED[5]
+RERANK_FLOOR: Final = _LOADED.rerank_floor
+RERANK_QUESTION: Final = _LOADED.rerank_question
 
 
 def refusal(text: str) -> str | None:
