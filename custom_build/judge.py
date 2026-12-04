@@ -191,8 +191,11 @@ def _ask(url: str, body: dict[str, object], key: str, timeout: float) -> object:
         failed = "judge.timeout"
     except urllib.error.HTTPError as error:
         failed = "judge.error"
-        # Kept to be read below: its body says whether the same request would be refused again.
-        refusal = error if error.code == 400 else None
+        # A 400 is kept to be read below: its body says whether the same request would be refused again.
+        if error.code == 400:
+            refusal = error
+        else:
+            error.close()
     except urllib.error.URLError as error:
         failed = "judge.timeout" if isinstance(error.reason, TimeoutError) else "judge.error"
     # Any other failure to connect or to read is an OSError; an answer cut off or garbled as it is read

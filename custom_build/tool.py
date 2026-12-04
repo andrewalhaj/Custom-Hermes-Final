@@ -4,8 +4,8 @@
 `{"stored": id}`, with `"superseded": id` beside it when the new fact replaced a stored one;
 `{"refused": why}`, for a text the filter turns away or an argument the model got wrong; `{"error": code}`,
 for a failure the tool expects, which is recorded under that code first, with `"queued": true` or
-`false` beside `store.gate_error`, the one failure after which a fact may still be stored later. A stored fact has its vector and
-the build that made it: a fact that cannot be embedded is not stored.
+`false` beside `store.gate_error`, the one failure after which a fact may still be stored later. A
+stored fact has its vector and the build that made it: a fact that cannot be embedded is not stored.
 `search_memory` answers `{"results": [...]}`, empty when there is nothing to find, or `{"error": ...}` with a reason
 in words for a query the model got wrong, or with the code of a failure, recorded first. `find` is the
 search under it, which automatic recall uses too.
@@ -39,7 +39,8 @@ SCHEMA: Final[dict[str, object]] = {
         "something the user stated, a tool showed, or you inferred, with `basis` saying which. "
         "Not a plan, a step you are about to take, or how something felt. An error of "
         "`store.gate_error` with `queued` true means the fact was kept to be stored later: do not "
-        "store it again."
+        "store it again. With `queued` false it was not kept, because a stored fact close to it is "
+        "too long to be compared: storing the same text again gets the same answer."
     ),
     "parameters": {
         "type": "object",
@@ -182,8 +183,9 @@ def _store(
     answer is `{"stored": id}` with that fact's id, and the refusal is recorded as `db.query`, degraded.
     A refused copy of a text no live fact holds raises psycopg's UniqueViolation.
 
-    When the judge was asked about the fact and failed or did not answer in time, the fact is put in
-    `store_queue`, `store.gate_error` is recorded as failed with the judge's code, and the answer is
+    When the judge was asked about the fact and failed or did not answer in time, the judge's code is
+    recorded as failed, the fact is put in `store_queue`, `store.gate_error` is recorded as failed with
+    that code as its reason, and the answer is
     `{"error": "store.gate_error", "queued": True}`. When the judge refused the request as over its
     context, `judge.error` and `store.gate_error` are recorded as failed, the fact is not queued, and
     the answer says `"queued": False`. Nothing is stored in either case.
@@ -233,6 +235,9 @@ def _store(
     except judge.Failed:
         why = "judge.error"
     if why:
+        # Recorded before the queue is written: a queue that cannot be written crashes, and what the
+        # judge did must be on record by then.
+        _failed(conn, why, None, fact.machine_name, fact.project, fact.session_id)
         store_queue.add(fact)
     reason = f"{why}; the fact is queued for retry" if why else "the judge refused the request; the fact is dropped"
     _failed(conn, "store.gate_error", reason, fact.machine_name, fact.project, fact.session_id)
