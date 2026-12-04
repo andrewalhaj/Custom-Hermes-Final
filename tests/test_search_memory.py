@@ -20,10 +20,10 @@ import psycopg
 import psycopg.conninfo
 import pytest
 from agent.runtime_cwd import reset_session_cwd, set_session_cwd
-from conftest import AGENT, DIGEST, point
+from conftest import AGENT, DIGEST, judge_at, point
 
 import custom_build
-from custom_build import embedding, failures, search, tool
+from custom_build import embedding, failures, judge, search, settings, tool, write_path
 
 MIGRATION = pathlib.Path(__file__).resolve().parent.parent / "migrations" / "0004_memory_facts_search_text.sql"
 STAGING = "The staging database runs Postgres 17."
@@ -40,6 +40,7 @@ BUILD = f"{embedding.MODEL}@sha256:{DIGEST}"
 OTHER_BUILD = f"{embedding.MODEL}@sha256:{'1' * 64}"
 # Where the stand-in Ollama of the test that is running listens: every search embeds its query through it.
 OLLAMA = {}
+JUDGE = {}
 
 
 @pytest.fixture(autouse=True)
@@ -78,6 +79,14 @@ def model(ollama):
     return ollama
 
 
+@pytest.fixture(autouse=True)
+def judged(judge):
+    """The stand-in judge every search reranks through. It gives each fact 0.5 unless a case says otherwise,
+    which leaves the fused order as it is."""
+    JUDGE["at"] = judge_at(judge)
+    return judge
+
+
 @pytest.fixture
 def lines(caplog):
     """(level name, the JSON object) for each line the failure module logged."""
@@ -103,6 +112,7 @@ def find(db, query="postgres", *, url=None):
         session_id="s1",
         read_settings=lambda: (AGENT, url or db["agent"]),
         read_ollama_url=lambda: OLLAMA["url"],
+        read_judge=lambda: JUDGE["at"],
     )
 
 
@@ -222,6 +232,7 @@ def test_a_fact_the_tool_stored_is_found_by_the_tool(db, ollama):
         session_id="s1",
         read_settings=lambda: (AGENT, db["agent"]),
         read_ollama_url=lambda: ollama.url,
+        read_judge=lambda: JUDGE["at"],
     )
     assert [result["id"] for result in find(db, "staging")["results"]] == [stored["stored"]]
 
@@ -267,7 +278,11 @@ def test_a_session_with_no_project_reads_only_the_facts_with_no_project(db):
 @pytest.mark.parametrize("args", [{}, {"query": 17}, {"query": ""}, {"query": "  \n "}, {"query": ["postgres"]}])
 def test_a_query_that_is_missing_blank_or_not_text_is_answered_as_an_error_and_not_recorded(db, lines, model, args):
     answer = tool.search_memory(
-        args, session_id="s1", read_settings=lambda: (AGENT, db["agent"]), read_ollama_url=lambda: OLLAMA["url"]
+        args,
+        session_id="s1",
+        read_settings=lambda: (AGENT, db["agent"]),
+        read_ollama_url=lambda: OLLAMA["url"],
+        read_judge=lambda: JUDGE["at"],
     )
     assert model.sent == []
     assert answer == {"error": "query must be text that is not blank"}
@@ -467,3 +482,99 @@ def test_the_provider_runs_the_search_with_the_session_hermes_last_named(monkeyp
     manager.initialize_all("s1", platform="cli")
     assert json.loads(manager.handle_tool_call("search_memory", {"query": "postgres"})) == {"results": []}
     assert calls == [({"query": "postgres"}, "s1")]
+
+
+# The rerank: the judge reads each candidate against the message, and a fact it finds unhelpful is dropped.
+
+
+def test_the_judge_orders_what_the_search_found(db, judged):
+    keep(db, STAGING)
+    keep(db, RESTART)
+    judged.scores = {STAGING: 0.4, RESTART: 0.9}
+    first, second = find(db, "postgres")["results"]
+    assert (first["fact"], first["ranked_by"], first["score"]) == (RESTART, "judge", 0.9)
+    assert (second["fact"], second["ranked_by"], second["score"]) == (STAGING, "judge", 0.4)
+
+
+def test_the_judge_is_asked_once_with_the_message_and_every_candidate(db, judged):
+    keep(db, STAGING)
+    keep(db, RESTART)
+    find(db, "which postgres?")
+    ((path, body, _),) = judged.sent
+    assert path == "/v1/systemone" and body["model"] == JUDGE["at"].model
+    assert body["state"] == {"message": "which postgres?"}
+    assert sorted(
+        note for q in body["questions"].values() for note in (STAGING, RESTART) if note in q["instructions"]
+    ) == [
+        RESTART,
+        STAGING,
+    ]
+
+
+def test_a_fact_under_the_floor_is_dropped_and_one_on_it_is_kept(db, judged):
+    keep(db, STAGING)
+    keep(db, RESTART)
+    assert write_path.RERANK_FLOOR == 0.3
+    judged.scores = {STAGING: 0.3, RESTART: 0.29}
+    assert found(db) == [STAGING]
+
+
+def test_the_whole_pool_is_judged_and_not_only_the_first_results(db, judged):
+    # Seven facts share the query's word; the newest five would be the results by words alone.
+    for number in range(1, 8):
+        keep(db, f"Postgres note {number}.", days_ago=number)
+    judged.scores = {"Postgres note 7.": 0.95}
+    results = find(db)["results"]
+    assert len(results) == search.RESULTS == 5 and results[0]["fact"] == "Postgres note 7."
+    ((_, body, _),) = judged.sent
+    assert len(body["questions"]) == 7
+
+
+def test_a_search_that_finds_nothing_asks_the_judge_nothing(db, judged):
+    keep(db, COFFEE)
+    assert find(db) == {"results": []} and judged.sent == []
+
+
+@pytest.mark.parametrize(
+    ("answer", "reason"), [("error", "judge.error"), ("not json", "judge.error"), ("slow", "judge.timeout")]
+)
+def test_a_judge_that_fails_leaves_the_fused_order_and_is_recorded_as_degraded(
+    db, judged, lines, monkeypatch, answer, reason
+):
+    monkeypatch.setattr(judge, "DEADLINE", 0.3)
+    for number in range(1, 8):
+        keep(db, f"Postgres note {number}.", days_ago=number)
+    judged.answer = answer
+    results = find(db)["results"]
+    assert [result["fact"] for result in results] == [f"Postgres note {number}." for number in range(1, 6)]
+    assert all(result["ranked_by"] == "fusion" and result["score"] is None for result in results)
+    assert [(level, line["code"], line["result"], line["reason"]) for level, line in lines()] == [
+        ("WARNING", "rerank.fallback", "degraded", reason)
+    ]
+    assert events(db) == [(AGENT, "rerank.fallback", "degraded", "s1")]
+
+
+def test_a_rerank_with_no_time_left_is_not_asked_for(db, judged, lines, monkeypatch):
+    monkeypatch.setattr(tool, "RERANK_MARGIN", search.DEADLINE_MS / 1000)
+    keep(db, STAGING)
+    assert found(db) == [STAGING] and judged.sent == []
+    assert [(line["code"], line["result"], line["reason"]) for _, line in lines()] == [
+        ("rerank.fallback", "degraded", "judge.timeout")
+    ]
+
+
+def test_a_judge_whose_settings_are_unusable_is_a_crash_and_nothing_is_sent(db, judged):
+    keep(db, STAGING)
+
+    def unusable():
+        raise settings.Unusable("config.missing", ["TYPESAFE_API_KEY"])
+
+    with pytest.raises(settings.Unusable):
+        tool.search_memory(
+            {"query": "postgres"},
+            session_id="s1",
+            read_settings=lambda: (AGENT, db["agent"]),
+            read_ollama_url=lambda: OLLAMA["url"],
+            read_judge=unusable,
+        )
+    assert judged.sent == []

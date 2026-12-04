@@ -19,7 +19,7 @@ import psycopg
 import psycopg.conninfo
 import pytest
 from agent.runtime_cwd import reset_session_cwd, set_session_cwd
-from conftest import AGENT, DIGEST, MIGRATIONS, point
+from conftest import AGENT, DIGEST, MIGRATIONS, judge_at, point
 
 import custom_build
 from custom_build import embedding, failures, settings, tool, write_path
@@ -35,6 +35,7 @@ BUILD = f"{embedding.MODEL}@sha256:{DIGEST}"
 OTHER_BUILD = f"{embedding.MODEL}@sha256:{'1' * 64}"
 # Where the stand-in Ollama of the test that is running listens: every call of `store` embeds through it.
 OLLAMA = {}
+JUDGE = {}
 
 
 @pytest.fixture(autouse=True)
@@ -63,6 +64,14 @@ def model(ollama):
     """The stand-in Ollama that `store` embeds through."""
     OLLAMA["url"] = ollama.url
     return ollama
+
+
+@pytest.fixture(autouse=True)
+def judged(judge):
+    """The stand-in judge every search reranks through. It gives each fact 0.5 unless a case says otherwise,
+    which leaves the fused order as it is."""
+    JUDGE["at"] = judge_at(judge)
+    return judge
 
 
 @pytest.fixture
@@ -330,6 +339,7 @@ def test_a_superseded_fact_is_not_found_by_a_search(db, model):
         session_id="s1",
         read_settings=lambda: (AGENT, db["agent"]),
         read_ollama_url=lambda: OLLAMA["url"],
+        read_judge=lambda: JUDGE["at"],
     )
     assert [result["id"] for result in found["results"]] == [new] and old != new
 
@@ -354,6 +364,7 @@ def test_the_tools_store_and_find_across_the_newest_migration(db_before_newest):
         session_id="s1",
         read_settings=lambda: (AGENT, db["agent"]),
         read_ollama_url=lambda: OLLAMA["url"],
+        read_judge=lambda: JUDGE["at"],
     )
     assert {result["id"] for result in found["results"]} == {before["stored"], after["stored"]}
 
@@ -397,12 +408,17 @@ def filter_file(tmp_path, text):
 
 FILTER = "min_length = 4\nnarration = ['^let me']\n"
 SUPERSEDE = "[supersede]\nsimilarity = 0.9\nshort_chars = 200\n"
+ASKED = "[rerank.question]\ninstructions = 'Does {note} help?'\ncriteria.true = 'It helps.'\ncriteria.false = 'It does not.'\n"
+RERANK = "[rerank]\nfloor = 0.25\n" + ASKED
 
 
 def test_the_filters_file_is_read_as_written(tmp_path):
-    length, patterns, similarity, short = write_path.load(filter_file(tmp_path, FILTER + SUPERSEDE))
+    length, patterns, similarity, short, floor, question = write_path.load(
+        filter_file(tmp_path, FILTER + SUPERSEDE + RERANK)
+    )
     assert length == 4 and [pattern.pattern for pattern in patterns] == ["^let me"]
-    assert (similarity, short) == (0.9, 200)
+    assert (similarity, short, floor) == (0.9, 200, 0.25)
+    assert question == {"instructions": "Does {note} help?", "true": "It helps.", "false": "It does not."}
 
 
 @pytest.mark.parametrize(
@@ -428,6 +444,18 @@ def test_the_filters_file_is_read_as_written(tmp_path):
         FILTER + "[supersede]\nsimilarity = 0.9\nshort_chars = true\n",
         FILTER + "[supersede]\nsimilarity = 0.9\nshort_chars = 200.5\n",
         FILTER + "supersede = 3\n",
+        FILTER + SUPERSEDE,  # no floor and no question for the rerank
+        FILTER + SUPERSEDE + "[rerank]\nfloor = 0.25\n",  # no question
+        FILTER + SUPERSEDE + ASKED,  # no floor
+        FILTER + SUPERSEDE + "[rerank]\nfloor = '0.25'\n" + ASKED,
+        FILTER + SUPERSEDE + "[rerank]\nfloor = true\n" + ASKED,
+        FILTER + SUPERSEDE + "[rerank]\nfloor = -0.1\n" + ASKED,
+        FILTER + SUPERSEDE + "[rerank]\nfloor = 1.5\n" + ASKED,  # no probability reaches it
+        FILTER + SUPERSEDE + "[rerank]\nfloor = 0.25\n" + ASKED.replace("{note}", "it"),  # no place for the note
+        FILTER + SUPERSEDE + "[rerank]\nfloor = 0.25\n" + ASKED.replace("criteria.true = 'It helps.'\n", ""),
+        FILTER + SUPERSEDE + "[rerank]\nfloor = 0.25\n" + ASKED.replace("criteria.false = 'It does not.'\n", ""),
+        FILTER + SUPERSEDE + "[rerank]\nfloor = 0.25\n" + ASKED.replace("'Does {note} help?'", "7"),
+        FILTER + SUPERSEDE + "rerank = 3\n",
     ],
 )
 def test_a_filters_file_that_would_switch_the_filter_off_or_break_it_does_not_load(tmp_path, text):

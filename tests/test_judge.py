@@ -12,7 +12,7 @@ import time
 import pytest
 from conftest import Judge
 
-from custom_build import failures
+from custom_build import failures, settings
 from custom_build import judge as client
 
 MESSAGE = "Which Postgres does staging run?"
@@ -150,3 +150,43 @@ def test_an_address_that_is_not_http_is_refused_before_anything_is_sent(address)
 def test_both_codes_are_in_the_catalog():
     assert {client.Timeout.code, client.Failed.code} <= set(failures.CATALOG)
     assert client.DEADLINE == 2 and client.URL == "https://api.typesafe.ai"
+
+
+# The judge's settings
+
+
+class Context:
+    """What `settings.judge` uses of Hermes's plugin context: the plugin's own settings, by key."""
+
+    def __init__(self, **values):
+        self.values = values
+
+    def get_config(self, key):
+        return self.values.get(key)
+
+
+SETTING = "plugins.entries.custom_build.settings.judge_model"
+
+
+def test_the_judges_model_and_key_are_read_through_hermes(monkeypatch):
+    monkeypatch.setattr(settings, "get_secret", {"TYPESAFE_API_KEY": KEY}.get)
+    assert settings.judge(Context(judge_model="jev-1.14.0")) == ("jev-1.14.0", KEY)
+
+
+@pytest.mark.parametrize(
+    ("model", "key", "names"),
+    [
+        (None, KEY, [SETTING]),
+        ("   ", KEY, [SETTING]),
+        (1.14, KEY, [SETTING]),  # YAML reads an unquoted number as a number
+        ("jev-1.14.0", None, ["TYPESAFE_API_KEY"]),
+        ("jev-1.14.0", "  ", ["TYPESAFE_API_KEY"]),
+        (None, None, [SETTING, "TYPESAFE_API_KEY"]),
+    ],
+)
+def test_a_judge_setting_that_is_missing_or_not_text_is_config_missing_and_named(monkeypatch, model, key, names):
+    monkeypatch.setattr(settings, "get_secret", {"TYPESAFE_API_KEY": key}.get)
+    with pytest.raises(settings.Unusable) as caught:
+        settings.judge(Context(judge_model=model))
+    assert (caught.value.code, caught.value.names) == ("config.missing", names)
+    assert KEY not in f"{caught.value} {caught.value!r}"

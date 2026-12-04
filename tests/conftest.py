@@ -282,6 +282,13 @@ class Judge:
         self.server.server_close()
 
 
+def judge_at(judge):
+    """Where a test's judge is, as the provider hands it to a search: its address, a model and a key."""
+    from custom_build import judge as client
+
+    return client.At(judge.url, "jev-0.0.0", "a-key-" + "for-the-stand-in")
+
+
 @pytest.fixture
 def judge():
     stand_in = Judge()
