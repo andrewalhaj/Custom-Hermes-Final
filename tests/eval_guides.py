@@ -53,6 +53,7 @@ def test_recall_over_the_guide_set(db, tmp_path):
     declared = set_session_cwd(str(tmp_path))
     try:
         stored = {}
+        superseded = []
         for fact in SET["facts"]:
             answer = tool.store_fact(
                 {"fact": fact["fact"], "basis": "tool_observed"},
@@ -61,7 +62,11 @@ def test_recall_over_the_guide_set(db, tmp_path):
                 read_ollama_url=lambda: url,
                 read_judge=lambda: at,
             )
-            assert set(answer) == {"stored"}, (fact["id"], answer)
+            # A fact of the set can replace an earlier one, when the judge says it does: the earlier one
+            # is then out of every search, which the report has to say.
+            assert "stored" in answer, (fact["id"], answer)
+            if "superseded" in answer:
+                superseded.append([stored[answer["superseded"]], fact["id"]])
             stored[answer["stored"]] = fact["id"]
         found = {}
         for question in SET["questions"]:
@@ -97,6 +102,7 @@ def test_recall_over_the_guide_set(db, tmp_path):
         "embedding": builds,  # as stored with the vectors
         "judge": model,
         "rerank_fallbacks": dict(fallbacks),
+        "superseded": superseded,  # [the fact replaced, the fact that replaced it]
         "facts": len(stored),
         **score(SET["questions"], found),
     }
