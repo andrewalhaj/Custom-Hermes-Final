@@ -1,9 +1,10 @@
-"""The write path's values: the pattern filter on a fact the agent stores on purpose, and when a new fact
-supersedes a stored one.
+"""The write path's values: the pattern filter on a fact the agent stores on purpose, when a new fact
+supersedes a stored one, and how the judge is asked to rerank what a search found.
 
 They are in `write_path.toml`, beside this module, read and checked once when the module is imported. A
 file that is missing, is not TOML, or holds a value that would switch the filter off, break it, or make
-every fact or no fact supersede its nearest stops the plugin from loading.
+every fact or no fact supersede its nearest, or leave the rerank without its question or its floor, stops
+the plugin from loading.
 """
 
 import pathlib
@@ -11,15 +12,19 @@ import re
 import tomllib
 from typing import Final, cast
 
+from . import judge
 
-def load(path: pathlib.Path) -> tuple[int, tuple[re.Pattern[str], ...], float, int]:
-    """The minimum length, the narration patterns, and the similarity and the short length of
-    `[supersede]`, in the file at `path`.
+
+def load(path: pathlib.Path) -> tuple[int, tuple[re.Pattern[str], ...], float, int, float, judge.Question]:
+    """The minimum length, the narration patterns, the similarity and the short length of `[supersede]`,
+    and the floor and the question of `[rerank]`, in the file at `path`.
 
     Raises ValueError, with a message that begins "write_path.toml: " and says what is wrong, when
     `min_length` is not a whole number above 0, `narration` is not a list of at least one pattern,
     each of them text that is not empty, `supersede.similarity` is not a number above 0 and at most 1,
-    or `supersede.short_chars` is not a whole number above 0. Not caught: the OSError of a file that
+    `supersede.short_chars` is not a whole number above 0, `rerank.floor` is not a number above 0 and at
+    most 1, or `rerank.question` lacks instructions with `{note}` in them or the text of either
+    criterion. Not caught: the OSError of a file that
     cannot be read, tomllib's error for one that is not TOML, and `re.error` for a pattern that does not
     compile.
     """
@@ -48,7 +53,23 @@ def load(path: pathlib.Path) -> tuple[int, tuple[re.Pattern[str], ...], float, i
     short_chars: object = supersede.get("short_chars")
     if not isinstance(short_chars, int) or isinstance(short_chars, bool) or short_chars < 1:
         raise ValueError("write_path.toml: supersede.short_chars must be a whole number above 0")
-    return min_length, tuple(patterns), float(similarity), short_chars
+    table = config.get("rerank")
+    rerank = cast(dict[str, object], table) if isinstance(table, dict) else {}
+    floor: object = rerank.get("floor")
+    # Above 1 no fact would pass; at 0 the judge's "no" would drop nothing.
+    if not isinstance(floor, (int, float)) or isinstance(floor, bool) or not 0 < floor <= 1:
+        raise ValueError("write_path.toml: rerank.floor must be a number above 0 and at most 1")
+    table = rerank.get("question")
+    asked = cast(dict[str, object], table) if isinstance(table, dict) else {}
+    table = asked.get("criteria")
+    criteria = cast(dict[str, object], table) if isinstance(table, dict) else {}
+    instructions, true, false = asked.get("instructions"), criteria.get("true"), criteria.get("false")
+    if not isinstance(instructions, str) or "{note}" not in instructions:
+        raise ValueError("write_path.toml: rerank.question.instructions must be text with {note} in it")
+    if not isinstance(true, str) or not true or not isinstance(false, str) or not false:
+        raise ValueError("write_path.toml: rerank.question.criteria needs text for true and for false")
+    question = judge.Question(instructions=instructions, true=true, false=false)
+    return min_length, tuple(patterns), float(similarity), short_chars, float(floor), question
 
 
 _LOADED: Final = load(pathlib.Path(__file__).with_name("write_path.toml"))
@@ -58,6 +79,9 @@ NARRATION: Final = _LOADED[1]
 # SHORT_CHARS characters or fewer.
 SUPERSEDE_SIMILARITY: Final = _LOADED[2]
 SHORT_CHARS: Final = _LOADED[3]
+# A fact the judge gives a lower probability of helping to answer the message is not given to the turn.
+RERANK_FLOOR: Final = _LOADED[4]
+RERANK_QUESTION: Final = _LOADED[5]
 
 
 def refusal(text: str) -> str | None:

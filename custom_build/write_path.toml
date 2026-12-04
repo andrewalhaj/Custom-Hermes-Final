@@ -20,3 +20,15 @@ narration = [
 similarity = 0.92
 # Characters, at or under which a text counts as short.
 short_chars = 300
+
+# The rerank: the judge's probability that a recalled fact helps answer the user's message. The message is
+# the request's state, and each fact is in a question of its own, its text in place of {note}. A fact the
+# judge scores under the floor is not given to the turn. Changing the wording or the floor is a change to
+# what is recalled: measure it first.
+[rerank]
+floor = 0.30
+
+[rerank.question]
+instructions = "Does this note help answer the user's message in `message`? Note: {note}"
+criteria.true = "The note gives something a reply to `message` needs or can use: a fact, a setting, a decision or past work on the same subject."
+criteria.false = "The note is about a different machine, project or tool than `message` asks about, or shares words with `message` but would not change the reply."
