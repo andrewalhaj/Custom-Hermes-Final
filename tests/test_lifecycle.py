@@ -6,6 +6,7 @@ that no other has superseded.
 """
 
 import math
+import re
 
 import psycopg
 import pytest
@@ -85,23 +86,38 @@ def test_a_superseded_fact_does_not_stop_its_text_being_stored_again(db):
         assert keep(conn, STAGING) != old
 
 
-def test_live_facts_have_a_unique_index_by_project_and_hash(db):
+HASH_INDEXES = "select indexname, indexdef from pg_indexes where schemaname = 'memory' and indexdef like '%body_hash%'"
+
+
+def test_live_facts_have_one_index_by_project_and_hash_and_it_is_unique(db):
     with psycopg.connect(db["owner"]) as conn:
-        (definition,) = conn.execute(
-            "select indexdef from pg_indexes where schemaname = 'memory' and indexname = 'facts_live_hash_idx'"
-        ).fetchone()
+        ((name, definition),) = conn.execute(HASH_INDEXES).fetchall()
+    assert name == "facts_live_body_hash"
     assert definition.startswith("CREATE UNIQUE INDEX ") and "(project, body_hash) NULLS NOT DISTINCT" in definition
     assert definition.endswith("WHERE (superseded_by IS NULL)")
 
 
-def test_a_store_that_holds_one_text_twice_refuses_the_newest_migration_whole(db_before_newest):
-    # The unique index cannot be built over two live copies; nothing of the migration stays behind.
+def test_a_store_that_holds_one_text_twice_is_left_as_it_was_by_the_migration_that_makes_the_index_unique(
+    db_before_newest,
+):
+    # The unique index cannot be built over two live copies. The file is sent here one statement at a
+    # time, each committed, as a runner that does not wrap it in a transaction would: the statement that
+    # fails has to be the first, or the store is left between two shapes.
+    assert MIGRATIONS[-1].name == "0008_memory_facts_one_live_text.sql"  # a test of that file, whatever comes after
     db = db_before_newest
+    statements = [
+        statement
+        for statement in re.sub(r"--.*", "", MIGRATIONS[-1].read_text(encoding="utf-8")).split(";")
+        if statement.strip()
+    ]
     with psycopg.connect(db["agent"], autocommit=True) as conn:
         assert keep(conn, STAGING) != keep(conn, STAGING)
     with psycopg.connect(db["owner"], autocommit=True) as owner:
+        before = owner.execute(HASH_INDEXES).fetchall()
         with pytest.raises(psycopg.errors.UniqueViolation):
-            owner.execute(MIGRATIONS[-1].read_text(encoding="utf-8"))
+            for statement in statements:
+                owner.execute(statement)
+        assert owner.execute(HASH_INDEXES).fetchall() == before and "UNIQUE" not in before[0][1]
         assert owner.execute("select level from memory.schema_level").fetchone() == (len(MIGRATIONS) - 1,)
         assert owner.execute("select count(*) from pg_proc where proname = 'search_facts'").fetchone() == (1,)
 
