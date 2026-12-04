@@ -548,6 +548,49 @@ def test_a_store_lost_while_the_tool_waits_for_it_is_answered_and_recorded_as_db
     assert facts(db) == []
 
 
+def test_a_text_another_call_stores_at_the_same_moment_is_answered_with_that_fact(db, lines):
+    # The other call's fact is not committed when the tool looks for the text, so the tool inserts too. A
+    # store whose hash index is unique makes that insert wait, and refuses it once the first is committed.
+    answers = []
+    here = contextvars.copy_context()  # the thread below needs the session's declared workspace
+    with psycopg.connect(db["owner"], autocommit=True) as owner:
+        owner.execute("drop index memory.facts_live_hash_idx")
+        owner.execute(
+            "create unique index facts_live_hash_idx on memory.facts (project, body_hash) nulls not distinct"
+            " where superseded_by is null"
+        )
+    with psycopg.connect(db["owner"]) as other, psycopg.connect(db["owner"], autocommit=True) as server:
+        first = other.execute(
+            "insert into memory.facts (body, basis, source) values (%s, 'user_stated', %s) returning id::text",
+            (FACT.upper(), AGENT),
+        ).fetchone()[0]
+        writing = threading.Thread(target=lambda: answers.append(here.run(store, db)), daemon=True)
+        writing.start()
+        waiting = "select pid from pg_stat_activity where usename = %s and wait_event_type = 'Lock'"
+        deadline = time.monotonic() + 10
+        while not server.execute(waiting, (AGENT,)).fetchall() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        other.commit()
+        writing.join(10)
+    assert answers == [{"stored": first}]
+    assert [(level, event["code"], event["result"], event["reason"]) for level, event in lines()] == [
+        ("WARNING", "db.query", "degraded", "SQL state 23505")
+    ]
+    assert events(db) == [(AGENT, "db.query", "degraded", "s1")]
+    assert [body for body, *_ in facts(db)] == [FACT.upper()]
+
+
+def test_a_refused_copy_of_a_text_no_live_fact_holds_is_raised_again(db, lines, monkeypatch):
+    # Nothing to answer with: the violation is a bug to crash on, not a text that is held.
+    def refused(*args):
+        raise psycopg.errors.UniqueViolation("duplicate key value")
+
+    monkeypatch.setattr(tool, "_write", refused)
+    with pytest.raises(psycopg.errors.UniqueViolation):
+        store(db)
+    assert lines() == [] and facts(db) == []
+
+
 def test_a_store_without_the_table_is_not_a_rejected_insert(db, lines):
     # A store that is not the one the build was written for is a bug to crash on, not an answer to give.
     with psycopg.connect(db["owner"], autocommit=True) as owner:
