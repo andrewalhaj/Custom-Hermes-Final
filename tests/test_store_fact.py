@@ -97,8 +97,9 @@ def keep(db, build):
     with psycopg.connect(db["owner"], autocommit=True) as owner:
         owner.execute(
             "insert into memory.facts (body, basis, source, embedding, embedding_model)"
-            " values ('An older fact, stored before this one.', 'user_stated', %s, %s, %s)",
-            (AGENT, build and str([0.0] * embedding.DIMENSIONS), build),
+            " values (%s, 'user_stated', %s, %s, %s)",
+            # A text of its own for each build: the store holds one live fact of a text.
+            (f"An older fact, stored with {build}.", AGENT, build and str([0.0] * embedding.DIMENSIONS), build),
         )
 
 

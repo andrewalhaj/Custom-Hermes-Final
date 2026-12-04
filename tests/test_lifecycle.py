@@ -49,10 +49,10 @@ def outsider_of(db):
 
 def test_texts_that_differ_in_case_and_spacing_alone_have_one_hash(db):
     with psycopg.connect(db["agent"]) as conn:
-        same = [
+        same = [  # each in a project of its own: a project holds one live fact of a text
             keep(conn, STAGING),
-            keep(conn, "  the STAGING   database runs\npostgres 17. "),
-            keep(conn, "\t" + STAGING + "\n"),  # whitespace at the ends that is not a space
+            keep(conn, "  the STAGING   database runs\npostgres 17. ", project="a-project"),
+            keep(conn, "\t" + STAGING + "\n", project="another-project"),  # whitespace that is not a space
         ]
         other = keep(conn, "The staging database runs Postgres 16.")
         hashes = dict(conn.execute("select id::text, body_hash from memory.facts").fetchall())
