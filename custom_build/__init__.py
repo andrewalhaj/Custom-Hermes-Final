@@ -53,9 +53,9 @@ class CustomBuildProvider(MemoryProvider):
     """The memory provider Hermes selects with `memory.provider`.
 
     It recalls by meaning and by words before each turn, offers two tools, `store_fact` and
-    `search_memory`, keeps the turn Hermes starts, and mirrors the writes Hermes reports to built-in memory; every method not defined
-    here is Hermes's default. Each method Hermes calls goes through the boundary
-    wrapper, so an unexpected exception is recorded as `unhandled`; prefetch() then returns
+    `search_memory`, keeps the turn Hermes starts, and mirrors the writes Hermes reports to built-in
+    memory; every method not defined here is Hermes's default. Each method Hermes calls goes through
+    the boundary wrapper, so an unexpected exception is recorded as `unhandled`; prefetch() then returns
     RECALL_CRASHED, and any other method raises it again.
     """
 
