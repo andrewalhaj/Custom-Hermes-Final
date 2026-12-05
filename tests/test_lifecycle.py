@@ -1,5 +1,6 @@
 """What the store holds for a fact's lifecycle: the hash of its text, the pointer to the fact that replaced
-it, the columns that retire it, the indexes over current facts, and the two functions that read them.
+it, the columns that retire it, the indexes over current facts, the two functions that read them, and
+who wrote a fact and in which turn.
 
 Run against the throwaway Postgres of the store tests, with every migration applied. A current fact is
 one that is neither superseded nor retired.
@@ -9,7 +10,7 @@ import math
 
 import psycopg
 import pytest
-from conftest import AGENT
+from conftest import AGENT, MIGRATIONS
 from psycopg import sql
 
 BUILD = "a-model@sha256:" + "0" * 64
@@ -305,3 +306,57 @@ def test_a_retired_facts_text_can_be_stored_again_and_is_then_held_once(db):
         with pytest.raises(psycopg.errors.UniqueViolation) as refused:
             keep(conn, STAGING)
     assert refused.value.diag.constraint_name == "facts_current_body_hash"
+
+
+# Who wrote a fact, and the turn it came from
+
+WRITTEN = "select origin, source_turn from memory.facts"
+WITH_ORIGIN = (
+    "insert into memory.facts (body, basis, source, origin, source_turn) values (%s, 'tool_observed', %s, %s, %s)"
+)
+
+
+def test_a_fact_stored_with_no_origin_named_is_one_stored_on_purpose_with_no_turn(db):
+    # What a build from before the columns stores: it names neither.
+    with psycopg.connect(db["agent"], autocommit=True) as conn:
+        keep(conn, STAGING)
+        assert conn.execute(WRITTEN).fetchall() == [("explicit", None)]
+
+
+def test_a_fact_stored_before_the_newest_migration_is_one_stored_on_purpose_after_it(db_before_newest):
+    db = db_before_newest
+    with psycopg.connect(db["agent"], autocommit=True) as conn:
+        keep(conn, STAGING)
+    with psycopg.connect(db["owner"], autocommit=True) as owner:
+        owner.execute(MIGRATIONS[-1].read_text(encoding="utf-8"))
+        assert owner.execute(WRITTEN).fetchall() == [("explicit", None)]
+
+
+@pytest.mark.parametrize("origin", ["explicit", "extracted", "digest", "imported"])
+def test_a_machines_login_stores_a_fact_with_its_origin_and_its_turn(db, origin):
+    with psycopg.connect(db["agent"], autocommit=True) as conn:
+        conn.execute(WITH_ORIGIN, (STAGING, AGENT, origin, 7))
+        assert conn.execute(WRITTEN).fetchall() == [(origin, 7)]
+
+
+@pytest.mark.parametrize(
+    ("origin", "refusal"),
+    [
+        ("guessed", psycopg.errors.CheckViolation),
+        ("", psycopg.errors.CheckViolation),
+        (None, psycopg.errors.NotNullViolation),
+    ],
+)
+def test_the_store_refuses_an_origin_that_is_not_one_of_the_four(db, origin, refusal):
+    with psycopg.connect(db["agent"]) as conn, pytest.raises(refusal):
+        conn.execute(WITH_ORIGIN, (STAGING, AGENT, origin, None))
+
+
+@pytest.mark.parametrize(("column", "value"), [("origin", "explicit"), ("source_turn", 1)])
+def test_no_machines_login_rewrites_who_wrote_a_fact_or_its_turn(db, column, value):
+    # An extracted fact never replaces one stored on purpose, which holds only while neither can be relabelled.
+    with psycopg.connect(db["agent"], autocommit=True) as conn:
+        conn.execute(WITH_ORIGIN, (STAGING, AGENT, "extracted", 7))
+        statement = sql.SQL("update memory.facts set {} = %s").format(sql.Identifier(column))
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            conn.execute(statement, (value,))
