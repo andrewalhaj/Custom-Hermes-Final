@@ -13,7 +13,7 @@ narration = [
   '''^\s*(let me|let's|I will|I'll|I am going to|I'm going to|now I|next I)\b''',
 ]
 
-# A new fact supersedes the nearest live fact of its project when the two are this close in meaning and
+# A new fact supersedes the nearest current fact of its project when the two are this close in meaning and
 # both are short. Changing either value is a change to what is remembered: measure it first.
 [supersede]
 # Cosine similarity, at or above which the two count as very close.

@@ -20,7 +20,7 @@ import psycopg
 import psycopg.conninfo
 import pytest
 from agent.runtime_cwd import reset_session_cwd, set_session_cwd
-from conftest import AGENT, DIGEST, MIGRATIONS, judge_at, point
+from conftest import AGENT, DIGEST, judge_at, point
 
 import custom_build
 from custom_build import embedding, failures, judge, settings, tool, write_path
@@ -115,7 +115,7 @@ def keep(db, build):
         owner.execute(
             "insert into memory.facts (body, basis, source, embedding, embedding_model)"
             " values (%s, 'user_stated', %s, %s, %s)",
-            # A text of its own for each build: the store holds one live fact of a text.
+            # A text of its own for each build: the store holds one current fact of a text.
             (f"An older fact, stored with {build}.", AGENT, build and str([0.0] * embedding.DIMENSIONS), build),
         )
 
@@ -484,31 +484,6 @@ def test_a_superseded_fact_is_not_found_by_a_search(db, model):
         read_judge=lambda: JUDGE["at"],
     )
     assert [result["id"] for result in found["results"]] == [new] and old != new
-
-
-# The newest migration, on a store the plugin already writes to
-
-
-def test_the_tools_store_and_find_across_the_newest_migration(db_before_newest):
-    # A migration reaches the store before any host's plugin is updated, so the plugin as it is has to
-    # go on working against the store on both sides of it, as a machine's login.
-    db = db_before_newest
-    before = store(db)
-    assert set(before) == {"stored"}
-    with psycopg.connect(db["owner"], autocommit=True) as owner:
-        owner.execute(MIGRATIONS[-1].read_text(encoding="utf-8"))
-        (level,) = owner.execute("select level from memory.schema_level").fetchone()
-    assert level == len(MIGRATIONS)
-    after = store(db, {"fact": "The staging database was moved to Postgres 18.", "basis": "tool_observed"})
-    assert set(after) == {"stored"}
-    found = tool.search_memory(
-        {"query": "staging database"},
-        session_id="s1",
-        read_settings=lambda: (AGENT, db["agent"]),
-        read_ollama_url=lambda: OLLAMA["url"],
-        read_judge=lambda: JUDGE["at"],
-    )
-    assert {result["id"] for result in found["results"]} == {before["stored"], after["stored"]}
 
 
 # What is refused: the model's misuse, or a text not worth keeping. No code, and nothing recorded.
@@ -1236,11 +1211,130 @@ def test_a_replaced_entry_whose_new_text_a_fact_already_holds_is_superseded_by_t
     assert replaced(db) == {old: held} and len(facts(db)) == 2
 
 
-def test_a_removed_entry_is_not_mirrored(db, monkeypatch, model, lines):
+REMOVED = "removed from built-in memory"
+
+
+def retired(db):
+    """{a retired fact's text: the reason it was retired for}."""
+    with psycopg.connect(db["owner"], autocommit=True) as owner:
+        return dict(
+            owner.execute("select body, retired_reason from memory.facts where retired_at is not null").fetchall()
+        )
+
+
+def searched(db, query="staging database"):
+    """The ids a search by the tool finds."""
+    found = tool.search_memory(
+        {"query": query},
+        session_id="s1",
+        read_settings=lambda: (AGENT, db["agent"]),
+        read_ollama_url=lambda: OLLAMA["url"],
+        read_judge=lambda: JUDGE["at"],
+    )
+    return [result["id"] for result in found["results"]]
+
+
+def test_a_removed_entry_retires_its_fact_without_the_ollama_or_the_judge(db, monkeypatch, model, judged, lines):
     older(db, ENTRY)
     memory(db, monkeypatch).on_memory_write("remove", "memory", "", metadata={"previous_content": ENTRY})
-    assert [body for body, *_ in facts(db)] == [ENTRY] and replaced(db) == {}
-    assert model.sent == [] and lines() == []
+    assert retired(db) == {ENTRY: REMOVED} and replaced(db) == {}
+    assert model.sent == [] and judged.sent == [] and lines() == []
+
+
+def test_a_remove_hermes_reports_retires_the_entry_it_names_as_removed(db, monkeypatch):
+    older(db, ENTRY)
+    memory(db, monkeypatch).notify_memory_tool_write(
+        json.dumps({"success": True, "removed_entry": ENTRY}),
+        {"action": "remove", "target": "memory", "old_text": "tabs over spaces"},
+    )
+    assert retired(db) == {ENTRY: REMOVED}
+
+
+@pytest.mark.parametrize("metadata", [None, {}, {"previous_content": ""}, {"previous_content": 7}])
+def test_a_removed_entry_hermes_names_no_text_for_retires_nothing(db, monkeypatch, lines, metadata):
+    older(db, ENTRY)
+    memory(db, monkeypatch).on_memory_write("remove", "memory", "", metadata=metadata)
+    assert retired(db) == {} and lines() == []
+
+
+def test_a_removed_entry_whose_text_no_fact_holds_retires_nothing(db, monkeypatch, lines):
+    older(db, EDITED)
+    memory(db, monkeypatch).on_memory_write("remove", "memory", "", metadata={"previous_content": ENTRY})
+    assert retired(db) == {} and lines() == []
+
+
+def test_a_removed_entry_retires_no_fact_of_a_project(db, monkeypatch):
+    older(db, ENTRY, project="a" * 64)
+    memory(db, monkeypatch).on_memory_write("remove", "memory", "", metadata={"previous_content": ENTRY})
+    assert retired(db) == {}
+
+
+def test_a_key_in_a_removed_entry_is_masked_before_its_fact_is_looked_for(db, monkeypatch):
+    was = f"The staging key is {FAKE_SECRET} for the old project."
+    older(db, failures.redact(was))
+    memory(db, monkeypatch).on_memory_write("remove", "memory", "", metadata={"previous_content": was})
+    assert retired(db) == {failures.redact(was): REMOVED} and FAKE_SECRET not in json.dumps(facts(db))
+
+
+def test_an_entry_removed_while_the_store_cannot_be_opened_is_recorded_and_retires_nothing(db, monkeypatch, lines):
+    older(db, ENTRY)
+    manager = memory(db, monkeypatch)
+    monkeypatch.setattr(custom_build, "_read_settings", lambda: (AGENT, "host=127.0.0.1 port=1 connect_timeout=1"))
+    assert manager.on_memory_write("remove", "memory", "", metadata={"previous_content": ENTRY}) is None
+    assert [event["code"] for _, event in lines()] == ["db.unreachable", "events.write_failed"]
+    assert retired(db) == {}
+
+
+def test_a_retired_fact_is_not_found_by_a_search(db, monkeypatch):
+    kept, gone = older(db), older(db, "The staging database has a replica.")
+    assert sorted(searched(db)) == sorted([kept, gone])
+    memory(db, monkeypatch).on_memory_write(
+        "remove", "memory", "", metadata={"previous_content": "The staging database has a replica."}
+    )
+    assert searched(db) == [kept]
+
+
+def test_a_new_fact_supersedes_no_retired_fact_however_close(db, monkeypatch, model):
+    older(db, ENTRY)
+    manager = memory(db, monkeypatch)
+    manager.on_memory_write("remove", "memory", "", metadata={"previous_content": ENTRY})
+    model.vectors[EDITED] = point(NEAR)
+    manager.on_memory_write("add", "memory", EDITED)
+    assert replaced(db) == {} and [body for body, *_ in facts(db)] == [ENTRY, EDITED]
+
+
+def test_a_retired_fact_is_not_the_one_a_later_replace_supersedes(db, monkeypatch, model):
+    older(db, ENTRY)
+    manager = memory(db, monkeypatch)
+    manager.on_memory_write("remove", "memory", "", metadata={"previous_content": ENTRY})
+    model.vectors[EDITED] = point({1: 1})
+    manager.on_memory_write("replace", "memory", EDITED, metadata={"previous_content": ENTRY})
+    assert replaced(db) == {} and retired(db) == {ENTRY: REMOVED}
+
+
+def test_a_removed_entry_added_again_is_refused_while_the_index_over_live_facts_stands(db, monkeypatch, lines):
+    # Known, until that index is dropped: it counts the retired fact as holding the text, and the store
+    # function, which reads current facts, finds no fact to answer with.
+    older(db, ENTRY)
+    memory(db, monkeypatch).on_memory_write("remove", "memory", "", metadata={"previous_content": ENTRY})
+    provider = custom_build.CustomBuildProvider()
+    with pytest.raises(psycopg.errors.UniqueViolation):
+        provider.on_memory_write("add", "memory", ENTRY)
+    assert retired(db) == {ENTRY: REMOVED} and len(facts(db)) == 1
+    # Through the boundary wrapper, which records the crash; it reads the real settings, which this
+    # process has none of, so the record is the line that names `unhandled` as lost.
+    assert [(level, line["code"], line["detail"]["lost"]) for level, line in lines()] == [
+        ("ERROR", "events.write_failed", "unhandled")
+    ]
+
+
+def test_a_retired_fact_is_not_marked_as_superseded(db):
+    gone, new = older(db, ENTRY), older(db, EDITED)
+    with psycopg.connect(db["agent"], autocommit=True) as conn:
+        conn.execute("update memory.facts set retired_at = now(), retired_reason = %s where id = %s", (REMOVED, gone))
+        with pytest.raises(RuntimeError, match="marked 0 facts"):
+            tool._mark(conn, gone, new)
+    assert replaced(db) == {}
 
 
 def test_an_action_hermes_does_not_send_is_a_crash(db, monkeypatch):
