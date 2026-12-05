@@ -41,6 +41,7 @@ git -c core.quotePath=false diff --cached --name-only --diff-filter=ACMR -- '*.p
 }
 unformatted=0
 # The list is removed inside the loop that reads it only on the way out, each time just before an exit.
+# Nothing may run after such a removal and go on with the loop: ShellCheck would not say so here.
 # shellcheck disable=SC2094
 while IFS= read -r file; do
     git show ":$file" >"$blob" || {
