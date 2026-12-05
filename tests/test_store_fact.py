@@ -506,12 +506,39 @@ def test_a_fact_stored_before_any_turn_has_no_turn(db):
     assert written(db) == [("explicit", None)]
 
 
-def test_the_plugin_names_the_origin_itself_and_does_not_leave_it_to_the_stores_default(db):
+@pytest.mark.parametrize("entrance", ["the tool", "the mirror"])
+def test_the_plugin_names_the_origin_itself_and_does_not_leave_it_to_the_stores_default(db, monkeypatch, entrance):
     # The default is the most trusted origin, so an entrance that forgot to name its own would be stored as it.
     with psycopg.connect(db["owner"], autocommit=True) as owner:
         owner.execute("alter table memory.facts alter column origin set default 'imported'")
-    store(db)
+    if entrance == "the tool":
+        store(db)
+    else:
+        memory(db, monkeypatch).on_memory_write("add", "user", ENTRY)
     assert written(db) == [("explicit", None)]
+
+
+def test_a_fact_stored_after_a_reset_and_before_the_next_turn_has_no_turn(db, monkeypatch):
+    # Hermes switches with reset at a session boundary, where the turns are counted again from 1.
+    manager = memory(db, monkeypatch)
+    manager.on_turn_start(9, "What runs on staging?")
+    manager.on_session_switch("s2", parent_session_id="s1", reset=True, reason="new_session")
+    manager.handle_tool_call("store_fact", ARGS)
+    assert facts(db)[-1][-1] == "s2" and written(db) == [("explicit", None)]
+
+
+@pytest.mark.parametrize(
+    "switch",
+    [{"reason": "compression"}, {"reason": "resume"}, {"rewound": True}, {}],
+    ids=["a compression", "a resume", "an undo", "a switch that says nothing more"],
+)
+def test_a_switch_that_is_not_a_reset_keeps_the_turn(db, monkeypatch, switch):
+    # Hermes switches during a turn when it compresses: the rest of that turn's facts are still its facts.
+    manager = memory(db, monkeypatch)
+    manager.on_turn_start(9, "What runs on staging?")
+    manager.on_session_switch("s2", parent_session_id="s1", reset=False, **switch)
+    manager.handle_tool_call("store_fact", ARGS)
+    assert written(db) == [("explicit", 9)]
 
 
 def test_the_tool_stores_the_turn_hermes_last_started(db, monkeypatch):
