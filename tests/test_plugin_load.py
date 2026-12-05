@@ -197,6 +197,7 @@ def test_the_provider_defines_only_what_the_interface_requires_and_prefetch():
         "is_available",
         "initialize",
         "on_session_switch",
+        "on_turn_start",
         "on_memory_write",
         "get_tool_schemas",
         "handle_tool_call",
