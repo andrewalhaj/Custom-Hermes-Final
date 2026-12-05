@@ -1569,6 +1569,8 @@ SOUND_HOOK = '#!/bin/sh\necho "checked"\n'
 
 def lint(tmp_path, *, workflow=SOUND_WORKFLOW, hook=SOUND_HOOK, path=None):
     """The lint step's exit code and output in a repository that holds one workflow and the hook."""
+    # actionlint finds the workflows from the repository's root, which it takes from git.
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     for name, body in ((".github/workflows/ci.yml", workflow), (".githooks/pre-commit", hook)):
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / name).write_text(body)
