@@ -115,7 +115,7 @@ def keep(db, build):
         owner.execute(
             "insert into memory.facts (body, basis, source, embedding, embedding_model)"
             " values (%s, 'user_stated', %s, %s, %s)",
-            # A text of its own for each build: the store holds one live fact of a text.
+            # A text of its own for each build: the store holds one current fact of a text.
             (f"An older fact, stored with {build}.", AGENT, build and str([0.0] * embedding.DIMENSIONS), build),
         )
 
@@ -1312,22 +1312,29 @@ def test_a_retired_fact_is_not_the_one_a_later_replace_supersedes(db, monkeypatc
     assert replaced(db) == {} and retired(db) == {ENTRY: REMOVED}
 
 
-def test_a_removed_entry_added_again_is_refused_while_the_index_over_live_facts_stands(db, monkeypatch):
+def test_a_removed_entry_added_again_is_refused_while_the_index_over_live_facts_stands(db, monkeypatch, lines):
     # Known, until that index is dropped: it counts the retired fact as holding the text, and the store
     # function, which reads current facts, finds no fact to answer with.
     older(db, ENTRY)
     memory(db, monkeypatch).on_memory_write("remove", "memory", "", metadata={"previous_content": ENTRY})
+    provider = custom_build.CustomBuildProvider()
     with pytest.raises(psycopg.errors.UniqueViolation):
-        tool.mirror(
-            "add",
-            ENTRY,
-            None,
-            session_id="s1",
-            read_settings=lambda: (AGENT, db["agent"]),
-            read_ollama_url=lambda: OLLAMA["url"],
-            read_judge=lambda: JUDGE["at"],
-        )
+        provider.on_memory_write("add", "memory", ENTRY)
     assert retired(db) == {ENTRY: REMOVED} and len(facts(db)) == 1
+    # Through the boundary wrapper, which records the crash; it reads the real settings, which this
+    # process has none of, so the record is the line that names `unhandled` as lost.
+    assert [(level, line["code"], line["detail"]["lost"]) for level, line in lines()] == [
+        ("ERROR", "events.write_failed", "unhandled")
+    ]
+
+
+def test_a_retired_fact_is_not_marked_as_superseded(db):
+    gone, new = older(db, ENTRY), older(db, EDITED)
+    with psycopg.connect(db["agent"], autocommit=True) as conn:
+        conn.execute("update memory.facts set retired_at = now(), retired_reason = %s where id = %s", (REMOVED, gone))
+        with pytest.raises(RuntimeError, match="marked 0 facts"):
+            tool._mark(conn, gone, new)
+    assert replaced(db) == {}
 
 
 def test_an_action_hermes_does_not_send_is_a_crash(db, monkeypatch):
