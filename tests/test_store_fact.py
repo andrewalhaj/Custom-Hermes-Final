@@ -1191,6 +1191,32 @@ def test_a_patch_hermes_reports_supersedes_the_entry_as_it_was(db, monkeypatch, 
     assert [body for body, *_ in facts(db)] == [ENTRY, EDITED] and list(replaced(db)) == [old]
 
 
+def test_a_replace_hermes_reports_supersedes_the_entry_it_names_as_replaced(db, monkeypatch, model):
+    old = older(db, ENTRY)
+    model.vectors[EDITED] = point({1: 1})
+    memory(db, monkeypatch).notify_memory_tool_write(
+        json.dumps({"success": True, "replaced_entry": ENTRY}),
+        {"action": "replace", "target": "memory", "old_text": "tabs over spaces", "content": EDITED},
+    )
+    assert [body for body, *_ in facts(db)] == [ENTRY, EDITED] and list(replaced(db)) == [old]
+
+
+@pytest.mark.parametrize("metadata", [None, {}, {"previous_content": ""}, {"previous_content": 7}])
+def test_a_replaced_entry_hermes_names_no_old_text_for_is_stored_like_an_added_one(db, monkeypatch, model, metadata):
+    older(db, ENTRY)
+    model.vectors[EDITED] = point({1: 1})
+    memory(db, monkeypatch).on_memory_write("replace", "memory", EDITED, metadata=metadata)
+    assert [body for body, *_ in facts(db)] == [ENTRY, EDITED] and replaced(db) == {}
+
+
+def test_an_entry_written_while_the_store_cannot_be_opened_is_recorded_and_not_stored(db, monkeypatch, model, lines):
+    manager = memory(db, monkeypatch)
+    monkeypatch.setattr(custom_build, "_read_settings", lambda: (AGENT, "host=127.0.0.1 port=1 connect_timeout=1"))
+    assert manager.on_memory_write("add", "memory", ENTRY) is None
+    assert [event["code"] for _, event in lines()] == ["db.unreachable", "events.write_failed"]
+    assert facts(db) == [] and model.sent == []
+
+
 def test_a_replaced_entry_whose_old_text_no_fact_holds_is_stored_like_an_added_one(db, monkeypatch, lines):
     memory(db, monkeypatch).on_memory_write("replace", "memory", EDITED, metadata={"previous_content": ENTRY})
     assert facts(db) == [(EDITED, "user_stated", None, AGENT, "s1")] and replaced(db) == {} and lines() == []
