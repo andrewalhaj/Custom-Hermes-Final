@@ -1,8 +1,8 @@
 """What the store holds for a fact's lifecycle: the hash of its text, the pointer to the fact that replaced
-it, the indexes over live facts, and the two functions that read them.
+it, the columns that retire it, the indexes over current facts, and the two functions that read them.
 
-Run against the throwaway Postgres of the store tests, with every migration applied. A live fact is one
-that no other has superseded.
+Run against the throwaway Postgres of the store tests, with every migration applied. A current fact is
+one that is neither superseded nor retired.
 """
 
 import math
@@ -15,7 +15,7 @@ from psycopg import sql
 BUILD = "a-model@sha256:" + "0" * 64
 STAGING = "The staging database runs Postgres 17."
 SEARCH = "(%s, 'postgres', null, 15, 20)"
-NEAREST = "select id::text, body, similarity from memory.nearest_fact(%s, %s)"
+NEAREST = "select id::text, body, similarity from memory.nearest_current_fact(%s, %s)"
 
 
 def at(angle):
@@ -85,19 +85,6 @@ def test_a_superseded_fact_does_not_stop_its_text_being_stored_again(db):
         assert keep(conn, STAGING) != old
 
 
-HASH_INDEXES = "select indexname, indexdef from pg_indexes where schemaname = 'memory' and indexdef like '%body_hash%'"
-
-
-def test_live_facts_have_one_index_by_project_and_hash_and_it_is_unique(db):
-    with psycopg.connect(db["owner"]) as conn:
-        indexes = dict(conn.execute(HASH_INDEXES).fetchall())
-    # Beside it, the index over current facts, which has tests of its own below.
-    assert set(indexes) == {"facts_live_body_hash", "facts_current_body_hash"}
-    definition = indexes["facts_live_body_hash"]
-    assert definition.startswith("CREATE UNIQUE INDEX ") and "(project, body_hash) NULLS NOT DISTINCT" in definition
-    assert definition.endswith("WHERE (superseded_by IS NULL)")
-
-
 # The pointer to the fact that replaced this one
 
 
@@ -132,43 +119,31 @@ def test_a_login_outside_the_group_supersedes_nothing(db):
     assert "table facts" in str(refused.value)
 
 
-# The search over live facts
+# What the functions and indexes over current facts replaced
 
 
 def found(conn, function, vector=None):
     return sorted(body for (body,) in conn.execute(f"select body from memory.{function}" + SEARCH, (vector or at(0),)))
 
 
-def test_the_search_over_live_facts_leaves_a_superseded_fact_out(db):
-    newer = "The staging database runs Postgres 18."
-    with psycopg.connect(db["agent"], autocommit=True) as conn:
-        old, new = keep(conn, STAGING, angle=0.1), keep(conn, newer, angle=0.2)
-        assert found(conn, "search_live_facts") == sorted([STAGING, newer])
-        conn.execute("update memory.facts set superseded_by = %s where id = %s", (new, old))
-        assert found(conn, "search_live_facts") == [newer]
-
-
-def test_the_vectors_of_live_facts_have_an_index_of_their_own(db):
+def test_the_functions_and_the_indexes_over_live_facts_are_gone(db):
     with psycopg.connect(db["owner"]) as conn:
-        (definition,) = conn.execute(
-            "select indexdef from pg_indexes where schemaname = 'memory' and indexname = 'facts_live_embedding_idx'"
-        ).fetchone()
-    assert "USING hnsw (embedding halfvec_cosine_ops)" in definition
-    assert definition.endswith("WHERE (superseded_by IS NULL)")
-
-
-def test_the_search_over_live_facts_finds_one_in_scope_behind_many_nearer_ones_out_of_it(db):
-    # Through the index, whose scan gives up after its nearest 40 unless the function tells it to go on.
-    with psycopg.connect(db["owner"], autocommit=True) as conn:
-        for number in range(1, 61):
-            keep(conn, f"Fact {number} of another project.", project="another-project", angle=number / 100)
-        keep(conn, "The one fact with no project.", angle=0.8)
-        conn.execute("analyze memory.facts")
-        only_the_vector_index(conn)
-        rows = conn.execute(
-            "select body, by_meaning from memory.search_live_facts(%s, 'nothing', null, 15, 20)", (at(0),)
-        ).fetchall()
-    assert rows == [("The one fact with no project.", 1)]
+        functions = [
+            name
+            for (name,) in conn.execute(
+                "select p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace"
+                " where n.nspname = 'memory' and (p.proname like 'search%' or p.proname like 'nearest%')"
+                " order by p.proname"
+            )
+        ]
+        indexes = [
+            name
+            for (name,) in conn.execute(
+                "select indexname from pg_indexes where schemaname = 'memory' and tablename = 'facts' order by indexname"
+            )
+        ]
+    assert functions == ["nearest_current_fact", "search_current_facts"]
+    assert indexes == ["facts_current_body_hash", "facts_current_embedding_idx", "facts_pkey", "facts_search_text_idx"]
 
 
 # The one nearest fact, for the write path
@@ -218,8 +193,6 @@ def test_the_nearest_fact_is_found_behind_many_nearer_ones_of_another_project(db
 @pytest.mark.parametrize(
     ("function", "call"),
     [
-        ("search_live_facts", "select count(*) from memory.search_live_facts" + SEARCH),
-        ("nearest_fact", "select count(*) from memory.nearest_fact(%s, null)"),
         ("search_current_facts", "select count(*) from memory.search_current_facts" + SEARCH),
         ("nearest_current_fact", "select count(*) from memory.nearest_current_fact(%s, null)"),
     ],
@@ -241,7 +214,6 @@ def test_a_machines_login_may_run_each_function_and_no_other_login_may(db, funct
 # superseded nor retired, which are the current ones
 
 RETIRE = "update memory.facts set retired_at = now(), retired_reason = %s where id = %s"
-NEAREST_CURRENT = "select id::text, body, similarity from memory.nearest_current_fact(%s, %s)"
 CURRENT = "WHERE ((superseded_by IS NULL) AND (retired_at IS NULL))"
 
 
@@ -280,8 +252,6 @@ def test_the_search_over_current_facts_leaves_out_a_superseded_fact_and_a_retire
         conn.execute("update memory.facts set superseded_by = %s where id = %s", (new, old))
         conn.execute(RETIRE, ("removed from built-in memory", retired))
         assert found(conn, "search_current_facts") == [newer]
-        # The search the plugin before this migration calls is as it was: it knows nothing of retiring.
-        assert found(conn, "search_live_facts") == sorted([newer, gone])
 
 
 def test_the_nearest_current_fact_is_neither_superseded_nor_retired(db):
@@ -293,12 +263,9 @@ def test_the_nearest_current_fact_is_neither_superseded_nor_retired(db):
         keep(conn, "No vector, in this project.", project="this-project")
         conn.execute("update memory.facts set superseded_by = %s where id = %s", (mine, replaced))
         conn.execute(RETIRE, ("removed from built-in memory", retired))
-        ((found_id, body, similarity),) = conn.execute(NEAREST_CURRENT, (at(0), "this-project")).fetchall()
+        ((found_id, body, similarity),) = conn.execute(NEAREST, (at(0), "this-project")).fetchall()
         assert (found_id, body) == (mine, "The nearest current fact of this project.")
         assert similarity == pytest.approx(math.cos(0.2), abs=1e-3)
-        # The lookup the plugin before this migration calls is as it was.
-        ((found_id, _, _),) = conn.execute(NEAREST, (at(0), "this-project")).fetchall()
-        assert found_id == retired
 
 
 def test_the_search_over_current_facts_finds_one_in_scope_behind_many_nearer_ones_out_of_it(db):
@@ -329,10 +296,11 @@ def test_current_facts_have_a_unique_index_by_project_and_hash_and_a_vector_inde
     assert by_hash.endswith(CURRENT) and by_vector.endswith(CURRENT)
 
 
-def test_a_retired_facts_text_is_refused_again_while_the_index_over_live_facts_stands(db):
-    # Known, until that index is dropped: it counts a retired fact as live, so the text is still taken.
+def test_a_retired_facts_text_can_be_stored_again_and_is_then_held_once(db):
     with psycopg.connect(db["agent"], autocommit=True) as conn:
-        conn.execute(RETIRE, ("removed from built-in memory", keep(conn, STAGING)))
+        gone = keep(conn, STAGING)
+        conn.execute(RETIRE, ("removed from built-in memory", gone))
+        assert keep(conn, STAGING) != gone
         with pytest.raises(psycopg.errors.UniqueViolation) as refused:
             keep(conn, STAGING)
-    assert refused.value.diag.constraint_name == "facts_live_body_hash"
+    assert refused.value.diag.constraint_name == "facts_current_body_hash"
