@@ -4,9 +4,11 @@ Ported from the previous repository under rule C9 (issue #3). Each test takes a 
 workflow and runs it the way GitHub runs `shell: bash` (`bash --noprofile --norc -eo pipefail`) inside a
 throwaway git repository built for the case. A failing case passes only if the step fails with the message
 that names its cause, so a step that breaks for some other reason cannot pass a test by accident.
-Needs `git`, `ruff`, `gitleaks`, `pyright` and `python` on PATH, as the CI job has them.
+Needs `git`, `ruff`, `gitleaks`, `pyright`, `actionlint`, `zizmor`, `shellcheck` and `python` on PATH, as the
+CI job has them.
 """
 
+import hashlib
 import json
 import pathlib
 import re
@@ -937,7 +939,9 @@ def tools_path(tmp_path, *tools):
     bin_dir.mkdir(exist_ok=True)
     for tool in tools:
         found = shutil.which(tool)
-        assert found, f"{tool} is not on PATH; install it as CONTRIBUTING.md 4.4 says"
+        assert found, (
+            f"{tool} is not on PATH; the suite needs it there, as the CI job has it (CONTRIBUTING.md 4.4 and 8.2)"
+        )
         if not (bin_dir / tool).exists():  # a test that runs the hook twice asks for the same tools twice
             (bin_dir / tool).symlink_to(found)
     return f"{bin_dir}:/usr/bin:/bin"
@@ -1534,3 +1538,201 @@ def pinned(line):
 )
 def test_a_loose_pin_is_not_pinned(line):
     assert not pinned(line)
+
+
+# The workflow linters: actionlint over the workflows, with ShellCheck for the
+# shell in their run steps, zizmor over the workflows and Dependabot's file, and ShellCheck over the hook.
+
+ACTIONLINT_VERSION = "1.7.12"
+ZIZMOR_VERSION = "1.33.1"
+SHELLCHECK_VERSION = "0.12.0"
+LINTERS = ("actionlint", "zizmor", "shellcheck")
+LINT_INSTALL = (
+    f"install actionlint {ACTIONLINT_VERSION}, zizmor {ZIZMOR_VERSION} and shellcheck {SHELLCHECK_VERSION},"
+    " each checked against its published checksum"
+)
+LINT_STEP = "the workflows and the hook pass their linters"
+CHECKOUT = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1"
+SOUND_WORKFLOW = f"""name: CI
+on:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: {CHECKOUT}
+        with: {{ persist-credentials: false }}
+      - run: echo "checked"
+"""
+SOUND_HOOK = '#!/bin/sh\necho "checked"\n'
+# Dependabot's file as it was: a release of an action is proposed the day it is out.
+AT_ONCE = "version: 2\nupdates:\n  - package-ecosystem: github-actions\n    directory: /\n    schedule:\n      interval: weekly\n"
+# What the stand-in curl below downloads, whichever archive is asked for.
+NOT_THE_ARCHIVE = b"not the archive the release published\n"
+
+
+def lint(tmp_path, *, workflow=SOUND_WORKFLOW, hook=SOUND_HOOK, dependabot=None, path=None):
+    """The lint step's exit code and output in a repository that holds one workflow and the hook, and
+    Dependabot's file when `dependabot` gives its text. `path` is the whole PATH the step runs with."""
+    # actionlint finds the workflows from the repository's root, which it takes from git.
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    files = {".github/workflows/ci.yml": workflow, ".githooks/pre-commit": hook}
+    if dependabot is not None:
+        files[".github/dependabot.yml"] = dependabot
+    for name, body in files.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(body)
+    result = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step_script(LINT_STEP)],
+        check=False,
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        env=None if path is None else {"PATH": path, "HOME": str(tmp_path)},
+    )
+    return result.returncode, result.stdout + result.stderr
+
+
+def test_a_sound_workflow_and_hook_pass_the_linters(tmp_path):
+    code, output = lint(tmp_path)
+    assert code == 0, output
+
+
+def test_the_repositorys_own_workflows_and_hook_pass_the_linters():
+    result = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step_script(LINT_STEP)],
+        check=False,
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_a_workflow_actionlint_refuses_fails_the_step(tmp_path):
+    workflow = SOUND_WORKFLOW.replace('echo "checked"', 'echo "${{ nothing.named.this }}"')
+    code, output = lint(tmp_path, workflow=workflow)
+    assert code != 0 and "workflow lint: actionlint did not pass" in output, output
+    assert "undefined variable" in output, output
+
+
+def test_shell_in_a_run_step_that_shellcheck_refuses_fails_the_step(tmp_path):
+    # actionlint leaves the shell in run steps unread when it finds no ShellCheck, without saying so.
+    workflow = SOUND_WORKFLOW.replace('echo "checked"', "echo $HOME")
+    code, output = lint(tmp_path, workflow=workflow)
+    assert code != 0 and "workflow lint: actionlint did not pass" in output, output
+    assert "SC2086" in output, output
+
+
+def test_a_workflow_zizmor_refuses_fails_the_step(tmp_path):
+    # The token a checkout leaves in its git configuration, which every later step of the job can read.
+    workflow = SOUND_WORKFLOW.replace("        with: { persist-credentials: false }\n", "")
+    code, output = lint(tmp_path, workflow=workflow)
+    assert code != 0 and "workflow lint: zizmor did not pass" in output, output
+    assert "artipacked" in output and "actionlint did not pass" not in output, output
+
+
+def test_a_hook_shellcheck_refuses_fails_the_step(tmp_path):
+    code, output = lint(tmp_path, hook="#!/bin/sh\necho $1\n")
+    assert code != 0 and "workflow lint: shellcheck did not pass" in output, output
+    assert "SC2086" in output and "actionlint did not pass" not in output, output
+
+
+def test_a_dependabot_file_zizmor_refuses_fails_the_step(tmp_path):
+    code, output = lint(tmp_path, dependabot=AT_ONCE)
+    assert code != 0 and "workflow lint: zizmor did not pass" in output, output
+    assert "dependabot-cooldown" in output, output
+    code, output = lint(tmp_path, dependabot=AT_ONCE + "    cooldown:\n      default-days: 7\n")
+    assert code == 0, output
+
+
+def test_zizmor_reads_both_files_under_the_repositorys_own_ignore_file(tmp_path):
+    # The ignore file refuses everything and then lets paths back in, and zizmor leaves out what it ignores.
+    (tmp_path / ".gitignore").write_text((ROOT / ".gitignore").read_text())
+    workflow = SOUND_WORKFLOW.replace("        with: { persist-credentials: false }\n", "")
+    code, output = lint(tmp_path, workflow=workflow, dependabot=AT_ONCE)
+    assert code != 0 and "artipacked" in output and "dependabot-cooldown" in output, output
+
+
+@pytest.mark.parametrize("missing", LINTERS)
+def test_the_step_fails_when_a_linter_is_missing(tmp_path, missing):
+    # Only the folder of links, with bash to run the step: a runner's own /usr/bin can hold a ShellCheck.
+    path = tools_path(tmp_path, "bash", *(tool for tool in LINTERS if tool != missing)).split(":")[0]
+    code, output = lint(tmp_path, path=path)
+    assert code != 0 and f"workflow lint: {missing} is not installed" in output, output
+
+
+def test_ci_installs_the_pinned_linters_checked_against_their_checksums_before_they_run():
+    install = step_script(LINT_INSTALL)
+    for asset in (
+        f"rhysd/actionlint/releases/download/v{ACTIONLINT_VERSION}/actionlint_{ACTIONLINT_VERSION}_linux_amd64.tar.gz",
+        f"zizmorcore/zizmor/releases/download/v{ZIZMOR_VERSION}/zizmor-x86_64-unknown-linux-gnu.tar.gz",
+        f"koalaman/shellcheck/releases/download/v{SHELLCHECK_VERSION}/shellcheck-v{SHELLCHECK_VERSION}.linux.x86_64.tar.gz",
+    ):
+        assert asset in install
+    assert install.count("sha256sum -c") == 3
+    commands = [s.get("run", "") for s in steps()]
+    assert commands.index(install) < commands.index(step_script(LINT_STEP)) < commands.index("python -m pytest -q")
+
+
+def install_linters(tmp_path, matching):
+    """The install step's exit code, its output, how many archives it downloaded and what it added to the
+    job's PATH, run with a curl that writes NOT_THE_ARCHIVE for every download and a tar that unpacks nothing. The first `matching` of the
+    step's three checksums are replaced by that file's own, so that the step reaches the check after them."""
+    script = step_script(LINT_INSTALL)
+    pinned = re.findall(r"\b[0-9a-f]{64}\b", script)
+    assert len(pinned) == len(LINTERS)
+    for checksum in pinned[:matching]:
+        script = script.replace(checksum, hashlib.sha256(NOT_THE_ARCHIVE).hexdigest())
+    stubs, served, added = tmp_path / "stubs", tmp_path / "served", tmp_path / "github_path"
+    stubs.mkdir()
+    (tmp_path / "runner").mkdir()
+    served.write_bytes(NOT_THE_ARCHIVE)
+    for name, body in (
+        ("curl", f'while [ "$1" != "-o" ]; do shift; done\ncp "{served}" "$2"\necho "$2" >> "{served}.log"\n'),
+        ("tar", "exit 0\n"),
+    ):
+        (stubs / name).write_text("#!/bin/sh\n" + body)
+        (stubs / name).chmod(0o755)
+    sums = pathlib.Path(shutil.which("sha256sum") or "").parent
+    result = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
+        check=False,
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        env={
+            "PATH": f"{stubs}:{sums}:/usr/bin:/bin",
+            "RUNNER_TEMP": str(tmp_path / "runner"),
+            "GITHUB_PATH": str(added),
+        },
+    )
+    log = pathlib.Path(f"{served}.log")
+    downloads = len(log.read_text().splitlines()) if log.exists() else 0
+    return result.returncode, result.stdout + result.stderr, downloads, added.read_text() if added.exists() else ""
+
+
+@pytest.mark.parametrize("matching", range(len(LINTERS)))
+def test_an_archive_that_is_not_the_one_published_stops_the_install(tmp_path, matching):
+    code, output, downloads, added = install_linters(tmp_path, matching)
+    assert code != 0 and f"{LINTERS[matching]}.tar.gz: FAILED" in output, output
+    # It stops at that archive: a step that went on would be failed by a later check, and prove nothing of this one.
+    assert downloads == matching + 1, output
+    assert added == ""  # nothing of it is put on the job's PATH
+
+
+def test_the_install_puts_the_linters_on_the_jobs_path_when_every_archive_matches(tmp_path):
+    # The same stand-ins, so the case above fails for the checksum and for nothing else they do.
+    code, output, downloads, added = install_linters(tmp_path, len(LINTERS))
+    assert code == 0 and downloads == len(LINTERS), output
+    assert added.strip().endswith("workflow-lint-bin")
+
+
+def test_no_checkout_leaves_its_token_in_the_checkout():
+    jobs = yaml.safe_load(WORKFLOW.read_text())["jobs"]
+    checkouts = [s for job in jobs.values() for s in job["steps"] if s.get("uses", "").startswith("actions/checkout")]
+    assert checkouts
+    assert all(s.get("with", {}).get("persist-credentials") is False for s in checkouts)

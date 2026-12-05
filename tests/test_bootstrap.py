@@ -195,6 +195,8 @@ def test_dependabot_keeps_the_pinned_actions_current():
     assert actions["directory"] == "/"
     assert actions["schedule"]["interval"] == "weekly"
     assert actions["commit-message"]["prefix"] == "ci"  # its title becomes a conventional commit on main (4.8)
+    # A release is proposed once it has been out a week, so one that was tampered with has time to be caught.
+    assert actions["cooldown"]["default-days"] >= 7
 
 
 # The instruction-file contract (CONTRIBUTING.md section 9, issue #21) ---------------------------------
