@@ -494,7 +494,7 @@ def test_the_tools_store_and_find_across_the_newest_migration(db_before_newest):
     # go on working against the store on both sides of it, as a machine's login.
     db = db_before_newest
     before = store(db)
-    assert set(before) == {"stored"}
+    assert set(before) == {"stored"} and searched(db) == [before["stored"]]
     with psycopg.connect(db["owner"], autocommit=True) as owner:
         owner.execute(MIGRATIONS[-1].read_text(encoding="utf-8"))
         (level,) = owner.execute("select level from memory.schema_level").fetchone()

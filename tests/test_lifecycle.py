@@ -119,11 +119,11 @@ def test_a_login_outside_the_group_supersedes_nothing(db):
     assert "table facts" in str(refused.value)
 
 
-# What the functions and indexes over current facts replaced
-
-
 def found(conn, function, vector=None):
     return sorted(body for (body,) in conn.execute(f"select body from memory.{function}" + SEARCH, (vector or at(0),)))
+
+
+# What the functions and indexes over current facts replaced
 
 
 def test_the_functions_and_the_indexes_over_live_facts_are_gone(db):
@@ -269,7 +269,8 @@ def test_the_nearest_current_fact_is_neither_superseded_nor_retired(db):
 
 
 def test_the_search_over_current_facts_finds_one_in_scope_behind_many_nearer_ones_out_of_it(db):
-    # As for the search over live facts: through the index, and by meaning alone, since no fact holds the word.
+    # Through the index, whose scan gives up after its nearest 40 unless the function tells it to go on,
+    # and by meaning alone, since no fact holds the word.
     with psycopg.connect(db["owner"], autocommit=True) as conn:
         for number in range(1, 61):
             keep(conn, f"Fact {number} of another project.", project="another-project", angle=number / 100)
