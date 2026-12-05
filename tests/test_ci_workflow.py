@@ -8,6 +8,7 @@ Needs `git`, `ruff`, `gitleaks`, `pyright`, `actionlint`, `zizmor`, `shellcheck`
 CI job has them.
 """
 
+import hashlib
 import json
 import pathlib
 import re
@@ -1567,6 +1568,10 @@ jobs:
       - run: echo "checked"
 """
 SOUND_HOOK = '#!/bin/sh\necho "checked"\n'
+# Dependabot's file as it was: a release of an action is proposed the day it is out.
+AT_ONCE = "version: 2\nupdates:\n  - package-ecosystem: github-actions\n    directory: /\n    schedule:\n      interval: weekly\n"
+# What the stand-in curl below downloads, whichever archive is asked for.
+NOT_THE_ARCHIVE = b"not the archive the release published\n"
 
 
 def lint(tmp_path, *, workflow=SOUND_WORKFLOW, hook=SOUND_HOOK, dependabot=None, path=None):
@@ -1637,11 +1642,10 @@ def test_a_hook_shellcheck_refuses_fails_the_step(tmp_path):
 
 
 def test_a_dependabot_file_zizmor_refuses_fails_the_step(tmp_path):
-    at_once = "version: 2\nupdates:\n  - package-ecosystem: github-actions\n    directory: /\n    schedule:\n      interval: weekly\n"
-    code, output = lint(tmp_path, dependabot=at_once)
+    code, output = lint(tmp_path, dependabot=AT_ONCE)
     assert code != 0 and "workflow lint: zizmor did not pass" in output, output
     assert "dependabot-cooldown" in output, output
-    code, output = lint(tmp_path, dependabot=at_once + "    cooldown:\n      default-days: 7\n")
+    code, output = lint(tmp_path, dependabot=AT_ONCE + "    cooldown:\n      default-days: 7\n")
     assert code == 0, output
 
 
@@ -1649,8 +1653,7 @@ def test_zizmor_reads_both_files_under_the_repositorys_own_ignore_file(tmp_path)
     # The ignore file refuses everything and then lets paths back in, and zizmor leaves out what it ignores.
     (tmp_path / ".gitignore").write_text((ROOT / ".gitignore").read_text())
     workflow = SOUND_WORKFLOW.replace("        with: { persist-credentials: false }\n", "")
-    at_once = "version: 2\nupdates:\n  - package-ecosystem: github-actions\n    directory: /\n    schedule:\n      interval: weekly\n"
-    code, output = lint(tmp_path, workflow=workflow, dependabot=at_once)
+    code, output = lint(tmp_path, workflow=workflow, dependabot=AT_ONCE)
     assert code != 0 and "artipacked" in output and "dependabot-cooldown" in output, output
 
 
@@ -1673,6 +1676,59 @@ def test_ci_installs_the_pinned_linters_checked_against_their_checksums_before_t
     assert install.count("sha256sum -c") == 3
     commands = [s.get("run", "") for s in steps()]
     assert commands.index(install) < commands.index(step_script(LINT_STEP)) < commands.index("python -m pytest -q")
+
+
+def install_linters(tmp_path, matching):
+    """The install step's exit code, its output, how many archives it downloaded and what it added to the
+    job's PATH, run with a curl that writes NOT_THE_ARCHIVE for every download and a tar that unpacks nothing. The first `matching` of the
+    step's three checksums are replaced by that file's own, so that the step reaches the check after them."""
+    script = step_script(LINT_INSTALL)
+    pinned = re.findall(r"\b[0-9a-f]{64}\b", script)
+    assert len(pinned) == len(LINTERS)
+    for checksum in pinned[:matching]:
+        script = script.replace(checksum, hashlib.sha256(NOT_THE_ARCHIVE).hexdigest())
+    stubs, served, added = tmp_path / "stubs", tmp_path / "served", tmp_path / "github_path"
+    stubs.mkdir()
+    (tmp_path / "runner").mkdir()
+    served.write_bytes(NOT_THE_ARCHIVE)
+    for name, body in (
+        ("curl", f'while [ "$1" != "-o" ]; do shift; done\ncp "{served}" "$2"\necho "$2" >> "{served}.log"\n'),
+        ("tar", "exit 0\n"),
+    ):
+        (stubs / name).write_text("#!/bin/sh\n" + body)
+        (stubs / name).chmod(0o755)
+    sums = pathlib.Path(shutil.which("sha256sum") or "").parent
+    result = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
+        check=False,
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        env={
+            "PATH": f"{stubs}:{sums}:/usr/bin:/bin",
+            "RUNNER_TEMP": str(tmp_path / "runner"),
+            "GITHUB_PATH": str(added),
+        },
+    )
+    log = pathlib.Path(f"{served}.log")
+    downloads = len(log.read_text().splitlines()) if log.exists() else 0
+    return result.returncode, result.stdout + result.stderr, downloads, added.read_text() if added.exists() else ""
+
+
+@pytest.mark.parametrize("matching", range(len(LINTERS)))
+def test_an_archive_that_is_not_the_one_published_stops_the_install(tmp_path, matching):
+    code, output, downloads, added = install_linters(tmp_path, matching)
+    assert code != 0 and f"{LINTERS[matching]}.tar.gz: FAILED" in output, output
+    # It stops at that archive: a step that went on would be failed by a later check, and prove nothing of this one.
+    assert downloads == matching + 1, output
+    assert added == ""  # nothing of it is put on the job's PATH
+
+
+def test_the_install_puts_the_linters_on_the_jobs_path_when_every_archive_matches(tmp_path):
+    # The same stand-ins, so the case above fails for the checksum and for nothing else they do.
+    code, output, downloads, added = install_linters(tmp_path, len(LINTERS))
+    assert code == 0 and downloads == len(LINTERS), output
+    assert added.strip().endswith("workflow-lint-bin")
 
 
 def test_no_checkout_leaves_its_token_in_the_checkout():
