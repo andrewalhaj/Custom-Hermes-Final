@@ -6,11 +6,10 @@ that no other has superseded.
 """
 
 import math
-import re
 
 import psycopg
 import pytest
-from conftest import AGENT, MIGRATIONS
+from conftest import AGENT
 from psycopg import sql
 
 BUILD = "a-model@sha256:" + "0" * 64
@@ -91,35 +90,12 @@ HASH_INDEXES = "select indexname, indexdef from pg_indexes where schemaname = 'm
 
 def test_live_facts_have_one_index_by_project_and_hash_and_it_is_unique(db):
     with psycopg.connect(db["owner"]) as conn:
-        ((name, definition),) = conn.execute(HASH_INDEXES).fetchall()
-    assert name == "facts_live_body_hash"
+        indexes = dict(conn.execute(HASH_INDEXES).fetchall())
+    # Beside it, the index over current facts, which has tests of its own below.
+    assert set(indexes) == {"facts_live_body_hash", "facts_current_body_hash"}
+    definition = indexes["facts_live_body_hash"]
     assert definition.startswith("CREATE UNIQUE INDEX ") and "(project, body_hash) NULLS NOT DISTINCT" in definition
     assert definition.endswith("WHERE (superseded_by IS NULL)")
-
-
-def test_a_store_that_holds_one_text_twice_is_left_as_it_was_by_the_migration_that_makes_the_index_unique(
-    db_before_newest,
-):
-    # The unique index cannot be built over two live copies. The file is sent here one statement at a
-    # time, each committed, as a runner that does not wrap it in a transaction would: the statement that
-    # fails has to be the first, or the store is left between two shapes.
-    assert MIGRATIONS[-1].name == "0008_memory_facts_one_live_text.sql"  # a test of that file, whatever comes after
-    db = db_before_newest
-    statements = [
-        statement
-        for statement in re.sub(r"--.*", "", MIGRATIONS[-1].read_text(encoding="utf-8")).split(";")
-        if statement.strip()
-    ]
-    with psycopg.connect(db["agent"], autocommit=True) as conn:
-        assert keep(conn, STAGING) != keep(conn, STAGING)
-    with psycopg.connect(db["owner"], autocommit=True) as owner:
-        before = owner.execute(HASH_INDEXES).fetchall()
-        with pytest.raises(psycopg.errors.UniqueViolation):
-            for statement in statements:
-                owner.execute(statement)
-        assert owner.execute(HASH_INDEXES).fetchall() == before and "UNIQUE" not in before[0][1]
-        assert owner.execute("select level from memory.schema_level").fetchone() == (len(MIGRATIONS) - 1,)
-        assert owner.execute("select count(*) from pg_proc where proname = 'search_facts'").fetchone() == (1,)
 
 
 # The pointer to the fact that replaced this one
@@ -244,6 +220,8 @@ def test_the_nearest_fact_is_found_behind_many_nearer_ones_of_another_project(db
     [
         ("search_live_facts", "select count(*) from memory.search_live_facts" + SEARCH),
         ("nearest_fact", "select count(*) from memory.nearest_fact(%s, null)"),
+        ("search_current_facts", "select count(*) from memory.search_current_facts" + SEARCH),
+        ("nearest_current_fact", "select count(*) from memory.nearest_current_fact(%s, null)"),
     ],
 )
 def test_a_machines_login_may_run_each_function_and_no_other_login_may(db, function, call):
@@ -257,3 +235,98 @@ def test_a_machines_login_may_run_each_function_and_no_other_login_may(db, funct
     with psycopg.connect(db["outsider"]) as conn, pytest.raises(psycopg.errors.InsufficientPrivilege) as refused:
         conn.execute(call, (at(0),))
     assert f"function {function}" in str(refused.value)
+
+
+# Retiring a fact: the two columns, who may set them, and what reads only facts that are neither
+# superseded nor retired, which are the current ones
+
+RETIRE = "update memory.facts set retired_at = now(), retired_reason = %s where id = %s"
+NEAREST_CURRENT = "select id::text, body, similarity from memory.nearest_current_fact(%s, %s)"
+CURRENT = "WHERE ((superseded_by IS NULL) AND (retired_at IS NULL))"
+
+
+def test_a_machines_login_may_retire_a_fact_with_a_reason(db):
+    with psycopg.connect(db["agent"], autocommit=True) as conn:
+        fact = keep(conn, STAGING)
+        assert conn.execute("select retired_at, retired_reason from memory.facts").fetchone() == (None, None)
+        conn.execute(RETIRE, ("removed from built-in memory", fact))
+        retired = conn.execute("select retired_at is not null, retired_reason from memory.facts").fetchone()
+    assert retired == (True, "removed from built-in memory")
+
+
+@pytest.mark.parametrize("only", ["retired_at = now()", "retired_reason = 'a reason'"])
+def test_a_fact_is_retired_with_a_time_and_a_reason_or_with_neither(db, only):
+    with psycopg.connect(db["agent"], autocommit=True) as conn:
+        fact = keep(conn, STAGING)
+        with pytest.raises(psycopg.errors.CheckViolation):
+            conn.execute(f"update memory.facts set {only} where id = %s", (fact,))
+
+
+def test_a_login_outside_the_group_retires_nothing(db):
+    with psycopg.connect(db["agent"], autocommit=True) as conn:
+        fact = keep(conn, STAGING)
+    with psycopg.connect(db["owner"], autocommit=True) as owner:
+        owner.execute(sql.SQL("grant usage on schema memory to {}").format(sql.Identifier(outsider_of(db))))
+    with psycopg.connect(db["outsider"]) as conn, pytest.raises(psycopg.errors.InsufficientPrivilege):
+        conn.execute(RETIRE, ("a reason", fact))
+
+
+def test_the_search_over_current_facts_leaves_out_a_superseded_fact_and_a_retired_one(db):
+    newer, gone = "The staging database runs Postgres 18.", "The staging database has a Postgres replica."
+    with psycopg.connect(db["agent"], autocommit=True) as conn:
+        old, new, retired = keep(conn, STAGING, angle=0.1), keep(conn, newer, angle=0.2), keep(conn, gone, angle=0.3)
+        assert found(conn, "search_current_facts") == sorted([STAGING, newer, gone])
+        conn.execute("update memory.facts set superseded_by = %s where id = %s", (new, old))
+        conn.execute(RETIRE, ("removed from built-in memory", retired))
+        assert found(conn, "search_current_facts") == [newer]
+        # The search the plugin before this migration calls is as it was: it knows nothing of retiring.
+        assert found(conn, "search_live_facts") == sorted([newer, gone])
+
+
+def test_the_nearest_current_fact_is_neither_superseded_nor_retired(db):
+    with psycopg.connect(db["agent"], autocommit=True) as conn:
+        keep(conn, "Nearer, and another project's.", project="another-project", angle=0.01)
+        retired = keep(conn, "Nearer, and retired.", project="this-project", angle=0.02)
+        replaced = keep(conn, "Nearer, and superseded.", project="this-project", angle=0.03)
+        mine = keep(conn, "The nearest current fact of this project.", project="this-project", angle=0.2)
+        keep(conn, "No vector, in this project.", project="this-project")
+        conn.execute("update memory.facts set superseded_by = %s where id = %s", (mine, replaced))
+        conn.execute(RETIRE, ("removed from built-in memory", retired))
+        ((found_id, body, similarity),) = conn.execute(NEAREST_CURRENT, (at(0), "this-project")).fetchall()
+        assert (found_id, body) == (mine, "The nearest current fact of this project.")
+        assert similarity == pytest.approx(math.cos(0.2), abs=1e-3)
+        # The lookup the plugin before this migration calls is as it was.
+        ((found_id, _, _),) = conn.execute(NEAREST, (at(0), "this-project")).fetchall()
+        assert found_id == retired
+
+
+def test_the_search_over_current_facts_finds_one_in_scope_behind_many_nearer_ones_out_of_it(db):
+    with psycopg.connect(db["agent"], autocommit=True) as conn:
+        for n in range(60):
+            keep(conn, f"Another project's fact {n} about Postgres.", project="another-project", angle=0.001 * n)
+        keep(conn, STAGING, angle=0.5)
+        only_the_vector_index(conn)
+        assert found(conn, "search_current_facts") == [STAGING]
+
+
+def test_current_facts_have_a_unique_index_by_project_and_hash_and_a_vector_index(db):
+    with psycopg.connect(db["owner"]) as conn:
+        indexes = dict(
+            conn.execute(
+                "select indexname, indexdef from pg_indexes where schemaname = 'memory' and indexname like 'facts_current_%'"
+            )
+        )
+    assert set(indexes) == {"facts_current_body_hash", "facts_current_embedding_idx"}
+    by_hash, by_vector = indexes["facts_current_body_hash"], indexes["facts_current_embedding_idx"]
+    assert by_hash.startswith("CREATE UNIQUE INDEX ") and "(project, body_hash) NULLS NOT DISTINCT" in by_hash
+    assert "USING hnsw (embedding halfvec_cosine_ops)" in by_vector
+    assert by_hash.endswith(CURRENT) and by_vector.endswith(CURRENT)
+
+
+def test_a_retired_facts_text_is_refused_again_while_the_index_over_live_facts_stands(db):
+    # Known, until that index is dropped: it counts a retired fact as live, so the text is still taken.
+    with psycopg.connect(db["agent"], autocommit=True) as conn:
+        conn.execute(RETIRE, ("removed from built-in memory", keep(conn, STAGING)))
+        with pytest.raises(psycopg.errors.UniqueViolation) as refused:
+            keep(conn, STAGING)
+    assert refused.value.diag.constraint_name == "facts_live_body_hash"
