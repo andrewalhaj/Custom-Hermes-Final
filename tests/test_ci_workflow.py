@@ -938,7 +938,7 @@ def tools_path(tmp_path, *tools):
     bin_dir.mkdir(exist_ok=True)
     for tool in tools:
         found = shutil.which(tool)
-        assert found, f"{tool} is not on PATH; install it as CONTRIBUTING.md 4.4 says"
+        assert found, f"{tool} is not on PATH; the suite needs it there, as the CI job has it"
         if not (bin_dir / tool).exists():  # a test that runs the hook twice asks for the same tools twice
             (bin_dir / tool).symlink_to(found)
     return f"{bin_dir}:/usr/bin:/bin"
@@ -1537,7 +1537,7 @@ def test_a_loose_pin_is_not_pinned(line):
     assert not pinned(line)
 
 
-# The workflow linters (CONTRIBUTING.md section 8): actionlint over the workflows, with ShellCheck for the
+# The workflow linters: actionlint over the workflows, with ShellCheck for the
 # shell in their run steps, zizmor over the workflows and Dependabot's file, and ShellCheck over the hook.
 
 ACTIONLINT_VERSION = "1.7.12"
@@ -1621,7 +1621,7 @@ def test_shell_in_a_run_step_that_shellcheck_refuses_fails_the_step(tmp_path):
 
 
 def test_a_workflow_zizmor_refuses_fails_the_step(tmp_path):
-    # The token a checkout leaves in .git/config, which every later step of the job can read.
+    # The token a checkout leaves in its git configuration, which every later step of the job can read.
     workflow = SOUND_WORKFLOW.replace("        with: { persist-credentials: false }\n", "")
     code, output = lint(tmp_path, workflow=workflow)
     assert code != 0 and "workflow lint: zizmor did not pass" in output, output

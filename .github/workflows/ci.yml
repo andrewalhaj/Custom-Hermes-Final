@@ -103,7 +103,6 @@ jobs:
       - name: install actionlint 1.7.12, zizmor 1.33.1 and shellcheck 0.12.0, each checked against its published checksum
         shell: bash
         run: |
-          # Each archive is held to the SHA-256 its release publishes.
           bin="$RUNNER_TEMP/workflow-lint-bin"
           mkdir -p "$bin"
           curl -sSfL -o "$RUNNER_TEMP/actionlint.tar.gz" \
