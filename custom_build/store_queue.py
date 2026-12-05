@@ -24,7 +24,9 @@ class Waiting(NamedTuple):
     """A fact as the store function takes it: its text, already redacted, what it rests on, the project's
     key or None, the machine that stores it, and the session it came from or None. `queued_at` is the time
     `add` put it in the queue, as ISO text with its zone, by this machine's clock: None for a fact that
-    has not waited, and for one queued before the queue kept a time."""
+    has not waited, and for one queued before the queue kept a time. `source_turn` is the session's user
+    turn the fact came from, as Hermes numbers it: None for a fact stored before any turn started, and
+    for one queued before the queue kept a turn."""
 
     body: str
     basis: str
@@ -32,6 +34,7 @@ class Waiting(NamedTuple):
     machine_name: str
     session_id: str | None
     queued_at: str | None = None
+    source_turn: int | None = None
 
 
 def _open() -> contextlib.closing[sqlite3.Connection]:

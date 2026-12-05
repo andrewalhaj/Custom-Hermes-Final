@@ -886,7 +886,7 @@ def test_the_tool_runs_with_the_session_hermes_last_named(monkeypatch):
 
     calls = []
 
-    def run(args, *, session_id, read_settings, read_ollama_url, read_judge):
+    def run(args, *, session_id, turn, read_settings, read_ollama_url, read_judge):
         assert read_ollama_url is custom_build._read_ollama_url and read_judge is custom_build._read_judge
         calls.append(session_id)
         return {"stored": "an-id"}
@@ -915,7 +915,7 @@ def test_a_tool_the_provider_does_not_offer_raises():
 def test_a_crash_in_the_tool_is_recorded_and_reaches_the_agent_as_a_tool_error_through_hermes(lines, monkeypatch):
     from agent.memory_manager import MemoryManager
 
-    def crash(args, *, session_id, read_settings, read_ollama_url, read_judge):
+    def crash(args, *, session_id, turn, read_settings, read_ollama_url, read_judge):
         raise RuntimeError("the tool broke")
 
     monkeypatch.setattr(tool, "store_fact", crash)

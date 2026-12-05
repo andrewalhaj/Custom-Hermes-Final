@@ -53,7 +53,7 @@ class CustomBuildProvider(MemoryProvider):
     """The memory provider Hermes selects with `memory.provider`.
 
     It recalls by meaning and by words before each turn, offers two tools, `store_fact` and
-    `search_memory`, and mirrors the writes Hermes reports to built-in memory; every method not defined
+    `search_memory`, keeps the turn Hermes starts, and mirrors the writes Hermes reports to built-in memory; every method not defined
     here is Hermes's default. Each method Hermes calls goes through the boundary
     wrapper, so an unexpected exception is recorded as `unhandled`; prefetch() then returns
     RECALL_CRASHED, and any other method raises it again.
@@ -63,6 +63,8 @@ class CustomBuildProvider(MemoryProvider):
         super().__init__()
         # Hermes names no session with a tool call, so the last one it named is kept.
         self._session_id: str | None = None
+        # Nor a turn, with a tool call or a built-in memory write: the last one it started is kept.
+        self._turn: int | None = None
 
     @property
     def name(self) -> str:
@@ -95,6 +97,11 @@ class CustomBuildProvider(MemoryProvider):
         self._session_id = new_session_id or None
 
     @failures.boundary(_read_settings)
+    def on_turn_start(self, turn_number: int, message: str, **kwargs: object) -> None:
+        """Keep the number of the user turn Hermes starts, for the facts stored in it."""
+        self._turn = turn_number
+
+    @failures.boundary(_read_settings)
     def on_memory_write(
         self, action: str, target: str, content: str, metadata: dict[str, object] | None = None
     ) -> None:
@@ -108,6 +115,7 @@ class CustomBuildProvider(MemoryProvider):
             # Hermes's metadata is untyped: only a text can be the entry as it was.
             previous if isinstance(previous, str) else None,
             session_id=self._session_id,
+            turn=self._turn,
             read_settings=_read_settings,
             read_ollama_url=_read_ollama_url,
             read_judge=_read_judge,
@@ -136,6 +144,7 @@ class CustomBuildProvider(MemoryProvider):
                 tool.store_fact(
                     args,
                     session_id=self._session_id,
+                    turn=self._turn,
                     read_settings=_read_settings,
                     read_ollama_url=_read_ollama_url,
                     read_judge=_read_judge,
