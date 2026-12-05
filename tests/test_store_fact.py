@@ -1041,10 +1041,10 @@ def test_a_retried_fact_whose_event_the_store_refuses_still_leaves_the_queue_and
 def test_a_queued_fact_whose_retry_crashes_moves_behind_the_others(db, monkeypatch):
     write = tool._write
 
-    def crash(conn, fact, vector, build, at):
+    def crash(conn, fact, *rest):
         if fact.body == NEWER:
             raise RuntimeError("the supersede marked 0 facts")
-        return write(conn, fact, vector, build, at)
+        return write(conn, fact, *rest)
 
     monkeypatch.setattr(tool, "_write", crash)
     queue.add(WAITING)
