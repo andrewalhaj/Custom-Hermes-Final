@@ -331,7 +331,7 @@ def test_a_fact_the_judge_could_not_decide_on_is_queued_and_not_stored(
     assert store(db, {"fact": NEWER, "basis": "tool_observed"}) == {"error": "store.gate_error", "queued": True}
     assert [body for body, *_ in facts(db)] == [FACT] and replaced(db) == {}
     ((_, waiting, tries),) = queue.waiting()
-    assert waiting == queue.Waiting(NEWER, "tool_observed", None, AGENT, "s1") and tries == 1
+    assert waiting._replace(queued_at=None) == queue.Waiting(NEWER, "tool_observed", None, AGENT, "s1") and tries == 1
     # The judge's own failure first, so that it is on record whatever the queue then does.
     assert [(level, line["code"], line["result"], line["reason"]) for level, line in lines()] == [
         ("WARNING", code, "failed", None),
@@ -896,3 +896,224 @@ def test_a_crash_in_the_tool_is_recorded_and_reaches_the_agent_as_a_tool_error_t
     ((level, lost),) = lines()
     assert (level, lost["code"], lost["detail"]["lost"]) == ("ERROR", "events.write_failed", "unhandled")
     assert "RuntimeError at " in lost["reason"] and "the tool broke" not in lost["reason"]
+
+
+# The retry of the queue when the provider starts in a primary session
+
+WAITING = queue.Waiting(NEWER, "tool_observed", None, AGENT, "s0")
+LATER = WAITING._replace(body="The staging database is backed up at midnight.")
+
+
+def retry(db, *, url=None):
+    return tool.retry_queued(
+        read_settings=lambda: (AGENT, url or db["agent"]),
+        read_ollama_url=lambda: OLLAMA["url"],
+        read_judge=lambda: JUDGE["at"],
+    )
+
+
+def waits():
+    return [(fact._replace(queued_at=None), tries) for _, fact, tries in queue.waiting()]
+
+
+def test_a_queued_fact_the_judge_can_now_decide_on_is_stored_and_leaves_the_queue(db, model, judged, lines):
+    old = older(db)
+    model.vectors[NEWER] = point(FAR)
+    judged.scores = {SAME: 0.9, REPLACES: 0.9}
+    queue.add(WAITING)
+    queue.again(queue.waiting()[0][0])
+    retry(db)
+    assert waits() == []
+    # Stored as the call that queued it would have stored it: its own session, and the stored fact replaced.
+    assert facts(db)[-1] == (NEWER, "tool_observed", None, AGENT, "s0") and list(replaced(db)) == [old]
+    assert [(level, line["code"], line["result"], line["reason"], line["detail"]) for level, line in lines()] == [
+        ("WARNING", "store.gate_error", "degraded", "resolved on retry", {"attempts": 3})
+    ]
+    assert events(db) == [(AGENT, "store.gate_error", "degraded", "s0")]
+
+
+@pytest.mark.parametrize("weights", [NEAR, FAR], ids=["very close and short", "the judge would say it replaces"])
+def test_a_retried_fact_does_not_supersede_a_fact_stored_after_it_was_queued(db, model, judged, weights):
+    queue.add(WAITING)
+    # The correction: stored while the first fact waited, so the queued one is the older statement.
+    older(db)
+    model.vectors[NEWER] = point(weights)
+    judged.scores = {SAME: 0.9, REPLACES: 0.9}
+    retry(db)
+    assert waits() == [] and replaced(db) == {} and [body for body, *_ in facts(db)] == [FACT, NEWER]
+    assert judged.sent == []
+
+
+def test_the_copies_of_a_queued_fact_leave_the_queue_with_it_and_it_is_stored_once(db, model, judged):
+    queue.add(WAITING)
+    queue.add(WAITING)
+    retry(db)
+    assert waits() == [] and [body for body, *_ in facts(db)] == [NEWER]
+    assert events(db) == [(AGENT, "store.gate_error", "degraded", "s0")] * 2
+
+
+@pytest.mark.parametrize(("answer", "code"), [("error", "judge.error"), ("slow", "judge.timeout")])
+def test_a_judge_that_still_cannot_decide_ends_the_pass_at_its_first_fact(
+    db, model, judged, lines, monkeypatch, answer, code
+):
+    monkeypatch.setattr(judge, "DEADLINE", 0.3)
+    older(db)
+    model.vectors[NEWER] = model.vectors[LATER.body] = point(FAR)
+    judged.answer = answer
+    queue.add(WAITING)
+    queue.add(LATER)
+    retry(db)
+    # One request to a judge that is down, however many facts wait; the fact it was about goes to the back.
+    assert len(judged.sent) == 1 and waits() == [(LATER, 1), (WAITING, 2)]
+    assert [body for body, *_ in facts(db)] == [FACT]
+    assert [(line["code"], line["result"], line["reason"]) for _, line in lines()] == [
+        (code, "failed", None),
+        ("store.gate_error", "failed", f"{code}; the fact is queued for retry"),
+    ]
+
+
+def test_the_fact_tried_least_is_retried_first(db, model, judged):
+    older(db)
+    model.vectors[NEWER] = model.vectors[LATER.body] = point(FAR)
+    judged.answer = "error"
+    queue.add(WAITING)
+    queue.again(queue.waiting()[0][0])
+    queue.add(LATER)
+    retry(db)
+    ((_, body, _),) = judged.sent
+    assert body["state"]["new"] == LATER.body
+
+
+def test_a_queued_fact_the_judge_refuses_to_read_is_dropped_and_the_pass_goes_on(db, model, judged, lines):
+    older(db)
+    model.vectors[NEWER] = model.vectors[LATER.body] = point(FAR)
+    judged.answer = "too big"
+    queue.add(WAITING)
+    queue.add(LATER)
+    retry(db)
+    assert waits() == [] and len(judged.sent) == 2 and [body for body, *_ in facts(db)] == [FACT]
+    assert [(line["code"], line["result"], line["reason"]) for _, line in lines()] == [
+        ("judge.error", "failed", "the judge refused the request as over its context"),
+        ("store.gate_error", "failed", "the judge refused the request; the fact is dropped"),
+    ] * 2
+
+
+@pytest.mark.parametrize("answer", ["error", "slow"])
+def test_a_queued_fact_that_cannot_be_embedded_stays_and_ends_the_pass(db, model, monkeypatch, answer):
+    monkeypatch.setattr(tool, "EMBED_SECONDS", 0.5)
+    model.answer = answer
+    queue.add(WAITING)
+    queue.add(LATER)
+    retry(db)
+    assert waits() == [(LATER, 1), (WAITING, 2)] and facts(db) == []
+    # One event: the second fact was not tried.
+    assert events(db) == [(AGENT, "embed.unavailable", "failed", "s0")]
+
+
+def test_a_store_that_cannot_be_opened_leaves_the_queue_as_it_was(db, lines, model):
+    queue.add(WAITING)
+    retry(db, url=psycopg.conninfo.make_conninfo(db["agent"], host="127.0.0.1", port=1, password=MARKER))
+    assert waits() == [(WAITING, 1)] and model.sent == []
+    assert [line["code"] for _, line in lines()] == ["db.unreachable", "events.write_failed"]
+
+
+def test_an_empty_queue_reads_no_setting_and_opens_nothing(model, judged):
+    def unread():
+        raise AssertionError("an empty queue needs no setting")
+
+    tool.retry_queued(read_settings=unread, read_ollama_url=unread, read_judge=unread)
+    assert model.sent == [] and judged.sent == []
+
+
+def test_a_retried_fact_whose_event_the_store_refuses_still_leaves_the_queue_and_is_logged(db, lines):
+    with psycopg.connect(db["owner"], autocommit=True) as owner:
+        owner.execute("revoke insert on memory.events from memory_agent")
+    queue.add(WAITING)
+    retry(db)
+    # The fact is stored, so it has nothing left to wait for; what the store did not take is in the log.
+    assert waits() == [] and [body for body, *_ in facts(db)] == [NEWER] and events(db) == []
+    assert [(level, line["code"]) for level, line in lines()] == [
+        ("WARNING", "store.gate_error"),
+        ("ERROR", "events.write_failed"),
+    ]
+
+
+def test_a_queued_fact_whose_retry_crashes_moves_behind_the_others(db, monkeypatch):
+    write = tool._write
+
+    def crash(conn, fact, vector, build, at):
+        if fact.body == NEWER:
+            raise RuntimeError("the supersede marked 0 facts")
+        return write(conn, fact, vector, build, at)
+
+    monkeypatch.setattr(tool, "_write", crash)
+    queue.add(WAITING)
+    queue.add(LATER)
+    with pytest.raises(RuntimeError):
+        retry(db)
+    # The try is counted before it is made, so the next start begins with the other fact.
+    assert waits() == [(LATER, 1), (WAITING, 2)]
+    with pytest.raises(RuntimeError):
+        retry(db)
+    assert waits() == [(WAITING, 3)] and [body for body, *_ in facts(db)] == [LATER.body]
+
+
+def start(db, monkeypatch, **kwargs):
+    """Start the provider the way Hermes does, through its own memory manager, which hands on what it is
+    told of the session; returns the provider."""
+    from agent.memory_manager import MemoryManager
+
+    monkeypatch.setattr(custom_build, "_read_settings", lambda: (AGENT, db["agent"]))
+    monkeypatch.setattr(custom_build, "_read_ollama_url", lambda: OLLAMA["url"])
+    monkeypatch.setattr(custom_build, "_read_judge", lambda: JUDGE["at"])
+    provider = custom_build.CustomBuildProvider()
+    manager = MemoryManager()
+    manager.add_provider(provider)
+    manager.initialize_all("s1", platform="cli", **kwargs)
+    return provider
+
+
+@pytest.mark.parametrize("kwargs", [{}, {"agent_context": "primary"}])
+def test_the_provider_retries_the_queue_when_it_starts_in_a_primary_session(db, monkeypatch, kwargs):
+    queue.add(WAITING)
+    start(db, monkeypatch, **kwargs)
+    assert waits() == [] and [body for body, *_ in facts(db)] == [NEWER]
+
+
+@pytest.mark.parametrize("context", ["subagent", "cron", "flush"])
+def test_the_provider_retries_nothing_when_it_starts_in_any_other_session(db, monkeypatch, model, context):
+    queue.add(WAITING)
+    start(db, monkeypatch, agent_context=context)
+    assert waits() == [(WAITING, 1)] and model.sent == [] and facts(db) == []
+
+
+def test_a_queued_row_that_is_not_a_fact_of_this_build_is_a_crash_of_the_start_that_is_logged(lines):
+    from plugins.plugin_storage import plugin_db
+
+    queue.add(WAITING)
+    # The shape an earlier build of the plugin queued, in the same file and table.
+    with plugin_db("custom_build", "store_queue.db") as file:
+        file.execute("update queued set fact = ?", (json.dumps({"body": NEWER, "source": AGENT}),))
+    provider = custom_build.CustomBuildProvider()
+    with pytest.raises(TypeError):
+        provider.initialize("s1")
+    # The session is named before the retry, so the tools of a provider whose retry crashed still name it.
+    assert provider._session_id == "s1"
+    # This process has no profile with the build's settings, so the wrapper's event has no store to go to.
+    assert [line["detail"]["lost"] for _, line in lines()] == ["unhandled"]
+    # Nothing is taken out of a queue that cannot be read.
+    with plugin_db("custom_build", "store_queue.db") as file:
+        assert file.execute("select count(*) from queued").fetchone() == (1,)
+
+
+def test_a_key_in_a_queued_fact_reaches_neither_the_store_nor_the_ollama_nor_the_judge_on_retry(db, model, judged):
+    older(db)
+    text = f"The staging database key is {FAKE_SECRET} since the move."
+    masked = failures.redact(text)
+    model.vectors[masked] = point(FAR)
+    judged.answer = "error"
+    assert store(db, {"fact": text, "basis": "tool_observed"}) == {"error": "store.gate_error", "queued": True}
+    judged.answer = "scores"
+    retry(db)
+    assert waits() == [] and [body for body, *_ in facts(db)] == [FACT, masked]
+    assert FAKE_SECRET not in masked and FAKE_SECRET not in json.dumps([model.sent, judged.sent])

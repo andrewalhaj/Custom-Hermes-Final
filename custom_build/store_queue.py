@@ -7,6 +7,7 @@ cannot be opened or written is a crash.
 """
 
 import contextlib
+import datetime
 import json
 import sqlite3
 from typing import Final, NamedTuple, cast
@@ -21,13 +22,16 @@ _TABLE: Final = (
 
 class Waiting(NamedTuple):
     """A fact as the store function takes it: its text, already redacted, what it rests on, the project's
-    key or None, the machine that stores it, and the session it came from or None."""
+    key or None, the machine that stores it, and the session it came from or None. `queued_at` is the time
+    `add` put it in the queue, as ISO text with its zone, by this machine's clock: None for a fact that
+    has not waited, and for one queued before the queue kept a time."""
 
     body: str
     basis: str
     project: str | None
     machine_name: str
     session_id: str | None
+    queued_at: str | None = None
 
 
 def _open() -> contextlib.closing[sqlite3.Connection]:
@@ -37,17 +41,33 @@ def _open() -> contextlib.closing[sqlite3.Connection]:
 
 
 def add(fact: Waiting) -> None:
-    """Put `fact` in the queue, with one try counted: the one that just failed."""
+    """Put `fact` in the queue, with one try counted, the one that just failed, and the time it is now
+    as its `queued_at`."""
+    queued = fact._replace(queued_at=datetime.datetime.now(datetime.UTC).isoformat())
     # The inner `db` commits, or rolls back when the insert raises.
     with _open() as db, db:
-        db.execute("insert into queued (fact, attempts) values (?, 1)", (json.dumps(fact._asdict()),))
+        db.execute("insert into queued (fact, attempts) values (?, 1)", (json.dumps(queued._asdict()),))
 
 
 def waiting() -> list[tuple[int, Waiting, int]]:
-    """Every fact in the queue as (its row, the fact, the tries counted so far), in the order they were added."""
+    """Every fact in the queue as (its row, the fact, the tries counted so far): the facts tried least
+    first, and among those the oldest, so that a fact the judge keeps failing on moves behind the others."""
     with _open() as db:
         # The cast: sqlite3 gives rows of anything, and these three columns are what the table declares.
         rows = cast(
-            list[tuple[int, str, int]], db.execute("select id, fact, attempts from queued order by id").fetchall()
+            list[tuple[int, str, int]],
+            db.execute("select id, fact, attempts from queued order by attempts, id").fetchall(),
         )
     return [(row, Waiting(**json.loads(text)), attempts) for row, text, attempts in rows]
+
+
+def done(row: int) -> None:
+    """Take the fact at `row` out of the queue: it was stored, or never can be."""
+    with _open() as db, db:
+        db.execute("delete from queued where id = ?", (row,))
+
+
+def again(row: int) -> None:
+    """Count one more try for the fact at `row`, which stays in the queue."""
+    with _open() as db, db:
+        db.execute("update queued set attempts = attempts + 1 where id = ?", (row,))

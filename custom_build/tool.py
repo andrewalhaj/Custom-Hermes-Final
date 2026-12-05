@@ -128,19 +128,81 @@ def store_fact(
         return {"error": opened[1]}
     conn = opened[0]
     try:
-        try:
-            vector, build = embedding.for_store(conn, url, body[:EMBED_CHARS], timeout=EMBED_SECONDS)
-        # The messages of both hold a build's name at most: nothing of the fact, and no address.
-        except embedding.Unavailable as exc:
-            return _failed(conn, "embed.unavailable", str(exc), machine_name, key, session_id)
-        except embedding.Mismatch as exc:
-            return _failed(conn, "embed.model_mismatch", str(exc), machine_name, key, session_id)
-        except psycopg.OperationalError:
-            if not conn.closed:  # the store answered with a failure that is not expected here
-                raise
-            # Lost while the store was asked which build it holds, so the event has no connection either.
-            return _failed(None, "db.unreachable", None, machine_name, key, session_id)
-        return _store(conn, store_queue.Waiting(body, basis, key, machine_name, session_id), str(vector), build, at)
+        return _attempt(conn, store_queue.Waiting(body, basis, key, machine_name, session_id), url, at)
+    finally:
+        conn.close()
+
+
+def _attempt(
+    conn: psycopg.Connection[TupleRow], fact: store_queue.Waiting, url: str, at: judge.At, *, waiting: bool = False
+) -> Mapping[str, object]:
+    """Embed `fact` and store it: what `_store` answers, or `{"error": code}` after recording why the
+    fact could not be embedded, as `store_fact` says. `waiting` is `_store`'s."""
+    try:
+        vector, build = embedding.for_store(conn, url, fact.body[:EMBED_CHARS], timeout=EMBED_SECONDS)
+    # The messages of both hold a build's name at most: nothing of the fact, and no address.
+    except embedding.Unavailable as exc:
+        return _failed(conn, "embed.unavailable", str(exc), fact.machine_name, fact.project, fact.session_id)
+    except embedding.Mismatch as exc:
+        return _failed(conn, "embed.model_mismatch", str(exc), fact.machine_name, fact.project, fact.session_id)
+    except psycopg.OperationalError:
+        if not conn.closed:  # the store answered with a failure that is not expected here
+            raise
+        # Lost while the store was asked which build it holds, so the event has no connection either.
+        return _failed(None, "db.unreachable", None, fact.machine_name, fact.project, fact.session_id)
+    return _store(conn, fact, str(vector), build, at, waiting=waiting)
+
+
+def retry_queued(
+    *, read_settings: failures.ReadSettings, read_ollama_url: Callable[[], str], read_judge: Callable[[], judge.At]
+) -> None:
+    """Try again to store each fact that waits in `store_queue`, the facts tried least first.
+
+    Each goes through what `store_fact` does once its text is accepted, as the machine and the session
+    that queued it, with EMBED_SECONDS for each request to the Ollama. A fact that is stored, or that a
+    live fact of its project already holds, leaves the queue, and `store.gate_error` is recorded as
+    degraded with the tries it took in its detail. One whose request the judge refuses as over its
+    context leaves the queue too, recorded as `store_fact` records it, and the pass goes on. Any other
+    failure is recorded under its code as `store_fact` records it and ends the pass, the fact staying:
+    a judge, an Ollama or a store that is down is asked once a start, however many facts wait. A try
+    is counted for a fact before it is made, so one whose try raises is counted too.
+
+    Nothing is read and nothing is opened for an empty queue. When the store cannot be opened,
+    `failures.connect` records why and the queue is left as it was. Not caught: what `store_fact` does
+    not catch, and what `store_queue` raises for a queue that cannot be read or written.
+    """
+    queued = store_queue.waiting()
+    if not queued:
+        return
+    machine_name, database_url = read_settings()
+    url = read_ollama_url()
+    at = read_judge()
+    conn = failures.connect(machine_name, database_url)[0]
+    if conn is None:
+        return
+    try:
+        for row, fact, attempts in queued:
+            # Counted before it is made: a try that crashes then still moves its fact behind the others,
+            # and the next start begins with another.
+            store_queue.again(row)
+            answer = _attempt(conn, fact, url, at, waiting=True)
+            if "stored" in answer:
+                # Recorded before the fact leaves: a queue that cannot be written then crashes with the
+                # retry on record, and the next start finds the fact held and records it once more.
+                failures.record(
+                    conn,
+                    "store.gate_error",
+                    "degraded",
+                    source=fact.machine_name,
+                    project=fact.project,
+                    session_id=fact.session_id,
+                    reason="resolved on retry",
+                    detail={"attempts": attempts + 1},
+                )
+            elif answer.get("queued") is not False:
+                return
+            # Stored, or refused by a judge that is up and would refuse it again.
+            store_queue.done(row)
     finally:
         conn.close()
 
@@ -174,7 +236,13 @@ _HELD_IN_NO_PROJECT: Final = _HELD.format(project="project is null")
 
 
 def _store(
-    conn: psycopg.Connection[TupleRow], fact: store_queue.Waiting, vector: str, build: str, at: judge.At
+    conn: psycopg.Connection[TupleRow],
+    fact: store_queue.Waiting,
+    vector: str,
+    build: str,
+    at: judge.At,
+    *,
+    waiting: bool = False,
 ) -> Mapping[str, object]:
     """What `_write` answers, or `{"error": code}` after recording why the store did not take the fact.
 
@@ -184,8 +252,8 @@ def _store(
     A refused copy of a text no live fact holds raises psycopg's UniqueViolation.
 
     When the judge was asked about the fact and failed or did not answer in time, the judge's code is
-    recorded as failed, the fact is put in `store_queue`, `store.gate_error` is recorded as failed with
-    that code as its reason, and the answer is
+    recorded as failed, the fact is put in `store_queue` unless `waiting` says it is there already,
+    `store.gate_error` is recorded as failed with that code as its reason, and the answer is
     `{"error": "store.gate_error", "queued": True}`. When the judge refused the request as over its
     context, `judge.error` and `store.gate_error` are recorded as failed, the fact is not queued, and
     the answer says `"queued": False`. Nothing is stored in either case.
@@ -238,7 +306,8 @@ def _store(
         # Recorded before the queue is written: a queue that cannot be written crashes, and what the
         # judge did must be on record by then.
         _failed(conn, why, None, fact.machine_name, fact.project, fact.session_id)
-        store_queue.add(fact)
+        if not waiting:
+            store_queue.add(fact)
     reason = f"{why}; the fact is queued for retry" if why else "the judge refused the request; the fact is dropped"
     _failed(conn, "store.gate_error", reason, fact.machine_name, fact.project, fact.session_id)
     return {"error": "store.gate_error", "queued": bool(why)}
@@ -267,6 +336,9 @@ def _write(
       transaction, and the answer is `{"stored": id, "superseded": id}`;
     - otherwise the new fact is written beside them: `{"stored": id}`.
 
+    A fact that waited in the queue replaces nothing stored since `fact.queued_at`: the nearest fact is
+    then the later statement, the judge is not asked, and the new fact is written beside it.
+
     The judge is asked before the transaction opens, so the store waits on nothing while it answers. Two
     calls at the same moment do not see each other's fact; the store's unique index over a project's
     live texts refuses the second copy of a text. Raises what psycopg raises, what `_replaced` raises,
@@ -279,7 +351,9 @@ def _write(
     nearest = conn.execute(
         "select id::text, body, similarity from memory.nearest_fact(%s, %s)", (vector, fact.project)
     ).fetchone()
-    old = None if nearest is None else _replaced(*_nearest(nearest), fact.body, at)
+    old = None
+    if nearest is not None and not _stored_since(conn, nearest[0], fact.queued_at):
+        old = _replaced(*_nearest(nearest), fact.body, at)
     with conn.transaction():
         row = conn.execute(
             "insert into memory.facts (body, basis, project, source, session_id, embedding, embedding_model)"
@@ -298,6 +372,18 @@ def _write(
         if marked != 1:
             raise RuntimeError(f"the supersede marked {marked} facts")
         return {"stored": stored, "superseded": old}
+
+
+def _stored_since(conn: psycopg.Connection[TupleRow], stored: str, queued_at: str | None) -> bool:
+    """Whether the fact with the id `stored` was stored after `queued_at`; False when that is None."""
+    if queued_at is None:
+        return False
+    # shortcut: the queue's time is this machine's clock and `created_at` is the store's, so a fact stored
+    # within their difference of the queueing is judged wrongly; ask the store for the time if that shows.
+    newer = conn.execute(
+        "select 1 from memory.facts where id = %s and created_at > %s::timestamptz", (stored, queued_at)
+    ).fetchone()
+    return newer is not None
 
 
 def _replaced(old: str, old_body: str, similarity: float, body: str, at: judge.At) -> str | None:
