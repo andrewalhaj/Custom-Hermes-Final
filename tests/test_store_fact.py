@@ -1117,3 +1117,145 @@ def test_a_key_in_a_queued_fact_reaches_neither_the_store_nor_the_ollama_nor_the
     retry(db)
     assert waits() == [] and [body for body, *_ in facts(db)] == [FACT, masked]
     assert FAKE_SECRET not in masked and FAKE_SECRET not in json.dumps([model.sent, judged.sent])
+
+
+# The mirror of built-in memory: each write Hermes reports to MEMORY.md or USER.md, stored as a fact
+
+ENTRY = "Andrew prefers tabs over spaces in Python."
+EDITED = "Andrew prefers four spaces in Python."
+
+
+def memory(db, monkeypatch):
+    """Hermes's own memory manager, with the provider started in a primary session: the manager is what
+    reports a built-in memory write to a provider."""
+    from agent.memory_manager import MemoryManager
+
+    monkeypatch.setattr(custom_build, "_read_settings", lambda: (AGENT, db["agent"]))
+    monkeypatch.setattr(custom_build, "_read_ollama_url", lambda: OLLAMA["url"])
+    monkeypatch.setattr(custom_build, "_read_judge", lambda: JUDGE["at"])
+    manager = MemoryManager()
+    manager.add_provider(custom_build.CustomBuildProvider())
+    manager.initialize_all("s1", platform="cli")
+    return manager
+
+
+@pytest.mark.parametrize("target", ["memory", "user"])
+def test_an_added_entry_is_stored_as_a_fact_the_user_stated(db, monkeypatch, model, lines, target):
+    memory(db, monkeypatch).on_memory_write("add", target, ENTRY, metadata={"tool_name": "memory"})
+    assert facts(db) == [(ENTRY, "user_stated", None, AGENT, "s1")]
+    assert embedded(model) == [ENTRY] and lines() == []
+
+
+def test_an_entry_hermes_reports_from_its_memory_tool_is_stored(db, monkeypatch):
+    # The whole of Hermes's path: the tool's own result and arguments, as its agent loop hands them on.
+    memory(db, monkeypatch).notify_memory_tool_write(
+        json.dumps({"success": True}), {"action": "add", "target": "user", "content": ENTRY}
+    )
+    assert [body for body, *_ in facts(db)] == [ENTRY]
+
+
+def test_an_entry_added_in_a_repository_belongs_to_no_project(db, monkeypatch, workspace, tmp_path):
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "config", "remote.origin.url", "https://github.com/Team/Project.git"], check=True
+    )
+    workspace(repo)
+    memory(db, monkeypatch).on_memory_write("add", "memory", ENTRY)
+    assert facts(db) == [(ENTRY, "user_stated", None, AGENT, "s1")]
+
+
+def test_the_pattern_filter_does_not_apply_to_an_entry(db, monkeypatch):
+    short = "Use tabs."
+    assert write_path.refusal(short)
+    memory(db, monkeypatch).on_memory_write("add", "memory", short)
+    assert [body for body, *_ in facts(db)] == [short]
+
+
+def test_a_replaced_entry_supersedes_the_old_entrys_fact_without_the_judge(db, monkeypatch, model, judged, lines):
+    old = older(db, ENTRY)
+    # Far from the old entry in meaning: nothing but the person's own edit says that it replaces it.
+    model.vectors[EDITED] = point({1: 1})
+    memory(db, monkeypatch).on_memory_write("replace", "memory", EDITED, metadata={"previous_content": ENTRY})
+    assert facts(db)[-1] == (EDITED, "user_stated", None, AGENT, "s1")
+    assert list(replaced(db)) == [old] and judged.sent == [] and lines() == []
+
+
+def test_a_patch_hermes_reports_supersedes_the_entry_as_it_was(db, monkeypatch, model):
+    old = older(db, ENTRY)
+    model.vectors[EDITED] = point({1: 1})
+    memory(db, monkeypatch).notify_memory_tool_write(
+        json.dumps({"success": True, "patched_entry_before": ENTRY, "patched_entry_after": EDITED}),
+        {"action": "patch", "target": "memory", "old_text": "tabs over spaces", "new_text": "four spaces"},
+    )
+    assert [body for body, *_ in facts(db)] == [ENTRY, EDITED] and list(replaced(db)) == [old]
+
+
+def test_a_replaced_entry_whose_old_text_no_fact_holds_is_stored_like_an_added_one(db, monkeypatch, lines):
+    memory(db, monkeypatch).on_memory_write("replace", "memory", EDITED, metadata={"previous_content": ENTRY})
+    assert facts(db) == [(EDITED, "user_stated", None, AGENT, "s1")] and replaced(db) == {} and lines() == []
+
+
+def test_a_replaced_entry_supersedes_no_fact_of_a_project(db, monkeypatch, model):
+    older(db, ENTRY, project="a" * 64)
+    model.vectors[EDITED] = point({1: 1})
+    memory(db, monkeypatch).on_memory_write("replace", "memory", EDITED, metadata={"previous_content": ENTRY})
+    assert replaced(db) == {} and len(facts(db)) == 2
+
+
+def test_a_replaced_entry_whose_new_text_a_fact_already_holds_is_superseded_by_that_fact(db, monkeypatch):
+    held = older(db, EDITED, weights={1: 1})
+    old = older(db, ENTRY)
+    memory(db, monkeypatch).on_memory_write("replace", "memory", EDITED, metadata={"previous_content": ENTRY})
+    assert replaced(db) == {old: held} and len(facts(db)) == 2
+
+
+def test_a_removed_entry_is_not_mirrored(db, monkeypatch, model, lines):
+    older(db, ENTRY)
+    memory(db, monkeypatch).on_memory_write("remove", "memory", "", metadata={"previous_content": ENTRY})
+    assert [body for body, *_ in facts(db)] == [ENTRY] and replaced(db) == {}
+    assert model.sent == [] and lines() == []
+
+
+def test_an_action_hermes_does_not_send_is_a_crash(db, monkeypatch):
+    provider = custom_build.CustomBuildProvider()
+    with pytest.raises(ValueError, match="rename"):
+        provider.on_memory_write("rename", "memory", ENTRY)
+    assert facts(db) == []
+
+
+def test_a_key_in_an_entry_or_in_the_entry_it_replaces_is_masked_first(db, monkeypatch, model, judged):
+    was = f"The staging key is {FAKE_SECRET} for the old project."
+    now = f"The staging key is {FAKE_SECRET} for the new project."
+    old = older(db, failures.redact(was))
+    model.vectors[failures.redact(now)] = point({1: 1})
+    memory(db, monkeypatch).on_memory_write("replace", "memory", now, metadata={"previous_content": was})
+    assert list(replaced(db)) == [old] and facts(db)[-1][0] == failures.redact(now)
+    assert FAKE_SECRET not in json.dumps([facts(db), model.sent, judged.sent])
+
+
+def test_an_entry_that_cannot_be_embedded_is_recorded_and_hermes_is_not_told(db, monkeypatch, model, lines, caplog):
+    model.answer = "error"
+    assert memory(db, monkeypatch).on_memory_write("add", "memory", ENTRY) is None
+    assert [(level, event["code"], event["result"]) for level, event in lines()] == [
+        ("WARNING", "embed.unavailable", "failed")
+    ]
+    assert events(db) == [(AGENT, "embed.unavailable", "failed", "s1")]
+    assert facts(db) == [] and ENTRY not in caplog.text
+
+
+def test_an_added_entry_the_judge_cannot_decide_on_waits_in_the_queue(db, monkeypatch, model, judged):
+    older(db)
+    model.vectors[ENTRY] = point(FAR)
+    judged.answer = "error"
+    memory(db, monkeypatch).on_memory_write("add", "memory", ENTRY)
+    assert waits() == [(queue.Waiting(ENTRY, "user_stated", None, AGENT, "s1"), 1)]
+    assert [body for body, *_ in facts(db)] == [FACT]
+    assert events(db) == [(AGENT, "judge.error", "failed", "s1"), (AGENT, "store.gate_error", "failed", "s1")]
+
+
+def test_an_entry_is_mirrored_with_the_session_hermes_last_named(db, monkeypatch):
+    manager = memory(db, monkeypatch)
+    manager.on_session_switch("s2", parent_session_id="s1")
+    manager.on_memory_write("add", "memory", ENTRY)
+    assert facts(db) == [(ENTRY, "user_stated", None, AGENT, "s2")]
