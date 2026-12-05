@@ -52,8 +52,9 @@ def _read_judge() -> judge.At:
 class CustomBuildProvider(MemoryProvider):
     """The memory provider Hermes selects with `memory.provider`.
 
-    It recalls by meaning and by words before each turn and offers two tools, `store_fact` and `search_memory`; every
-    method not defined here is Hermes's default. Each method Hermes calls goes through the boundary
+    It recalls by meaning and by words before each turn, offers two tools, `store_fact` and
+    `search_memory`, and mirrors the writes Hermes reports to built-in memory; every method not defined
+    here is Hermes's default. Each method Hermes calls goes through the boundary
     wrapper, so an unexpected exception is recorded as `unhandled`; prefetch() then returns
     RECALL_CRASHED, and any other method raises it again.
     """
@@ -92,6 +93,25 @@ class CustomBuildProvider(MemoryProvider):
         **kwargs: object,
     ) -> None:
         self._session_id = new_session_id or None
+
+    @failures.boundary(_read_settings)
+    def on_memory_write(
+        self, action: str, target: str, content: str, metadata: dict[str, object] | None = None
+    ) -> None:
+        """Mirror a write Hermes committed to `MEMORY.md` or `USER.md`, whichever `target` names, as
+        `tool.mirror` does, with the entry as it was from `metadata["previous_content"]`. Raises what it
+        raises."""
+        previous = (metadata or {}).get("previous_content")
+        tool.mirror(
+            action,
+            content,
+            # Hermes's metadata is untyped: only a text can be the entry as it was.
+            previous if isinstance(previous, str) else None,
+            session_id=self._session_id,
+            read_settings=_read_settings,
+            read_ollama_url=_read_ollama_url,
+            read_judge=_read_judge,
+        )
 
     @failures.boundary(_read_settings, note=RECALL_CRASHED)
     def prefetch(self, query: str, *, session_id: str = "") -> str:

@@ -134,10 +134,16 @@ def store_fact(
 
 
 def _attempt(
-    conn: psycopg.Connection[TupleRow], fact: store_queue.Waiting, url: str, at: judge.At, *, waiting: bool = False
+    conn: psycopg.Connection[TupleRow],
+    fact: store_queue.Waiting,
+    url: str,
+    at: judge.At,
+    *,
+    waiting: bool = False,
+    replaces: str | None = None,
 ) -> Mapping[str, object]:
     """Embed `fact` and store it: what `_store` answers, or `{"error": code}` after recording why the
-    fact could not be embedded, as `store_fact` says. `waiting` is `_store`'s."""
+    fact could not be embedded, as `store_fact` says. `waiting` and `replaces` are `_store`'s."""
     try:
         vector, build = embedding.for_store(conn, url, fact.body[:EMBED_CHARS], timeout=EMBED_SECONDS)
     # The messages of both hold a build's name at most: nothing of the fact, and no address.
@@ -150,7 +156,55 @@ def _attempt(
             raise
         # Lost while the store was asked which build it holds, so the event has no connection either.
         return _failed(None, "db.unreachable", None, fact.machine_name, fact.project, fact.session_id)
-    return _store(conn, fact, str(vector), build, at, waiting=waiting)
+    return _store(conn, fact, str(vector), build, at, waiting=waiting, replaces=replaces)
+
+
+def mirror(
+    action: str,
+    content: str,
+    previous: str | None,
+    *,
+    session_id: str | None,
+    read_settings: failures.ReadSettings,
+    read_ollama_url: Callable[[], str],
+    read_judge: Callable[[], judge.At],
+) -> None:
+    """Mirror one write Hermes committed to built-in memory: `action` is `add`, `replace` or `remove`,
+    `content` the entry as it now is, and `previous` the entry as it was, or None.
+
+    An added or a replaced entry is stored as `store_fact` stores a fact once its text is accepted,
+    redacted, with the basis `user_stated` and no project, whatever the session's workspace. The pattern
+    filter is not applied: a person approved the text. For a replaced entry, the live fact with no
+    project that holds `previous`, redacted, is marked as superseded by the stored fact, as `_write`
+    says for `replaces`, and the judge is not asked. When no live fact holds it, or `previous` is None
+    or empty, the entry is stored as an added one is. A removed entry is not mirrored: nothing is read,
+    opened or sent for it.
+
+    Nothing is returned, because Hermes takes nothing back. A failure `store_fact` answers with a code is
+    recorded under that code, as there, a fact the judge could not decide on waits in `store_queue`, and
+    the caller is not told: the events are where such a write shows. Raises ValueError for any other
+    action, before anything is read. Not caught: what `store_fact` does not catch, and what psycopg
+    raises while the fact that holds `previous` is looked for.
+    """
+    if action == "remove":
+        return
+    if action not in ("add", "replace"):
+        raise ValueError(f"custom_build mirrors no built-in memory action named {action!r}")
+    body = failures.redact(content).strip()
+    machine_name, database_url = read_settings()
+    url = read_ollama_url()
+    at = read_judge()
+    conn = failures.connect(machine_name, database_url)[0]
+    if conn is None:
+        return
+    try:
+        replaces = None
+        if action == "replace" and previous:
+            replaces = _held(conn, failures.redact(previous).strip(), None)
+        fact = store_queue.Waiting(body, "user_stated", None, machine_name, session_id)
+        _attempt(conn, fact, url, at, replaces=replaces)
+    finally:
+        conn.close()
 
 
 def retry_queued(
@@ -243,8 +297,9 @@ def _store(
     at: judge.At,
     *,
     waiting: bool = False,
+    replaces: str | None = None,
 ) -> Mapping[str, object]:
-    """What `_write` answers, or `{"error": code}` after recording why the store did not take the fact.
+    """What `_write` answers for `replaces`, or `{"error": code}` after recording why the store did not take the fact.
 
     `vector` is the vector as text, which the column's type reads. When the store refuses the fact as a
     second live copy of its text, which another call stored between this one's lookup and its insert, the
@@ -260,7 +315,7 @@ def _store(
     """
     why = ""
     try:
-        return _write(conn, fact, vector, build, at)
+        return _write(conn, fact, vector, build, at, replaces)
     except psycopg.OperationalError:
         if not conn.closed:  # the store answered: a cancelled or failed statement, which is not expected here
             raise
@@ -322,7 +377,12 @@ def _held(conn: psycopg.Connection[TupleRow], body: str, key: str | None) -> str
 
 
 def _write(
-    conn: psycopg.Connection[TupleRow], fact: store_queue.Waiting, vector: str, build: str, at: judge.At
+    conn: psycopg.Connection[TupleRow],
+    fact: store_queue.Waiting,
+    vector: str,
+    build: str,
+    at: judge.At,
+    replaces: str | None = None,
 ) -> dict[str, str]:
     """Store one fact beside what its project already holds, and answer for it.
 
@@ -339,6 +399,11 @@ def _write(
     A fact that waited in the queue replaces nothing stored since `fact.queued_at`: the nearest fact is
     then the later statement, the judge is not asked, and the new fact is written beside it.
 
+    `replaces` is the id of a live fact the caller knows the new one replaces. The nearest fact is then
+    not looked for and the judge is not asked: the new fact is written and that one marked, as above.
+    When a live fact already holds the text, that fact is the one `replaces` is marked as superseded
+    by, and the answer is `{"stored": id, "superseded": id}`, unless it is `replaces` itself.
+
     The judge is asked before the transaction opens, so the store waits on nothing while it answers. Two
     calls at the same moment do not see each other's fact; the store's unique index over a project's
     live texts refuses the second copy of a text. Raises what psycopg raises, what `_replaced` raises,
@@ -347,13 +412,17 @@ def _write(
     """
     held = _held(conn, fact.body, fact.project)
     if held is not None:
-        return {"stored": held}
-    nearest = conn.execute(
-        "select id::text, body, similarity from memory.nearest_fact(%s, %s)", (vector, fact.project)
-    ).fetchone()
-    old = None
-    if nearest is not None and not _stored_since(conn, nearest[0], fact.queued_at):
-        old = _replaced(*_nearest(nearest), fact.body, at)
+        if replaces is None or replaces == held:
+            return {"stored": held}
+        _mark(conn, replaces, held)
+        return {"stored": held, "superseded": replaces}
+    old = replaces
+    if old is None:
+        nearest = conn.execute(
+            "select id::text, body, similarity from memory.nearest_fact(%s, %s)", (vector, fact.project)
+        ).fetchone()
+        if nearest is not None and not _stored_since(conn, nearest[0], fact.queued_at):
+            old = _replaced(*_nearest(nearest), fact.body, at)
     with conn.transaction():
         row = conn.execute(
             "insert into memory.facts (body, basis, project, source, session_id, embedding, embedding_model)"
@@ -365,13 +434,19 @@ def _write(
         stored: str = row[0]
         if old is None:
             return {"stored": stored}
-        # Only a fact that is still live: another call may have replaced it since it was read.
-        marked = conn.execute(
-            "update memory.facts set superseded_by = %s where id = %s and superseded_by is null", (stored, old)
-        ).rowcount
-        if marked != 1:
-            raise RuntimeError(f"the supersede marked {marked} facts")
+        _mark(conn, old, stored)
         return {"stored": stored, "superseded": old}
+
+
+def _mark(conn: psycopg.Connection[TupleRow], old: str, new: str) -> None:
+    """Mark the fact `old` as superseded by the fact `new`. Raises RuntimeError when `old` is not one
+    live fact the store lets this login mark."""
+    # Only a fact that is still live: another call may have replaced it since it was read.
+    marked = conn.execute(
+        "update memory.facts set superseded_by = %s where id = %s and superseded_by is null", (new, old)
+    ).rowcount
+    if marked != 1:
+        raise RuntimeError(f"the supersede marked {marked} facts")
 
 
 def _stored_since(conn: psycopg.Connection[TupleRow], stored: str, queued_at: str | None) -> bool:
