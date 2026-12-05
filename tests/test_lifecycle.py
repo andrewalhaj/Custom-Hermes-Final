@@ -267,8 +267,9 @@ def test_a_login_outside_the_group_retires_nothing(db):
         fact = keep(conn, STAGING)
     with psycopg.connect(db["owner"], autocommit=True) as owner:
         owner.execute(sql.SQL("grant usage on schema memory to {}").format(sql.Identifier(outsider_of(db))))
-    with psycopg.connect(db["outsider"]) as conn, pytest.raises(psycopg.errors.InsufficientPrivilege):
+    with psycopg.connect(db["outsider"]) as conn, pytest.raises(psycopg.errors.InsufficientPrivilege) as refused:
         conn.execute(RETIRE, ("a reason", fact))
+    assert "table facts" in str(refused.value)
 
 
 def test_the_search_over_current_facts_leaves_out_a_superseded_fact_and_a_retired_one(db):
@@ -301,12 +302,17 @@ def test_the_nearest_current_fact_is_neither_superseded_nor_retired(db):
 
 
 def test_the_search_over_current_facts_finds_one_in_scope_behind_many_nearer_ones_out_of_it(db):
-    with psycopg.connect(db["agent"], autocommit=True) as conn:
-        for n in range(60):
-            keep(conn, f"Another project's fact {n} about Postgres.", project="another-project", angle=0.001 * n)
-        keep(conn, STAGING, angle=0.5)
+    # As for the search over live facts: through the index, and by meaning alone, since no fact holds the word.
+    with psycopg.connect(db["owner"], autocommit=True) as conn:
+        for number in range(1, 61):
+            keep(conn, f"Fact {number} of another project.", project="another-project", angle=number / 100)
+        keep(conn, "The one fact with no project.", angle=0.8)
+        conn.execute("analyze memory.facts")
         only_the_vector_index(conn)
-        assert found(conn, "search_current_facts") == [STAGING]
+        rows = conn.execute(
+            "select body, by_meaning from memory.search_current_facts(%s, 'nothing', null, 15, 20)", (at(0),)
+        ).fetchall()
+    assert rows == [("The one fact with no project.", 1)]
 
 
 def test_current_facts_have_a_unique_index_by_project_and_hash_and_a_vector_index(db):
