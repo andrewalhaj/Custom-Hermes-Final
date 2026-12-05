@@ -6,5 +6,7 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7   # a release is proposed once it has been out a week: one tampered with has time to be caught
     commit-message:
       prefix: ci   # its pull request title becomes the commit on main (CONTRIBUTING.md 4.8)
