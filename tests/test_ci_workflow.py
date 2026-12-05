@@ -938,7 +938,9 @@ def tools_path(tmp_path, *tools):
     bin_dir.mkdir(exist_ok=True)
     for tool in tools:
         found = shutil.which(tool)
-        assert found, f"{tool} is not on PATH; the suite needs it there, as the CI job has it"
+        assert found, (
+            f"{tool} is not on PATH; the suite needs it there, as the CI job has it (CONTRIBUTING.md 4.4 and 8.2)"
+        )
         if not (bin_dir / tool).exists():  # a test that runs the hook twice asks for the same tools twice
             (bin_dir / tool).symlink_to(found)
     return f"{bin_dir}:/usr/bin:/bin"
@@ -1641,6 +1643,15 @@ def test_a_dependabot_file_zizmor_refuses_fails_the_step(tmp_path):
     assert "dependabot-cooldown" in output, output
     code, output = lint(tmp_path, dependabot=at_once + "    cooldown:\n      default-days: 7\n")
     assert code == 0, output
+
+
+def test_zizmor_reads_both_files_under_the_repositorys_own_ignore_file(tmp_path):
+    # The ignore file refuses everything and then lets paths back in, and zizmor leaves out what it ignores.
+    (tmp_path / ".gitignore").write_text((ROOT / ".gitignore").read_text())
+    workflow = SOUND_WORKFLOW.replace("        with: { persist-credentials: false }\n", "")
+    at_once = "version: 2\nupdates:\n  - package-ecosystem: github-actions\n    directory: /\n    schedule:\n      interval: weekly\n"
+    code, output = lint(tmp_path, workflow=workflow, dependabot=at_once)
+    assert code != 0 and "artipacked" in output and "dependabot-cooldown" in output, output
 
 
 @pytest.mark.parametrize("missing", LINTERS)
