@@ -29,6 +29,8 @@ QUERY_CHARS: Final = 1200
 # How long each connect to the Ollama and each read from it may take; the tool runs inside the turn. It
 # does not bound a request as a whole, nor the three a fact takes: `embedding.embed` says what is left.
 EMBED_SECONDS: Final = 5.0
+# The reason a fact is retired for when its entry is removed from built-in memory.
+RETIRED_AS: Final = "removed from built-in memory"
 # Seconds of a search's time kept back from the rerank, to hand the results over once the judge has answered.
 RERANK_MARGIN: Final = 0.3
 
@@ -95,9 +97,9 @@ def store_fact(
     "queued": true or false}` when the judge had to decide whether the fact replaces a stored one and
     could not: nothing is stored, and `queued` says whether the fact waits in `store_queue` to be tried again,
     which it does unless the judge refused the request as over its context. Otherwise what `_write` answers:
-    `{"stored": id}`, the id of the new row or of the live fact of this project that already holds the
+    `{"stored": id}`, the id of the new row or of the current fact of this project that already holds the
     text, and `"superseded": id` beside it when the new fact replaced a stored one. A fact the store
-    refuses as a second live copy of its text, which another call stored at the same moment, is answered
+    refuses as a second current copy of its text, which another call stored at the same moment, is answered
     `{"stored": id}` with that call's fact too, after `db.query` is recorded as degraded: that event
     goes with a stored fact, not a failure. The connection is closed before returning.
 
@@ -174,22 +176,27 @@ def mirror(
 
     An added or a replaced entry is stored as `store_fact` stores a fact once its text is accepted,
     redacted, with the basis `user_stated` and no project, whatever the session's workspace. The pattern
-    filter is not applied: a person approved the text. For a replaced entry, the live fact with no
+    filter is not applied: a person approved the text. For a replaced entry, the current fact with no
     project that holds `previous`, redacted, is marked as superseded by the stored fact, as `_write`
-    says for `replaces`, and the judge is not asked. When no live fact holds it, or `previous` is None
-    or empty, the entry is stored as an added one is. A removed entry is not mirrored: nothing is read,
-    opened or sent for it.
+    says for `replaces`, and the judge is not asked. When no current fact holds it, or `previous` is None
+    or empty, the entry is stored as an added one is.
+
+    A removed entry retires the current fact with no project that holds `previous`, redacted, with the
+    reason RETIRED_AS: nothing is embedded and the judge is not asked. When no current fact holds it
+    nothing is retired, and when `previous` is None or empty nothing is read or opened.
 
     Nothing is returned, because Hermes takes nothing back. A failure `store_fact` answers with a code is
     recorded under that code, as there, a fact the judge could not decide on waits in `store_queue`, and
     the caller is not told: the events are where such a write shows. Raises ValueError for any other
     action, before anything is read. Not caught: what `store_fact` does not catch, and what psycopg
-    raises while the fact that holds `previous` is looked for.
+    raises while the fact that holds `previous` is looked for or retired.
     """
-    if action == "remove":
-        return
-    if action not in ("add", "replace"):
+    if action not in ("add", "replace", "remove"):
         raise ValueError(f"custom_build mirrors no built-in memory action named {action!r}")
+    if action == "remove":
+        if previous:
+            _retire(failures.redact(previous).strip(), read_settings)
+        return
     body = failures.redact(content).strip()
     machine_name, database_url = read_settings()
     url = read_ollama_url()
@@ -214,7 +221,7 @@ def retry_queued(
 
     Each goes through what `store_fact` does once its text is accepted, as the machine and the session
     that queued it, with EMBED_SECONDS for each request to the Ollama. A fact that is stored, or that a
-    live fact of its project already holds, leaves the queue, and `store.gate_error` is recorded as
+    current fact of its project already holds, leaves the queue, and `store.gate_error` is recorded as
     degraded with the tries it took in its detail. One whose request the judge refuses as over its
     context leaves the queue too, recorded as `store_fact` records it, and the pass goes on. Any other
     failure is recorded under its code as `store_fact` records it and ends the pass, the fact staying:
@@ -274,13 +281,37 @@ def _failed(
     return {"error": code}
 
 
-# The live fact that holds a text, among the facts of one project or of none. The expression is the one the
+# One statement, so that no other write comes between finding the fact and retiring it. The store holds
+# at most one current fact of a text with no project.
+_RETIRE: Final = r"""
+update memory.facts set retired_at = now(), retired_reason = %s
+where superseded_by is null and retired_at is null and project is null
+  and body_hash = md5(lower(btrim(regexp_replace(%s, '\s+', ' ', 'g'))))
+"""
+
+
+def _retire(body: str, read_settings: failures.ReadSettings) -> None:
+    """Retire the current fact with no project that holds `body`, case and spacing aside, with the reason
+    RETIRED_AS; none when no such fact holds it. When the store cannot be opened, `failures.connect`
+    records why and nothing is retired. Raises settings.Unusable from `read_settings`, and what psycopg
+    raises for the update."""
+    machine_name, database_url = read_settings()
+    conn = failures.connect(machine_name, database_url)[0]
+    if conn is None:
+        return
+    try:
+        conn.execute(_RETIRE, (RETIRED_AS, body))
+    finally:
+        conn.close()
+
+
+# The current fact that holds a text, among the facts of one project or of none. The expression is the one the
 # `body_hash` column is made with: the two must stay the same, or a text the store holds is stored again.
-# The project is compared with `=` or `is null`, which the index over live facts' hashes serves; `is not
+# The project is compared with `=` or `is null`, which the index over current facts' hashes serves; `is not
 # distinct from` would be one statement and leave the index its second column only.
 _HELD: Final = r"""
 select id::text from memory.facts
-where superseded_by is null and {project}
+where superseded_by is null and retired_at is null and {project}
   and body_hash = md5(lower(btrim(regexp_replace(%s, '\s+', ' ', 'g'))))
 order by created_at
 limit 1
@@ -302,9 +333,9 @@ def _store(
     """What `_write` answers for `replaces`, or `{"error": code}` after recording why the store did not take the fact.
 
     `vector` is the vector as text, which the column's type reads. When the store refuses the fact as a
-    second live copy of its text, which another call stored between this one's lookup and its insert, the
+    second current copy of its text, which another call stored between this one's lookup and its insert, the
     answer is `{"stored": id}` with that fact's id, and the refusal is recorded as `db.query`, degraded.
-    A refused copy of a text no live fact holds raises psycopg's UniqueViolation.
+    A refused copy of a text no current fact holds raises psycopg's UniqueViolation.
 
     When the judge was asked about the fact and failed or did not answer in time, the judge's code is
     recorded as failed, the fact is put in `store_queue` unless `waiting` says it is there already,
@@ -369,7 +400,7 @@ def _store(
 
 
 def _held(conn: psycopg.Connection[TupleRow], body: str, key: str | None) -> str | None:
-    """The id of the oldest live fact of exactly `key`'s project with `body`'s text, case and spacing aside."""
+    """The id of the oldest current fact of exactly `key`'s project with `body`'s text, case and spacing aside."""
     row = (
         conn.execute(_HELD_IN_NO_PROJECT, (body,)) if key is None else conn.execute(_HELD_IN_PROJECT, (key, body))
     ).fetchone()
@@ -387,7 +418,7 @@ def _write(
     """Store one fact beside what its project already holds, and answer for it.
 
     The project is exactly `fact.project`: the facts with no project when it is None. Against that
-    project's live facts:
+    project's current facts:
 
     - one holds the same text, case and spacing aside: nothing is written, and the answer is
       `{"stored": id}` with that fact's id;
@@ -399,15 +430,15 @@ def _write(
     A fact that waited in the queue replaces nothing stored since `fact.queued_at`: the nearest fact is
     then the later statement, the judge is not asked, and the new fact is written beside it.
 
-    `replaces` is the id of a live fact the caller knows the new one replaces. The nearest fact is then
+    `replaces` is the id of a current fact the caller knows the new one replaces. The nearest fact is then
     not looked for and the judge is not asked: the new fact is written and that one marked, as above.
-    When a live fact already holds the text, that fact is the one `replaces` is marked as superseded
+    When a current fact already holds the text, that fact is the one `replaces` is marked as superseded
     by, and the answer is `{"stored": id, "superseded": id}`, unless it is `replaces` itself.
 
     The judge is asked before the transaction opens, so the store waits on nothing while it answers. Two
     calls at the same moment do not see each other's fact; the store's unique index over a project's
-    live texts refuses the second copy of a text. Raises what psycopg raises, what `_replaced` raises,
-    and RuntimeError when the nearest fact could not be marked: it is no longer live, another call
+    current texts refuses the second copy of a text. Raises what psycopg raises, what `_replaced` raises,
+    and RuntimeError when the nearest fact could not be marked: it is no longer current, another call
     having replaced it, or the store hid it. Nothing is written then.
     """
     held = _held(conn, fact.body, fact.project)
@@ -419,7 +450,7 @@ def _write(
     old = replaces
     if old is None:
         nearest = conn.execute(
-            "select id::text, body, similarity from memory.nearest_fact(%s, %s)", (vector, fact.project)
+            "select id::text, body, similarity from memory.nearest_current_fact(%s, %s)", (vector, fact.project)
         ).fetchone()
         if nearest is not None and not _stored_since(conn, nearest[0], fact.queued_at):
             old = _replaced(*_nearest(nearest), fact.body, at)
@@ -440,10 +471,11 @@ def _write(
 
 def _mark(conn: psycopg.Connection[TupleRow], old: str, new: str) -> None:
     """Mark the fact `old` as superseded by the fact `new`. Raises RuntimeError when `old` is not one
-    live fact the store lets this login mark."""
-    # Only a fact that is still live: another call may have replaced it since it was read.
+    current fact the store lets this login mark."""
+    # Only a fact that is still current: another call may have replaced it since it was read.
     marked = conn.execute(
-        "update memory.facts set superseded_by = %s where id = %s and superseded_by is null", (new, old)
+        "update memory.facts set superseded_by = %s where id = %s and superseded_by is null and retired_at is null",
+        (new, old),
     ).rowcount
     if marked != 1:
         raise RuntimeError(f"the supersede marked {marked} facts")
@@ -490,7 +522,7 @@ def _replaced(old: str, old_body: str, similarity: float, body: str, at: judge.A
 
 
 def _nearest(row: TupleRow) -> tuple[str, str, float]:
-    """The id, the text and the cosine similarity in a row of `memory.nearest_fact`."""
+    """The id, the text and the cosine similarity in a row of `memory.nearest_current_fact`."""
     return row[0], row[1], row[2]
 
 
