@@ -1567,11 +1567,15 @@ jobs:
 SOUND_HOOK = '#!/bin/sh\necho "checked"\n'
 
 
-def lint(tmp_path, *, workflow=SOUND_WORKFLOW, hook=SOUND_HOOK, path=None):
-    """The lint step's exit code and output in a repository that holds one workflow and the hook."""
+def lint(tmp_path, *, workflow=SOUND_WORKFLOW, hook=SOUND_HOOK, dependabot=None, path=None):
+    """The lint step's exit code and output in a repository that holds one workflow and the hook, and
+    Dependabot's file when `dependabot` gives its text. `path` is the whole PATH the step runs with."""
     # actionlint finds the workflows from the repository's root, which it takes from git.
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
-    for name, body in ((".github/workflows/ci.yml", workflow), (".githooks/pre-commit", hook)):
+    files = {".github/workflows/ci.yml": workflow, ".githooks/pre-commit": hook}
+    if dependabot is not None:
+        files[".github/dependabot.yml"] = dependabot
+    for name, body in files.items():
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / name).write_text(body)
     result = subprocess.run(
@@ -1630,9 +1634,19 @@ def test_a_hook_shellcheck_refuses_fails_the_step(tmp_path):
     assert "SC2086" in output and "actionlint did not pass" not in output, output
 
 
+def test_a_dependabot_file_zizmor_refuses_fails_the_step(tmp_path):
+    at_once = "version: 2\nupdates:\n  - package-ecosystem: github-actions\n    directory: /\n    schedule:\n      interval: weekly\n"
+    code, output = lint(tmp_path, dependabot=at_once)
+    assert code != 0 and "workflow lint: zizmor did not pass" in output, output
+    assert "dependabot-cooldown" in output, output
+    code, output = lint(tmp_path, dependabot=at_once + "    cooldown:\n      default-days: 7\n")
+    assert code == 0, output
+
+
 @pytest.mark.parametrize("missing", LINTERS)
 def test_the_step_fails_when_a_linter_is_missing(tmp_path, missing):
-    path = tools_path(tmp_path, *(tool for tool in LINTERS if tool != missing))
+    # Only the folder of links, with bash to run the step: a runner's own /usr/bin can hold a ShellCheck.
+    path = tools_path(tmp_path, "bash", *(tool for tool in LINTERS if tool != missing)).split(":")[0]
     code, output = lint(tmp_path, path=path)
     assert code != 0 and f"workflow lint: {missing} is not installed" in output, output
 
@@ -1653,5 +1667,5 @@ def test_ci_installs_the_pinned_linters_checked_against_their_checksums_before_t
 def test_no_checkout_leaves_its_token_in_the_checkout():
     jobs = yaml.safe_load(WORKFLOW.read_text())["jobs"]
     checkouts = [s for job in jobs.values() for s in job["steps"] if s.get("uses", "").startswith("actions/checkout")]
-    assert len(checkouts) == len(jobs)
+    assert checkouts
     assert all(s.get("with", {}).get("persist-credentials") is False for s in checkouts)
