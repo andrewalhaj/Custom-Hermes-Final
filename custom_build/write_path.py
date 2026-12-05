@@ -125,7 +125,7 @@ def load(path: pathlib.Path) -> Values:
 _LOADED: Final = load(pathlib.Path(__file__).with_name("write_path.toml"))
 MIN_LENGTH: Final = _LOADED.min_length
 NARRATION: Final = _LOADED.narration
-# A new fact supersedes its nearest live fact at this cosine similarity or above, when both texts are
+# A new fact supersedes its nearest current fact at this cosine similarity or above, when both texts are
 # SHORT_CHARS characters or fewer.
 SUPERSEDE_SIMILARITY: Final = _LOADED.supersede_similarity
 SHORT_CHARS: Final = _LOADED.short_chars
