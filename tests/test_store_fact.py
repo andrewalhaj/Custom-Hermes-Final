@@ -20,7 +20,7 @@ import psycopg
 import psycopg.conninfo
 import pytest
 from agent.runtime_cwd import reset_session_cwd, set_session_cwd
-from conftest import AGENT, DIGEST, judge_at, point
+from conftest import AGENT, DIGEST, MIGRATIONS, judge_at, point
 
 import custom_build
 from custom_build import embedding, failures, judge, settings, tool, write_path
@@ -484,6 +484,31 @@ def test_a_superseded_fact_is_not_found_by_a_search(db, model):
         read_judge=lambda: JUDGE["at"],
     )
     assert [result["id"] for result in found["results"]] == [new] and old != new
+
+
+# The newest migration, on a store the plugin already writes to
+
+
+def test_the_tools_store_and_find_across_the_newest_migration(db_before_newest):
+    # A migration reaches the store before any host's plugin is updated, so the plugin as it is has to
+    # go on working against the store on both sides of it, as a machine's login.
+    db = db_before_newest
+    before = store(db)
+    assert set(before) == {"stored"} and searched(db) == [before["stored"]]
+    with psycopg.connect(db["owner"], autocommit=True) as owner:
+        owner.execute(MIGRATIONS[-1].read_text(encoding="utf-8"))
+        (level,) = owner.execute("select level from memory.schema_level").fetchone()
+    assert level == len(MIGRATIONS)
+    after = store(db, {"fact": "The staging database was moved to Postgres 18.", "basis": "tool_observed"})
+    assert set(after) == {"stored"}
+    found = tool.search_memory(
+        {"query": "staging database"},
+        session_id="s1",
+        read_settings=lambda: (AGENT, db["agent"]),
+        read_ollama_url=lambda: OLLAMA["url"],
+        read_judge=lambda: JUDGE["at"],
+    )
+    assert {result["id"] for result in found["results"]} == {before["stored"], after["stored"]}
 
 
 # What is refused: the model's misuse, or a text not worth keeping. No code, and nothing recorded.
@@ -1312,20 +1337,13 @@ def test_a_retired_fact_is_not_the_one_a_later_replace_supersedes(db, monkeypatc
     assert replaced(db) == {} and retired(db) == {ENTRY: REMOVED}
 
 
-def test_a_removed_entry_added_again_is_refused_while_the_index_over_live_facts_stands(db, monkeypatch, lines):
-    # Known, until that index is dropped: it counts the retired fact as holding the text, and the store
-    # function, which reads current facts, finds no fact to answer with.
+def test_a_removed_entry_added_again_is_stored_as_a_new_fact_beside_the_retired_one(db, monkeypatch, lines):
     older(db, ENTRY)
-    memory(db, monkeypatch).on_memory_write("remove", "memory", "", metadata={"previous_content": ENTRY})
-    provider = custom_build.CustomBuildProvider()
-    with pytest.raises(psycopg.errors.UniqueViolation):
-        provider.on_memory_write("add", "memory", ENTRY)
-    assert retired(db) == {ENTRY: REMOVED} and len(facts(db)) == 1
-    # Through the boundary wrapper, which records the crash; it reads the real settings, which this
-    # process has none of, so the record is the line that names `unhandled` as lost.
-    assert [(level, line["code"], line["detail"]["lost"]) for level, line in lines()] == [
-        ("ERROR", "events.write_failed", "unhandled")
-    ]
+    manager = memory(db, monkeypatch)
+    manager.on_memory_write("remove", "memory", "", metadata={"previous_content": ENTRY})
+    manager.on_memory_write("add", "memory", ENTRY)
+    assert retired(db) == {ENTRY: REMOVED} and [body for body, *_ in facts(db)] == [ENTRY, ENTRY]
+    assert lines() == []
 
 
 def test_a_retired_fact_is_not_marked_as_superseded(db):
