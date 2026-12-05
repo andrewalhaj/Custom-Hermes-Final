@@ -52,6 +52,18 @@ def test_a_fact_queued_before_the_queue_kept_a_time_waits_with_none():
     assert queue.waiting()[0][1].queued_at is None
 
 
+def test_a_fact_waits_with_the_turn_it_came_from():
+    queue.add(FACT._replace(source_turn=7))
+    assert queue.waiting()[0][1].source_turn == 7
+
+
+def test_a_fact_queued_before_the_queue_kept_a_turn_waits_with_none():
+    row = {name: value for name, value in FACT._asdict().items() if name != "source_turn"}
+    with queue._open() as db, db:
+        db.execute("insert into queued (fact, attempts) values (?, 1)", (json.dumps(row),))
+    assert queue.waiting()[0][1].source_turn is None
+
+
 def test_facts_wait_in_the_order_they_were_added():
     queue.add(FACT)
     queue.add(OTHER)

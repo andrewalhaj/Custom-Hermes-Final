@@ -31,6 +31,8 @@ QUERY_CHARS: Final = 1200
 EMBED_SECONDS: Final = 5.0
 # The reason a fact is retired for when its entry is removed from built-in memory.
 RETIRED_AS: Final = "removed from built-in memory"
+# Who wrote a fact the agent stores or built-in memory mirrors: someone, on purpose.
+ORIGIN: Final = "explicit"
 # Seconds of a search's time kept back from the rerank, to hand the results over once the judge has answered.
 RERANK_MARGIN: Final = 0.3
 
@@ -80,11 +82,13 @@ def store_fact(
     args: dict[str, object],
     *,
     session_id: str | None,
+    turn: int | None = None,
     read_settings: failures.ReadSettings,
     read_ollama_url: Callable[[], str],
     read_judge: Callable[[], judge.At],
 ) -> Mapping[str, object]:
-    """Run the tool for one call and return its answer.
+    """Run the tool for one call and return its answer. `turn` is the session's user turn the call is
+    made in, stored with the fact as the turn it came from, or None before any turn has started.
 
     `{"refused": why}` when `fact` is not text, `basis` is not one of BASES, or the redacted text fails
     the pattern filter, as a whole or in what is left of it beside the masked parts; nothing is
@@ -130,7 +134,8 @@ def store_fact(
         return {"error": opened[1]}
     conn = opened[0]
     try:
-        return _attempt(conn, store_queue.Waiting(body, basis, key, machine_name, session_id), url, at)
+        fact = store_queue.Waiting(body, basis, key, machine_name, session_id, source_turn=turn)
+        return _attempt(conn, fact, url, at)
     finally:
         conn.close()
 
@@ -167,12 +172,14 @@ def mirror(
     previous: str | None,
     *,
     session_id: str | None,
+    turn: int | None = None,
     read_settings: failures.ReadSettings,
     read_ollama_url: Callable[[], str],
     read_judge: Callable[[], judge.At],
 ) -> None:
     """Mirror one write Hermes committed to built-in memory: `action` is `add`, `replace` or `remove`,
-    `content` the entry as it now is, and `previous` the entry as it was, or None.
+    `content` the entry as it now is, `previous` the entry as it was, or None, and `turn` the session's
+    user turn the write was made in, as `store_fact` takes it.
 
     An added or a replaced entry is stored as `store_fact` stores a fact once its text is accepted,
     redacted, with the basis `user_stated` and no project, whatever the session's workspace. The pattern
@@ -208,7 +215,7 @@ def mirror(
         replaces = None
         if action == "replace" and previous:
             replaces = _held(conn, failures.redact(previous).strip(), None)
-        fact = store_queue.Waiting(body, "user_stated", None, machine_name, session_id)
+        fact = store_queue.Waiting(body, "user_stated", None, machine_name, session_id, source_turn=turn)
         _attempt(conn, fact, url, at, replaces=replaces)
     finally:
         conn.close()
@@ -456,9 +463,21 @@ def _write(
             old = _replaced(*_nearest(nearest), fact.body, at)
     with conn.transaction():
         row = conn.execute(
-            "insert into memory.facts (body, basis, project, source, session_id, embedding, embedding_model)"
-            " values (%s, %s, %s, %s, %s, %s, %s) returning id::text",
-            (fact.body, fact.basis, fact.project, fact.machine_name, fact.session_id, vector, build),
+            # The origin is named, not left to the column's default: the default is the most trusted origin.
+            "insert into memory.facts"
+            " (body, basis, project, source, session_id, origin, source_turn, embedding, embedding_model)"
+            " values (%s, %s, %s, %s, %s, %s, %s, %s, %s) returning id::text",
+            (
+                fact.body,
+                fact.basis,
+                fact.project,
+                fact.machine_name,
+                fact.session_id,
+                ORIGIN,
+                fact.source_turn,
+                vector,
+                build,
+            ),
         ).fetchone()
         if row is None:
             raise RuntimeError("the insert returned no row")

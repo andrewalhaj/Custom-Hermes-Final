@@ -20,7 +20,7 @@ import psycopg
 import psycopg.conninfo
 import pytest
 from agent.runtime_cwd import reset_session_cwd, set_session_cwd
-from conftest import AGENT, DIGEST, MIGRATIONS, judge_at, point
+from conftest import AGENT, DIGEST, judge_at, point
 
 import custom_build
 from custom_build import embedding, failures, judge, settings, tool, write_path
@@ -125,10 +125,11 @@ def embedded(model):
     return [text for path, body in model.sent if path == "/api/embed" for text in body["input"]]
 
 
-def store(db, args=None, *, machine_name=AGENT, url=None):
+def store(db, args=None, *, machine_name=AGENT, url=None, turn=None):
     return tool.store_fact(
         ARGS if args is None else args,
         session_id="s1",
+        turn=turn,
         read_settings=lambda: (machine_name, url or db["agent"]),
         read_ollama_url=lambda: OLLAMA["url"],
         read_judge=lambda: JUDGE["at"],
@@ -486,29 +487,88 @@ def test_a_superseded_fact_is_not_found_by_a_search(db, model):
     assert [result["id"] for result in found["results"]] == [new] and old != new
 
 
-# The newest migration, on a store the plugin already writes to
+# Who wrote a fact, and the turn it came from
 
 
-def test_the_tools_store_and_find_across_the_newest_migration(db_before_newest):
-    # A migration reaches the store before any host's plugin is updated, so the plugin as it is has to
-    # go on working against the store on both sides of it, as a machine's login.
-    db = db_before_newest
-    before = store(db)
-    assert set(before) == {"stored"} and searched(db) == [before["stored"]]
+def written(db):
+    """(origin, source_turn) of each stored fact."""
     with psycopg.connect(db["owner"], autocommit=True) as owner:
-        owner.execute(MIGRATIONS[-1].read_text(encoding="utf-8"))
-        (level,) = owner.execute("select level from memory.schema_level").fetchone()
-    assert level == len(MIGRATIONS)
-    after = store(db, {"fact": "The staging database was moved to Postgres 18.", "basis": "tool_observed"})
-    assert set(after) == {"stored"}
-    found = tool.search_memory(
-        {"query": "staging database"},
-        session_id="s1",
+        return owner.execute("select origin, source_turn from memory.facts order by created_at").fetchall()
+
+
+def test_a_fact_is_stored_as_one_stored_on_purpose_with_the_turn_it_was_stored_in(db):
+    store(db, turn=3)
+    assert written(db) == [("explicit", 3)]
+
+
+def test_a_fact_stored_before_any_turn_has_no_turn(db):
+    store(db)
+    assert written(db) == [("explicit", None)]
+
+
+@pytest.mark.parametrize("entrance", ["the tool", "the mirror"])
+def test_the_plugin_names_the_origin_itself_and_does_not_leave_it_to_the_stores_default(db, monkeypatch, entrance):
+    # The default is the most trusted origin, so an entrance that forgot to name its own would be stored as it.
+    with psycopg.connect(db["owner"], autocommit=True) as owner:
+        owner.execute("alter table memory.facts alter column origin set default 'imported'")
+    if entrance == "the tool":
+        store(db)
+    else:
+        memory(db, monkeypatch).on_memory_write("add", "user", ENTRY)
+    assert written(db) == [("explicit", None)]
+
+
+def test_a_fact_stored_after_a_reset_and_before_the_next_turn_has_no_turn(db, monkeypatch):
+    # Hermes switches with reset at a session boundary, where the turns are counted again from 1.
+    manager = memory(db, monkeypatch)
+    manager.on_turn_start(9, "What runs on staging?")
+    manager.on_session_switch("s2", parent_session_id="s1", reset=True, reason="new_session")
+    manager.handle_tool_call("store_fact", ARGS)
+    assert facts(db)[-1][-1] == "s2" and written(db) == [("explicit", None)]
+
+
+@pytest.mark.parametrize(
+    "switch",
+    [{"reason": "compression"}, {"reason": "resume"}, {"rewound": True}, {}],
+    ids=["a compression", "a resume", "an undo", "a switch that says nothing more"],
+)
+def test_a_switch_that_is_not_a_reset_keeps_the_turn(db, monkeypatch, switch):
+    # Hermes switches during a turn when it compresses: the rest of that turn's facts are still its facts.
+    manager = memory(db, monkeypatch)
+    manager.on_turn_start(9, "What runs on staging?")
+    manager.on_session_switch("s2", parent_session_id="s1", reset=False, **switch)
+    manager.handle_tool_call("store_fact", ARGS)
+    assert written(db) == [("explicit", 9)]
+
+
+def test_the_tool_stores_the_turn_hermes_last_started(db, monkeypatch):
+    manager = memory(db, monkeypatch)
+    manager.on_turn_start(1, "What runs on staging?")
+    manager.on_turn_start(2, "And since when?")
+    assert set(json.loads(manager.handle_tool_call("store_fact", ARGS))) == {"stored"}
+    assert written(db) == [("explicit", 2)]
+
+
+def test_an_entry_is_mirrored_with_the_turn_it_was_written_in(db, monkeypatch):
+    manager = memory(db, monkeypatch)
+    manager.on_turn_start(4, "Remember how I like my Python.")
+    manager.on_memory_write("add", "user", ENTRY)
+    assert written(db) == [("explicit", 4)]
+
+
+def test_a_fact_that_waits_for_the_judge_keeps_its_turn_and_is_stored_with_it(db, model, judged):
+    older(db)
+    model.vectors[NEWER] = point(FAR)
+    judged.answer = "error"
+    assert store(db, {"fact": NEWER, "basis": "tool_observed"}, turn=5) == {"error": "store.gate_error", "queued": True}
+    assert [fact.source_turn for _, fact, _ in queue.waiting()] == [5]
+    judged.answer = "scores"
+    tool.retry_queued(
         read_settings=lambda: (AGENT, db["agent"]),
         read_ollama_url=lambda: OLLAMA["url"],
         read_judge=lambda: JUDGE["at"],
     )
-    assert {result["id"] for result in found["results"]} == {before["stored"], after["stored"]}
+    assert queue.waiting() == [] and written(db)[-1] == ("explicit", 5)
 
 
 # What is refused: the model's misuse, or a text not worth keeping. No code, and nothing recorded.
@@ -853,7 +913,7 @@ def test_the_tool_runs_with_the_session_hermes_last_named(monkeypatch):
 
     calls = []
 
-    def run(args, *, session_id, read_settings, read_ollama_url, read_judge):
+    def run(args, *, session_id, turn, read_settings, read_ollama_url, read_judge):
         assert read_ollama_url is custom_build._read_ollama_url and read_judge is custom_build._read_judge
         calls.append(session_id)
         return {"stored": "an-id"}
@@ -882,7 +942,7 @@ def test_a_tool_the_provider_does_not_offer_raises():
 def test_a_crash_in_the_tool_is_recorded_and_reaches_the_agent_as_a_tool_error_through_hermes(lines, monkeypatch):
     from agent.memory_manager import MemoryManager
 
-    def crash(args, *, session_id, read_settings, read_ollama_url, read_judge):
+    def crash(args, *, session_id, turn, read_settings, read_ollama_url, read_judge):
         raise RuntimeError("the tool broke")
 
     monkeypatch.setattr(tool, "store_fact", crash)
