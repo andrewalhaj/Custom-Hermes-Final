@@ -95,6 +95,10 @@ class CustomBuildProvider(MemoryProvider):
         **kwargs: object,
     ) -> None:
         self._session_id = new_session_id or None
+        # A reset is a session boundary, where Hermes counts the turns again from 1. Any other switch, a
+        # compression among them, comes during a turn whose later facts are still that turn's.
+        if reset:
+            self._turn = None
 
     @failures.boundary(_read_settings)
     def on_turn_start(self, turn_number: int, message: str, **kwargs: object) -> None:
