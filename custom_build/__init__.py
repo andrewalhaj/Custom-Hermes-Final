@@ -24,6 +24,8 @@ from . import extraction, failures, judge, recall, settings, tool
 REDACTION_PATTERNS: Final = (r"sb_secret_[A-Za-z0-9_-]{20,}", r"sb_publishable_[A-Za-z0-9_-]{20,}")
 # What a turn is told when prefetch() crashed.
 RECALL_CRASHED: Final = recall.failed("unhandled")
+# How many started turns the provider keeps the messages of, to number a turn it is handed later.
+_KEPT_TURNS: Final = 16
 
 
 def _context() -> settings.SettingsContext:
@@ -65,6 +67,11 @@ class CustomBuildProvider(MemoryProvider):
         self._session_id: str | None = None
         # Nor a turn, with a tool call or a built-in memory write: the last one it started is kept.
         self._turn: int | None = None
+        # Hermes hands a finished turn over later, on a background worker, when the next may have
+        # started: the turns that started are kept with their messages, the newest _KEPT_TURNS of them.
+        self._started: list[tuple[int, str]] = []
+        # Only a primary session writes what it learns; set when the session starts.
+        self._primary = False
 
     @property
     def name(self) -> str:
@@ -81,7 +88,8 @@ class CustomBuildProvider(MemoryProvider):
         self._session_id = session_id or None
         # Hermes names what kind of session starts, and asks that only a primary one writes: a subagent,
         # a cron run or a flush would each retry the same queue beside the session that owns it.
-        if kwargs.get("agent_context", "primary") == "primary":
+        self._primary = kwargs.get("agent_context", "primary") == "primary"
+        if self._primary:
             tool.retry_queued(read_settings=_read_settings, read_ollama_url=_read_ollama_url, read_judge=_read_judge)
 
     @failures.boundary(_read_settings)
@@ -99,11 +107,50 @@ class CustomBuildProvider(MemoryProvider):
         # compression among them, comes during a turn whose later facts are still that turn's.
         if reset:
             self._turn = None
+            self._started.clear()
 
     @failures.boundary(_read_settings)
     def on_turn_start(self, turn_number: int, message: str, **kwargs: object) -> None:
-        """Keep the number of the user turn Hermes starts, for the facts stored in it."""
+        """Keep the number of the user turn Hermes starts, for the facts stored in it, and its message,
+        for the facts extracted from it once it has ended."""
         self._turn = turn_number
+        self._started.append((turn_number, message))
+        del self._started[:-_KEPT_TURNS]
+
+    @failures.boundary(_read_settings)
+    def sync_turn(
+        self,
+        user_content: str,
+        assistant_content: str,
+        *,
+        session_id: str = "",
+        messages: list[dict[str, object]] | None = None,
+        **kwargs: object,
+    ) -> None:
+        """Send a finished turn of a primary session to the extraction model and store what the judge
+        keeps of its answer, as `extraction.remember` does; nothing in any other session. The reply,
+        `assistant_content`, is not read. Raises what `extraction.remember` raises."""
+        if not self._primary:
+            return
+        extraction.remember(
+            user_content,
+            messages,
+            session_id=session_id or self._session_id,
+            turn=self._turn_of(user_content),
+            read_settings=_read_settings,
+            read_ollama_url=_read_ollama_url,
+            read_judge=_read_judge,
+        )
+
+    def _turn_of(self, message: str) -> int | None:
+        """The number of the oldest kept turn that started with `message`, or None when none did. That
+        turn and those kept before it are let go: Hermes hands turns over in the order they ended, so
+        an older one still kept was never handed over."""
+        for place, (number, started) in enumerate(self._started):
+            if started == message:
+                del self._started[: place + 1]
+                return number
+        return None
 
     @failures.boundary(_read_settings)
     def on_memory_write(

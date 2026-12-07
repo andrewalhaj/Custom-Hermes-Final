@@ -1,18 +1,22 @@
-"""The extraction model: a model that reads one turn and proposes the facts worth remembering from it.
+"""Extraction: a model reads one turn and proposes the facts worth remembering from it, and the judge
+says which of them are kept.
 
-It is reached through Hermes's auxiliary client, as the build's own task, so a profile routes it with an
-`auxiliary.custom_build_extraction` block. Every failure is raised with its catalog code, and with a
-message that holds nothing that was sent and nothing the provider answered: a caller records the code.
-Whether a proposed fact is kept, and what it rests on, is the judge's and the caller's.
+`propose` asks the model. It is reached through Hermes's auxiliary client, as the build's own task, so a
+profile routes it with an `auxiliary.custom_build_extraction` block. Every failure is raised with its
+catalog code, and with a message that holds nothing that was sent and nothing the provider answered.
+`remember` is a whole turn: what the model proposes, the judge's verdict on each fact, and the store
+function for the ones it keeps, with one event that sums the turn up.
 """
 
 import json
+import time
+from collections.abc import Callable
 from typing import ClassVar, Final, Protocol, cast
 
 import agent.auxiliary_client
 import openai
 
-from . import failures
+from . import failures, judge, project, store_queue, tool, write_path
 
 
 class _Ask(Protocol):
@@ -131,3 +135,174 @@ def propose(message: str, tool_results: list[str]) -> list[str]:
             raise Failed("the answer is not a list of facts")
         facts.append(fact.strip())
     return facts
+
+
+def results_of(messages: list[dict[str, object]] | None) -> list[str]:
+    """The text of each tool result of the turn `messages` ends with, in its order: the rows a tool
+    answered with after the last message of the user's. A result given as parts is the text of its text
+    parts, one to a line, and a result with no text is left out. None when `messages` is None or holds
+    no message of the user's, which leaves no saying which results are the turn's."""
+    rows = messages or []
+    last = max((place for place, row in enumerate(rows) if row.get("role") == "user"), default=None)
+    if last is None:
+        return []
+    results: list[str] = []
+    for row in rows[last + 1 :]:
+        content = row.get("content")
+        if row.get("role") != "tool":
+            continue
+        if isinstance(content, list):
+            # The casts: Hermes's rows are untyped, and `isinstance` says nothing of what a list or a
+            # part holds, which the loop checks.
+            parts = [cast(dict[str, object], part) for part in cast(list[object], content) if isinstance(part, dict)]
+            content = "\n".join(text for part in parts if isinstance(text := part.get("text"), str))
+        if isinstance(content, str) and content:
+            results.append(content)
+    return results
+
+
+def remember(
+    message: str,
+    messages: list[dict[str, object]] | None,
+    *,
+    session_id: str | None,
+    turn: int | None,
+    read_settings: failures.ReadSettings,
+    read_ollama_url: Callable[[], str],
+    read_judge: Callable[[], judge.At],
+) -> None:
+    """Propose facts from one finished turn and store the ones the judge keeps, as extracted facts of
+    the session's project, with `session_id` and `turn`, the turn they came from or None when it is not
+    known. The turn is the user's `message` and what `results_of` gives for `messages`: never a reply.
+
+    The store is opened first, and nothing is sent anywhere when it cannot be: `failures.connect`
+    records why. A model that fails is recorded as failed, as `extract.refused` or `extract.error`,
+    with no reason, and nothing more happens. Otherwise each proposed fact, redacted, in its order:
+    - one whose text a current fact of the project already holds is counted as held, and the judge is
+      not asked about it;
+    - the judge is asked, as `judge.keep` does, with `judge.DEADLINE` seconds for each request. One the
+      gate drops is counted as dropped, one no part of the turn states as unsupported;
+    - a kept one goes to `tool.store_extracted`, with the basis `user_stated` when the user's message
+      states it and `tool_observed` when a tool result does. It is counted as stored, as undecided when
+      the store function answers `store.gate_error`, or as failed for any other error, each of which
+      the store function has recorded.
+    A fact the judge cannot decide on is never stored and not kept to be tried again. When the judge
+    refuses the request as over its context, `judge.error` and `store.gate_error` are recorded as
+    failed, the fact is counted as undecided, and the next one is asked about. When the judge fails or
+    does not answer in time, `judge.error` or `judge.timeout` is recorded as failed, then
+    `store.gate_error` with that code as its reason, and that fact and every one after it is counted as
+    undecided without being asked about.
+
+    Last, `extract.turn` is recorded, as ok, or as empty when the model proposed nothing. Its detail
+    holds counts and sizes only: `chars`, the characters of the message and the results, and `results`,
+    how many; `proposed` and what became of them, `stored`, `held`, `dropped`, `unsupported`,
+    `undecided` and `failed`; `judge_requests`, the requests of the facts the judge decided on; and
+    `seconds`, from the call to the event. The connection is closed before returning.
+
+    Not caught: settings.Unusable from the three readers, what `project.current` raises, an ImportError
+    when Hermes's redactor cannot be imported, what `propose` and `tool.store_extracted` do not catch,
+    and what psycopg raises for a connection lost between two facts. A turn that crashes records no
+    `extract.turn`.
+    """
+    started = time.monotonic()
+    machine_name, database_url = read_settings()
+    url = read_ollama_url()
+    at = read_judge()
+    key = project.current()
+    opened = failures.connect(machine_name, database_url)
+    if opened[0] is None:
+        return
+    conn = opened[0]
+
+    def note(code: str, reason: str | None) -> None:
+        failures.record(
+            conn, code, "failed", source=machine_name, reason=reason, project=key, session_id=session_id, turn=turn
+        )
+
+    try:
+        results = results_of(messages)
+        proposed: list[str] = []
+        failed_as = ""
+        try:
+            proposed = propose(message, results)
+        except Refused:
+            failed_as = "extract.refused"
+        except Failed:
+            failed_as = "extract.error"
+        if failed_as:
+            note(failed_as, None)
+            return
+        counts = dict.fromkeys(("stored", "held", "dropped", "unsupported", "undecided", "failed", "judge_requests"), 0)
+        for place, text in enumerate(proposed):
+            body = failures.redact(text).strip()
+            if tool.holder(conn, body, key) is not None:
+                counts["held"] += 1
+                continue
+            verdict: judge.Verdict | None = None
+            down = ""
+            try:
+                verdict = judge.keep(
+                    body,
+                    message,
+                    results,
+                    write_path.GATE_QUESTION,
+                    write_path.SUPPORT_QUESTION,
+                    drop_score=write_path.GATE_DROP_SCORE,
+                    support_threshold=write_path.SUPPORT_THRESHOLD,
+                    part_chars=write_path.PART_CHARS,
+                    url=at.url,
+                    key=at.key,
+                    model=at.model,
+                    timeout=judge.DEADLINE,
+                )
+            # The judge's own failures, each before the one it is a kind of. Their messages hold nothing sent.
+            except judge.Refused:
+                # The request is this fact's own, so the judge is still there for the next one.
+                note("judge.error", "the judge refused the request as over its context")
+                note("store.gate_error", "the judge refused the request; the fact is dropped")
+            except judge.Timeout:
+                down = "judge.timeout"
+            except judge.Failed:
+                down = "judge.error"
+            if down:
+                note(down, None)
+                note("store.gate_error", f"{down}; the fact is dropped")
+                # A judge that is down is not asked about the rest of the turn, one failure after another.
+                counts["undecided"] += len(proposed) - place
+                break
+            if verdict is None:
+                counts["undecided"] += 1
+                continue
+            counts["judge_requests"] += verdict.requests
+            if 1 - verdict.worth >= write_path.GATE_DROP_SCORE:
+                counts["dropped"] += 1
+            elif not write_path.kept(verdict.worth, verdict.supported):
+                counts["unsupported"] += 1
+            else:
+                basis = "user_stated" if verdict.stated_by == judge.MESSAGE_LABEL else "tool_observed"
+                fact = store_queue.Waiting(
+                    body, basis, key, machine_name, session_id, store_queue.EXTRACTED, source_turn=turn
+                )
+                answer = tool.store_extracted(conn, fact, url, at)
+                if "stored" in answer:
+                    counts["stored"] += 1
+                else:
+                    counts["undecided" if answer.get("error") == "store.gate_error" else "failed"] += 1
+        failures.record(
+            conn,
+            "extract.turn",
+            "ok" if proposed else "empty",
+            source=machine_name,
+            project=key,
+            session_id=session_id,
+            turn=turn,
+            detail={
+                "chars": len(message) + sum(len(result) for result in results),
+                "results": len(results),
+                "proposed": len(proposed),
+                **counts,
+                "seconds": round(time.monotonic() - started, 3),
+            },
+        )
+    finally:
+        conn.close()

@@ -29,6 +29,9 @@ QUERY_CHARS: Final = 1200
 # How long each connect to the Ollama and each read from it may take; the tool runs inside the turn. It
 # does not bound a request as a whole, nor the three a fact takes: `embedding.embed` says what is left.
 EMBED_SECONDS: Final = 5.0
+# Seconds for a fact the extraction model proposed: it is stored after the reply is shown, where a slow
+# embedding holds up no turn.
+EXTRACT_EMBED_SECONDS: Final = 30.0
 # The reason a fact is retired for when its entry is removed from built-in memory.
 RETIRED_AS: Final = "removed from built-in memory"
 # Who wrote a fact the agent stores or built-in memory mirrors: someone, on purpose.
@@ -148,11 +151,13 @@ def _attempt(
     *,
     waiting: bool = False,
     replaces: str | None = None,
+    timeout: float = EMBED_SECONDS,
 ) -> Mapping[str, object]:
     """Embed `fact` and store it: what `_store` answers, or `{"error": code}` after recording why the
-    fact could not be embedded, as `store_fact` says. `waiting` and `replaces` are `_store`'s."""
+    fact could not be embedded, as `store_fact` says. `waiting` and `replaces` are `_store`'s, and
+    `timeout` the seconds each request to the Ollama is given."""
     try:
-        vector, build = embedding.for_store(conn, url, fact.body[:EMBED_CHARS], timeout=EMBED_SECONDS)
+        vector, build = embedding.for_store(conn, url, fact.body[:EMBED_CHARS], timeout=timeout)
     # The messages of both hold a build's name at most: nothing of the fact, and no address.
     except embedding.Unavailable as exc:
         return _failed(conn, "embed.unavailable", str(exc), fact.machine_name, fact.project, fact.session_id)
@@ -164,6 +169,19 @@ def _attempt(
         # Lost while the store was asked which build it holds, so the event has no connection either.
         return _failed(None, "db.unreachable", None, fact.machine_name, fact.project, fact.session_id)
     return _store(conn, fact, str(vector), build, at, waiting=waiting, replaces=replaces)
+
+
+def store_extracted(
+    conn: psycopg.Connection[TupleRow], fact: store_queue.Waiting, url: str, at: judge.At
+) -> Mapping[str, object]:
+    """Store one fact the extraction model proposed and the judge kept, through `conn`, which stays open.
+
+    What `store_fact` answers once a fact's text is accepted, with the same events recorded, but with
+    EXTRACT_EMBED_SECONDS for each request to the Ollama: `{"stored": id}`, with `"superseded": id`
+    beside it when it replaced a stored fact, or `{"error": code}`, with `"queued": true or false` beside
+    `store.gate_error`. Not caught: what `store_fact` does not catch of the store's and the queue's errors.
+    """
+    return _attempt(conn, fact, url, at, timeout=EXTRACT_EMBED_SECONDS)
 
 
 def mirror(
@@ -214,7 +232,7 @@ def mirror(
     try:
         replaces = None
         if action == "replace" and previous:
-            replaces = _held(conn, failures.redact(previous).strip(), None)
+            replaces = holder(conn, failures.redact(previous).strip(), None)
         fact = store_queue.Waiting(body, "user_stated", None, machine_name, session_id, ORIGIN, source_turn=turn)
         _attempt(conn, fact, url, at, replaces=replaces)
     finally:
@@ -385,7 +403,7 @@ def _store(
         # login without the grant. psycopg's message can quote the row, so only the SQL state is kept.
         return _failed(conn, "db.query", f"SQL state {exc.sqlstate}", fact.machine_name, fact.project, fact.session_id)
     except psycopg.errors.UniqueViolation as exc:
-        held = _held(conn, fact.body, fact.project)
+        held = holder(conn, fact.body, fact.project)
         if held is None:
             raise
         failures.record(
@@ -424,8 +442,9 @@ def _store(
     return {"error": "store.gate_error", "queued": bool(why)}
 
 
-def _held(conn: psycopg.Connection[TupleRow], body: str, key: str | None) -> str | None:
-    """The id of the oldest current fact of exactly `key`'s project with `body`'s text, case and spacing aside."""
+def holder(conn: psycopg.Connection[TupleRow], body: str, key: str | None) -> str | None:
+    """The id of the oldest current fact of exactly `key`'s project with `body`'s text, case and spacing
+    aside, or None when no current fact holds it. Raises what psycopg raises."""
     row = (
         conn.execute(_HELD_IN_NO_PROJECT, (body,)) if key is None else conn.execute(_HELD_IN_PROJECT, (key, body))
     ).fetchone()
@@ -478,7 +497,7 @@ def _write(
     having replaced it, or the store hid it. Nothing is written then.
     """
     row = (fact.body, fact.basis, fact.project, fact.machine_name, fact.session_id, fact.origin, fact.source_turn)
-    held = _held(conn, fact.body, fact.project)
+    held = holder(conn, fact.body, fact.project)
     if held is not None:
         if fact.origin == store_queue.EXPLICIT:
             with conn.transaction():

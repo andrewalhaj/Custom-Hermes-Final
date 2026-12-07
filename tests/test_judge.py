@@ -426,7 +426,7 @@ def test_no_part_is_asked_about_for_a_fact_the_gate_drops(judge, worth, requests
 
 def test_a_turn_with_nothing_said_and_nothing_shown_supports_nothing(judge):
     judge.scores = {ASKED_WORTH: 0.9}
-    assert keep(judge, message="", results=("",)) == (0.9, 0.0)
+    assert keep(judge, message="", results=("",)) == (0.9, 0.0, None, 1)
     assert asked(judge) == [(["worth_keeping"], None)]
 
 

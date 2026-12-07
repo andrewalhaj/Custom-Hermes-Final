@@ -43,6 +43,7 @@ CATALOG: Final[dict[str, str]] = {
     "store.gate_error": "The judge failed during a write; the fact is queued, or dropped when the judge refuses the request",
     "extract.error": "The extraction model failed or answered something other than a list of facts",
     "extract.refused": "The extraction model's provider refused the account: logged out, billing, or forbidden",
+    "extract.turn": "Not a failure: a turn went through extraction; detail holds its counts and sizes, never content",
     "digest.error": "The digest model failed or answered something other than a digest",
     "digest.refused": "The digest model's provider refused the account: logged out, billing, or forbidden",
     "digest.dropped": "Not a failure: a session's digest was not stored, because the judge did not keep it, or a later or concurrent digest of the session is live",

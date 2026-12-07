@@ -39,6 +39,18 @@ class Question(TypedDict):
     false: str
 
 
+class Verdict(NamedTuple):
+    """What the judge says of a fact proposed from one turn: the probability that it is worth keeping;
+    the highest probability, of the parts asked about, that a part of the turn states it; which part
+    reached the threshold it was asked against, MESSAGE_LABEL or RESULT_LABEL, or None when none did;
+    and the requests it took."""
+
+    worth: float
+    supported: float
+    stated_by: str | None
+    requests: int
+
+
 class Timeout(Exception):
     """The judge did not answer in time. `code` is the catalog code."""
 
@@ -158,9 +170,10 @@ def keep(
     key: str,
     model: str,
     timeout: float,
-) -> tuple[float, float]:
+) -> Verdict:
     """The judge's two probabilities about a fact proposed from one turn: that it is worth keeping, and
-    that one part of the turn supports it, which is the highest any part was given.
+    that one part of the turn supports it, which is the highest any part was given; with the kind of
+    part that reached `support_threshold`, the user's message or a tool result, and the requests made.
 
     `worth_keeping` is asked first, as worded, in a request whose state is the fact alone, as `fact`.
     `supports` is then asked once for each part of the turn, in a request of its own whose state is the
@@ -185,9 +198,9 @@ def keep(
         }
     }
     (worth,) = _probabilities(url, state, gate, key, model, timeout)
-    supported = 0.0
+    supported, requests = 0.0, 1
     if 1 - worth >= drop_score:
-        return worth, supported
+        return Verdict(worth, supported, None, requests)
     criteria = {"true": supports["true"], "false": supports["false"]}
     for label, part in ((MESSAGE_LABEL, message), *((RESULT_LABEL, result) for result in tool_results)):
         text = failures.redact(part)
@@ -202,10 +215,10 @@ def keep(
             (answer,) = _probabilities(
                 url, {**state, "part": text[at : at + part_chars]}, question, key, model, timeout
             )
-            supported = max(supported, answer)
+            supported, requests = max(supported, answer), requests + 1
             if supported >= support_threshold:
-                return worth, supported
-    return worth, supported
+                return Verdict(worth, supported, label, requests)
+    return Verdict(worth, supported, None, requests)
 
 
 def _probabilities(
