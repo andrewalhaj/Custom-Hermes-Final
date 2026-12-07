@@ -7,12 +7,32 @@ Whether a proposed fact is kept, and what it rests on, is the judge's and the ca
 """
 
 import json
-from typing import ClassVar, Final, cast
+from typing import ClassVar, Final, Protocol, cast
 
+import agent.auxiliary_client
 import openai
-from agent.auxiliary_client import call_llm, extract_content_or_reasoning
 
 from . import failures
+
+
+class _Ask(Protocol):
+    """What this module uses of Hermes's `call_llm`: the provider's answer to `messages`, sent as the
+    auxiliary task `task`, with the route that answered put into `route_info`."""
+
+    def __call__(self, *, task: str, messages: list[dict[str, str]], route_info: dict[str, str]) -> object: ...
+
+
+class _Text(Protocol):
+    """What this module uses of Hermes's `extract_content_or_reasoning`: the text of an answer."""
+
+    def __call__(self, response: object) -> str: ...
+
+
+# The casts: Hermes gives neither function hints the checker can read in full, a bare `list` in one and
+# no hint on the answer in the other, and each is called here as its Protocol says. Read from the
+# module's own names, since an import of a partly typed name is itself an error to the checker.
+_call_llm: Final = cast(_Ask, vars(agent.auxiliary_client)["call_llm"])
+_text_of: Final = cast(_Text, vars(agent.auxiliary_client)["extract_content_or_reasoning"])
 
 TASK: Final = "custom_build_extraction"
 DISPLAY_NAME: Final = "Custom build: fact extraction"
@@ -73,7 +93,7 @@ def propose(message: str, tool_results: list[str]) -> list[str]:
     response: object = None
     failed = ""
     try:
-        response = call_llm(task=TASK, messages=messages, route_info=route)
+        response = _call_llm(task=TASK, messages=messages, route_info=route)
     # What the call is known to raise. A provider with an OpenAI-compatible endpoint: the SDK's errors,
     # and the JSON error of an answer that is not JSON. Hermes itself, and the provider the task goes
     # to by default: RuntimeError and its own kinds of it, with the provider's status as `status_code`
@@ -94,7 +114,7 @@ def propose(message: str, tool_results: list[str]) -> list[str]:
         if failure.startswith(("auth error", "payment error")):
             raise Refused("the provider refused the account, and another provider's answer was discarded")
         raise Failed("the answer came from another provider and was discarded")
-    text = extract_content_or_reasoning(response).strip()
+    text = _text_of(response).strip()
     if text.startswith("```"):
         text = text.strip("`").removeprefix("json")
     proposed: object = None
