@@ -204,13 +204,13 @@ NEAR = {0: 1, 1: 0.1}  # cosine 0.995 with a vector along axis 0 alone
 FAR = {0: 1, 1: 0.5}  # cosine 0.894 with it: somewhat close
 
 
-def older(db, body=FACT, *, project=None, weights=None):
+def older(db, body=FACT, *, project=None, weights=None, origin="explicit"):
     """A fact the store already holds, written as the machine's own, with a vector along axis 0; its id."""
     with psycopg.connect(db["owner"], autocommit=True) as owner:
         return owner.execute(
-            "insert into memory.facts (body, basis, project, source, embedding, embedding_model)"
-            " values (%s, 'user_stated', %s, %s, %s, %s) returning id::text",
-            (body, project, AGENT, str(point(weights or {0: 1})), BUILD),
+            "insert into memory.facts (body, basis, project, source, origin, embedding, embedding_model)"
+            " values (%s, 'user_stated', %s, %s, %s, %s, %s) returning id::text",
+            (body, project, AGENT, origin, str(point(weights or {0: 1})), BUILD),
         ).fetchone()[0]
 
 
@@ -332,7 +332,8 @@ def test_a_fact_the_judge_could_not_decide_on_is_queued_and_not_stored(
     assert store(db, {"fact": NEWER, "basis": "tool_observed"}) == {"error": "store.gate_error", "queued": True}
     assert [body for body, *_ in facts(db)] == [FACT] and replaced(db) == {}
     ((_, waiting, tries),) = queue.waiting()
-    assert waiting._replace(queued_at=None) == queue.Waiting(NEWER, "tool_observed", None, AGENT, "s1") and tries == 1
+    asked = queue.Waiting(NEWER, "tool_observed", None, AGENT, "s1", origin="explicit")
+    assert waiting._replace(queued_at=None) == asked and tries == 1
     # The judge's own failure first, so that it is on record whatever the queue then does.
     assert [(level, line["code"], line["result"], line["reason"]) for level, line in lines()] == [
         ("WARNING", code, "failed", None),
@@ -569,6 +570,55 @@ def test_a_fact_that_waits_for_the_judge_keeps_its_turn_and_is_stored_with_it(db
         read_judge=lambda: JUDGE["at"],
     )
     assert queue.waiting() == [] and written(db)[-1] == ("explicit", 5)
+
+
+# An extracted fact, and the fact stored on purpose it must never replace. Nothing but the retry of the
+# queue stores an extracted fact yet, so each of these waits there first.
+
+EXTRACTED = queue.Waiting(NEWER, "tool_observed", None, AGENT, "s0", origin="extracted")
+CLOSE = pytest.mark.parametrize("weights", [NEAR, FAR], ids=["very close and short", "the judge would say it replaces"])
+
+
+def test_a_fact_is_stored_as_what_wrote_it(db):
+    queue.add(EXTRACTED)
+    retry(db)
+    assert written(db) == [("extracted", None)] and waits() == []
+
+
+@CLOSE
+def test_an_extracted_fact_never_supersedes_one_stored_on_purpose_and_the_judge_is_not_asked(
+    db, model, judged, weights
+):
+    older(db)
+    model.vectors[NEWER] = point(weights)
+    judged.scores = {SAME: 0.9, REPLACES: 0.9}
+    queue.add(EXTRACTED)
+    retry(db)
+    # Stored beside it: both are current, each saying who wrote it.
+    assert replaced(db) == {} and [body for body, *_ in facts(db)] == [FACT, NEWER]
+    assert written(db) == [("explicit", None), ("extracted", None)]
+    assert judged.sent == [] and waits() == []
+
+
+@CLOSE
+def test_an_extracted_fact_supersedes_an_extracted_one_as_any_fact_does(db, model, judged, weights):
+    old = older(db, origin="extracted")
+    model.vectors[NEWER] = point(weights)
+    judged.scores = {SAME: 0.9, REPLACES: 0.9}
+    queue.add(EXTRACTED)
+    retry(db)
+    assert list(replaced(db)) == [old] and waits() == []
+    # The judge is asked where it was before: about the pair that is only somewhat close.
+    assert len(judged.sent) == (0 if weights is NEAR else 1)
+
+
+@CLOSE
+def test_a_fact_stored_on_purpose_supersedes_an_extracted_one(db, model, judged, weights):
+    old = older(db, origin="extracted")
+    model.vectors[NEWER] = point(weights)
+    judged.scores = {SAME: 0.9, REPLACES: 0.9}
+    answer = store(db, {"fact": NEWER, "basis": "tool_observed"})
+    assert answer["superseded"] == old and written(db) == [("extracted", None), ("explicit", None)]
 
 
 # What is refused: the model's misuse, or a text not worth keeping. No code, and nothing recorded.
@@ -1013,7 +1063,7 @@ def test_a_crash_in_the_tool_is_recorded_and_reaches_the_agent_as_a_tool_error_t
 
 # The retry of the queue when the provider starts in a primary session
 
-WAITING = queue.Waiting(NEWER, "tool_observed", None, AGENT, "s0")
+WAITING = queue.Waiting(NEWER, "tool_observed", None, AGENT, "s0", origin="explicit")
 LATER = WAITING._replace(body="The staging database is backed up at midnight.")
 
 
@@ -1500,7 +1550,7 @@ def test_an_added_entry_the_judge_cannot_decide_on_waits_in_the_queue(db, monkey
     model.vectors[ENTRY] = point(FAR)
     judged.answer = "error"
     memory(db, monkeypatch).on_memory_write("add", "memory", ENTRY)
-    assert waits() == [(queue.Waiting(ENTRY, "user_stated", None, AGENT, "s1"), 1)]
+    assert waits() == [(queue.Waiting(ENTRY, "user_stated", None, AGENT, "s1", origin="explicit"), 1)]
     assert [body for body, *_ in facts(db)] == [FACT]
     assert events(db) == [(AGENT, "judge.error", "failed", "s1"), (AGENT, "store.gate_error", "failed", "s1")]
 
