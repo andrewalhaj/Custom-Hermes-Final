@@ -75,8 +75,9 @@ class Model:
         self.server.server_close()
 
 
-def route(home, model, *, fallback=None):
-    """Write a Hermes home whose extraction task goes to `model`, and from there to `fallback`."""
+def route(home, model, *, fallback=None, kind="custom", main=None):
+    """Write a Hermes home whose extraction task goes to `model`, and from there to `fallback`, a
+    provider of `kind`. `main` is the server the agent's own model is on."""
     lines = [
         "auxiliary:",
         "  transient_retries: 0",  # one request for each call, so that a failing case is not asked three times
@@ -90,11 +91,13 @@ def route(home, model, *, fallback=None):
     if fallback:
         lines += [
             "    fallback_chain:",
-            "      - provider: custom",
+            f"      - provider: {kind}",
             f"        base_url: {fallback.url}",
             "        model: another",
             "        api_key: not-a-key",
         ]
+    if main:
+        lines += ["model:", "  provider: custom", f"  base_url: {main.url}", "  default: main", "  api_key: not-a-key"]
     home.mkdir(parents=True, exist_ok=True)
     (home / "config.yaml").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
@@ -168,6 +171,7 @@ def test_a_provider_that_refuses_the_account_is_told_apart(model, status):
     with pytest.raises(extraction.Refused) as error:
         extraction.propose(SAID, [SHOWN])
     assert refused_or_failed(error) == "extract.refused"
+    assert len(model.sent) == 1
 
 
 @pytest.mark.parametrize("status", [400, 429, 500])
@@ -176,6 +180,7 @@ def test_any_other_refusal_of_the_request_is_a_failure(model, status):
     with pytest.raises(extraction.Failed) as error:
         extraction.propose(SAID, [SHOWN])
     assert refused_or_failed(error) == "extract.error" and not isinstance(error.value, extraction.Refused)
+    assert len(model.sent) == 1
 
 
 @pytest.mark.parametrize("answer", ["not json", "no choices", "slow"])
@@ -210,24 +215,57 @@ def test_an_answer_that_is_not_a_list_of_facts_is_a_failure_and_not_an_empty_lis
     with pytest.raises(extraction.Failed) as error:
         extraction.propose(SAID, [SHOWN])
     assert refused_or_failed(error) == "extract.error"
+    assert len(model.sent) == 1
 
 
 @pytest.mark.parametrize(
     ("status", "error", "code"),
-    # Hermes v0.23.1 goes on to a task's next provider after a server error or a payment error. After a
-    # 401 or a 403 it does not go on to one of the same kind, and raises the refusal itself.
-    [(500, extraction.Failed, "extract.error"), (402, extraction.Refused, "extract.refused")],
-    ids=["after a failure", "after a refused payment"],
+    # Hermes v0.23.1 goes on to a task's next provider after a server error or a payment error, and after
+    # a 401 only to a provider of another kind: after one of the same kind it raises the refusal itself.
+    [
+        (500, extraction.Failed, "extract.error"),
+        (402, extraction.Refused, "extract.refused"),
+        (401, extraction.Refused, "extract.refused"),
+    ],
+    ids=["after a failure", "after a refused payment", "after a refused sign-in"],
 )
 def test_an_answer_hermes_took_from_another_provider_is_discarded(models, tmp_path, status, error, code):
     first, second = models
-    route(tmp_path / "hermes-home", first, fallback=second)
+    route(tmp_path / "hermes-home", first, fallback=second, kind="ollama")
     first.status = status
     with pytest.raises(error) as raised:
         extraction.propose(SAID, [SHOWN])
     assert refused_or_failed(raised) == code
     # The other provider did answer, with facts: they are what is thrown away.
     assert len(first.sent) == 1 and len(second.sent) == 1
+
+
+def test_an_answer_from_the_agents_own_model_is_discarded_too(models, tmp_path):
+    # With no next provider of the task's own, Hermes goes on to the provider the agent itself talks to.
+    first, second = models
+    route(tmp_path / "hermes-home", first, main=second)
+    first.status = 500
+    with pytest.raises(extraction.Failed) as error:
+        extraction.propose(SAID, [SHOWN])
+    assert refused_or_failed(error) == "extract.error" and len(first.sent) == 1 and len(second.sent) == 1
+
+
+def test_the_default_route_without_its_provider_is_a_failure_and_sends_the_turn_nowhere(models, tmp_path):
+    # A host on the task's default route where the subscription's provider plugin is not installed, which
+    # is how the tests run: the agent's own model is there to fall back on, and is not asked.
+    first, second = models
+    route(tmp_path / "hermes-home", first, main=second)
+    config = tmp_path / "hermes-home" / "config.yaml"
+    text = config.read_text(encoding="utf-8")
+    custom = f"    provider: custom\n    base_url: {first.url}\n    model: stand-in\n    api_key: not-a-key\n"
+    assert custom in text
+    config.write_text(
+        text.replace(custom, "".join(f"    {name}: {value}\n" for name, value in extraction.DEFAULTS.items())),
+        encoding="utf-8",
+    )
+    with pytest.raises(extraction.Failed) as error:
+        extraction.propose(SAID, [SHOWN])
+    assert refused_or_failed(error) == "extract.error" and first.sent == [] and second.sent == []
 
 
 def test_the_task_carries_the_route_the_first_deployment_uses():

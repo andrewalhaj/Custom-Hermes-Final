@@ -60,27 +60,30 @@ def propose(message: str, tool_results: list[str]) -> list[str]:
     client, as the task TASK, with the time the task's configuration gives it.
 
     Raises Refused when the provider refuses the account, with the status 401, 402 or 403, or when
-    Hermes answered from another provider after what it calls an auth error or a payment error. Raises Failed when the call fails in any
-    other way Hermes or a provider raises by one of the types named below, when Hermes answered from
-    another provider at all, whose answer is discarded, and when the answer is not a JSON array of
-    texts that each say something. Not caught: any other error from the call, and an ImportError when
-    Hermes's redactor cannot be imported, before anything is sent.
+    Hermes answered from another provider after what it calls an auth error or a payment error. Raises
+    Failed when the call fails in any other way Hermes or a provider raises by one of the types named
+    below, when Hermes answered from another provider at all, whose answer is discarded, and when the
+    answer is not a JSON array of texts that each say something; an array inside a Markdown code fence
+    is read. Not caught: any other error from the call, and an ImportError when Hermes's redactor
+    cannot be imported, before anything is sent.
     """
     turn = {"user": failures.redact(message), "tool_results": [failures.redact(result) for result in tool_results]}
     messages = [{"role": "system", "content": PROMPT}, {"role": "user", "content": json.dumps(turn)}]
     route: dict[str, str] = {}
     response: object = None
-    failed, refused = False, False
+    failed = ""
     try:
         response = call_llm(task=TASK, messages=messages, route_info=route)
     # What the call is known to raise. A provider with an OpenAI-compatible endpoint: the SDK's errors,
     # and the JSON error of an answer that is not JSON. Hermes itself, and the provider the task goes
     # to by default: RuntimeError and its own kinds of it, with the provider's status as `status_code`
-    # where it has one, and TimeoutError. Each is noted here and raised below, outside the handler:
-    # the error quotes what was sent and answered, and one raised in here would carry it as its context.
+    # where it has one, and TimeoutError. RuntimeError is as narrow as their errors go, so a fault of
+    # Hermes's own that it raises as one is recorded as a failed extraction too, and not as a crash.
+    # Each is noted here and raised below, outside the handler: the error quotes what was sent and
+    # answered, and one raised in here would carry it as its context.
     except (openai.APIError, RuntimeError, TimeoutError, json.JSONDecodeError) as error:
-        failed, refused = True, getattr(error, "status_code", None) in _REFUSED
-    if refused:
+        failed = "extract.refused" if getattr(error, "status_code", None) in _REFUSED else "extract.error"
+    if failed == "extract.refused":
         raise Refused("the provider refused the account")
     if failed:
         raise Failed("the extraction model did not answer the request")
@@ -98,7 +101,7 @@ def propose(message: str, tool_results: list[str]) -> list[str]:
     try:
         proposed = json.loads(text)
     except json.JSONDecodeError:
-        failed = True
+        failed = "extract.error"
     if failed or not isinstance(proposed, list):
         raise Failed("the answer is not a list of facts")
     facts: list[str] = []
