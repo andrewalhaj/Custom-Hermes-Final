@@ -18,7 +18,7 @@ import psycopg
 from agent.memory_provider import MemoryProvider
 from psycopg.rows import TupleRow
 
-from . import failures, judge, recall, settings, tool
+from . import extraction, failures, judge, recall, settings, tool
 
 # Supabase API key formats (ARCHITECTURE.md section 7; rule L4).
 REDACTION_PATTERNS: Final = (r"sb_secret_[A-Za-z0-9_-]{20,}", r"sb_publishable_[A-Za-z0-9_-]{20,}")
@@ -190,6 +190,10 @@ class RegisterContext(Protocol):
 
     def register_memory_provider(self, provider: MemoryProvider) -> None: ...
 
+    def register_auxiliary_task(
+        self, key: str, *, display_name: str, description: str, defaults: dict[str, object] | None = None
+    ) -> object: ...
+
     def register_cli_command(
         self,
         name: str,
@@ -202,6 +206,14 @@ class RegisterContext(Protocol):
 def register(ctx: RegisterContext) -> None:
     """Called by Hermes on each load of the plugin."""
     ctx.register_redaction_patterns(REDACTION_PATTERNS)
+    # On both loads: without its task, Hermes would route a turn by its own "auto", to whatever provider
+    # it finds, and the provider load must not depend on the ordinary one having happened.
+    ctx.register_auxiliary_task(
+        extraction.TASK,
+        display_name=extraction.DISPLAY_NAME,
+        description=extraction.DESCRIPTION,
+        defaults=extraction.DEFAULTS,
+    )
     # Only the provider load's context has no `state`. Looked for on the class: reading it from the
     # ordinary load's context would build the plugin's state store as a side effect.
     if not hasattr(type(ctx), "state"):
