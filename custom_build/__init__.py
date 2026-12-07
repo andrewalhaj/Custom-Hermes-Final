@@ -146,6 +146,9 @@ class CustomBuildProvider(MemoryProvider):
         """The number of the oldest kept turn that started with `message`, or None when none did. That
         turn and those kept before it are let go: Hermes hands turns over in the order they ended, so
         an older one still kept was never handed over."""
+        # Run on Hermes's worker while the agent's thread may start a turn and trim the list. A trim
+        # between the match and the delete lets go of one turn more, which then has no number: a turn
+        # can lose its number that way, and never gets another's.
         for place, (number, started) in enumerate(self._started):
             if started == message:
                 del self._started[: place + 1]

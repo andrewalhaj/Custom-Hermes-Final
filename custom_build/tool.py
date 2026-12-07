@@ -151,13 +151,15 @@ def _attempt(
     *,
     waiting: bool = False,
     replaces: str | None = None,
-    timeout: float = EMBED_SECONDS,
+    timeout: float | None = None,
 ) -> Mapping[str, object]:
     """Embed `fact` and store it: what `_store` answers, or `{"error": code}` after recording why the
     fact could not be embedded, as `store_fact` says. `waiting` and `replaces` are `_store`'s, and
-    `timeout` the seconds each request to the Ollama is given."""
+    `timeout` the seconds each request to the Ollama is given, EMBED_SECONDS when None."""
     try:
-        vector, build = embedding.for_store(conn, url, fact.body[:EMBED_CHARS], timeout=timeout)
+        vector, build = embedding.for_store(
+            conn, url, fact.body[:EMBED_CHARS], timeout=EMBED_SECONDS if timeout is None else timeout
+        )
     # The messages of both hold a build's name at most: nothing of the fact, and no address.
     except embedding.Unavailable as exc:
         return _failed(conn, "embed.unavailable", str(exc), fact.machine_name, fact.project, fact.session_id)
