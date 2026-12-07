@@ -334,7 +334,27 @@ def asked(judge):
 
 def test_a_fact_gets_its_worth_and_the_support_of_its_best_part(judge):
     judge.scores = {ASKED_WORTH: 0.9, IN_SAID: 0.2, IN_SHOWN: 0.8}
-    assert keep(judge) == (0.9, 0.8)
+    assert keep(judge)[:2] == (0.9, 0.8)
+
+
+def test_the_part_that_states_a_fact_is_named_and_the_requests_are_counted(judge):
+    judge.scores = {ASKED_WORTH: 0.9, IN_SHOWN: 0.8}
+    verdict = keep(judge)
+    # The gate, the message, which does not state it, and the tool result, which does.
+    assert (verdict.worth, verdict.supported, verdict.stated_by, verdict.requests) == (0.9, 0.8, client.RESULT_LABEL, 3)
+
+
+def test_the_users_message_is_named_when_it_states_the_fact_and_nothing_after_it_is_asked(judge):
+    judge.scores = {ASKED_WORTH: 0.9, IN_SAID: 0.8, IN_SHOWN: 0.9}
+    verdict = keep(judge)
+    assert (verdict.supported, verdict.stated_by, verdict.requests) == (0.8, client.MESSAGE_LABEL, 2)
+
+
+@pytest.mark.parametrize(("worth", "requests"), [(0.9, 3), (0.3, 1)], ids=["no part states it", "the gate drops it"])
+def test_no_part_is_named_for_a_fact_that_is_not_supported(judge, worth, requests):
+    judge.scores = {ASKED_WORTH: worth}
+    verdict = keep(judge)
+    assert (verdict.stated_by, verdict.requests) == (None, requests)
 
 
 def test_the_gate_is_asked_about_the_fact_alone_and_each_part_is_the_state_of_a_request_of_its_own(judge):
@@ -379,19 +399,19 @@ PIECES = ["m" * 20, "a" * 30, "b" * 30, "c" * 10]
 
 
 def test_a_long_part_is_asked_about_in_pieces_each_in_a_request_of_its_own(judge):
-    assert keep(judge, **SMALL) == (0.5, 0.5)
+    assert keep(judge, **SMALL)[:2] == (0.5, 0.5)
     assert asked(judge) == [(["worth_keeping"], None), *((["supports"], piece) for piece in PIECES)]
 
 
 def test_the_asking_stops_at_the_first_part_that_supports_the_fact(judge):
     judge.scores = {"aaa": 0.75}
-    assert keep(judge, **SMALL) == (0.5, 0.75)
+    assert keep(judge, **SMALL)[:2] == (0.5, 0.75)
     assert [part for _, part in asked(judge)] == [None, "m" * 20, "a" * 30]
 
 
 def test_a_later_part_can_be_the_one_that_supports_the_fact(judge):
     judge.scores = {"ccc": 0.9}
-    assert keep(judge, **SMALL) == (0.5, 0.9)
+    assert keep(judge, **SMALL)[:2] == (0.5, 0.9)
     assert len(judge.sent) == 5
 
 
@@ -400,7 +420,7 @@ def test_a_later_part_can_be_the_one_that_supports_the_fact(judge):
 )
 def test_no_part_is_asked_about_for_a_fact_the_gate_drops(judge, worth, requests, supported):
     judge.scores = {ASKED_WORTH: worth}
-    assert keep(judge, **SMALL) == (worth, supported)
+    assert keep(judge, **SMALL)[:2] == (worth, supported)
     assert len(judge.sent) == requests
 
 
