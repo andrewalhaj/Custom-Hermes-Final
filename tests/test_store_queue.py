@@ -14,6 +14,7 @@ FACT = queue.Waiting(
     project=None,
     machine_name="host-a",
     session_id="s1",
+    origin="explicit",
 )
 OTHER = FACT._replace(body="Andrew takes his coffee without sugar.", project="a" * 64, session_id=None)
 
@@ -62,6 +63,25 @@ def test_a_fact_queued_before_the_queue_kept_a_turn_waits_with_none():
     with queue._open() as db, db:
         db.execute("insert into queued (fact, attempts) values (?, 1)", (json.dumps(row),))
     assert queue.waiting()[0][1].source_turn is None
+
+
+def test_a_fact_waits_with_who_wrote_it():
+    queue.add(FACT._replace(origin="extracted"))
+    assert queue.waiting()[0][1].origin == "extracted"
+
+
+def test_a_fact_queued_before_the_queue_kept_an_origin_waits_as_one_stored_on_purpose():
+    # Only the tool and the mirror of built-in memory queued a fact then, and both store on purpose.
+    row = {name: value for name, value in FACT._asdict().items() if name != "origin"}
+    with queue._open() as db, db:
+        db.execute("insert into queued (fact, attempts) values (?, 1)", (json.dumps(row),))
+    assert queue.waiting()[0][1].origin == "explicit"
+
+
+def test_a_fact_cannot_be_made_without_saying_who_wrote_it():
+    # Left out, it would have to default to something, and the store trusts a fact stored on purpose most.
+    with pytest.raises(TypeError, match="origin"):
+        queue.Waiting("The staging database runs Postgres 17.", "tool_observed", None, "host-a", "s1")
 
 
 def test_facts_wait_in_the_order_they_were_added():
