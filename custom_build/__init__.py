@@ -11,6 +11,7 @@ jobs run under.
 
 import argparse
 import json
+import threading
 from collections.abc import Callable, Iterable
 from typing import Final, Protocol
 
@@ -70,6 +71,9 @@ class CustomBuildProvider(MemoryProvider):
         # Hermes hands a finished turn over later, on a background worker, when the next may have
         # started: the turns that started are kept with their messages, the newest _KEPT_TURNS of them.
         self._started: list[tuple[int, str]] = []
+        # Held for each read and change of them: the agent's thread starts a turn while Hermes's worker
+        # numbers an earlier one.
+        self._starts = threading.Lock()
         # Only a primary session writes what it learns; set when the session starts.
         self._primary = False
 
@@ -107,15 +111,17 @@ class CustomBuildProvider(MemoryProvider):
         # compression among them, comes during a turn whose later facts are still that turn's.
         if reset:
             self._turn = None
-            self._started.clear()
+            with self._starts:
+                self._started.clear()
 
     @failures.boundary(_read_settings)
     def on_turn_start(self, turn_number: int, message: str, **kwargs: object) -> None:
         """Keep the number of the user turn Hermes starts, for the facts stored in it, and its message,
         for the facts extracted from it once it has ended."""
         self._turn = turn_number
-        self._started.append((turn_number, message))
-        del self._started[:-_KEPT_TURNS]
+        with self._starts:
+            self._started.append((turn_number, message))
+            del self._started[:-_KEPT_TURNS]
 
     @failures.boundary(_read_settings)
     def sync_turn(
@@ -146,13 +152,11 @@ class CustomBuildProvider(MemoryProvider):
         """The number of the oldest kept turn that started with `message`, or None when none did. That
         turn and those kept before it are let go: Hermes hands turns over in the order they ended, so
         an older one still kept was never handed over."""
-        # Run on Hermes's worker while the agent's thread may start a turn and trim the list. A trim
-        # between the match and the delete lets go of one turn more, which then has no number: a turn
-        # can lose its number that way, and never gets another's.
-        for place, (number, started) in enumerate(self._started):
-            if started == message:
-                del self._started[: place + 1]
-                return number
+        with self._starts:
+            for place, (number, started) in enumerate(self._started):
+                if started == message:
+                    del self._started[: place + 1]
+                    return number
         return None
 
     @failures.boundary(_read_settings)

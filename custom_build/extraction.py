@@ -140,8 +140,8 @@ def propose(message: str, tool_results: list[str]) -> list[str]:
 def results_of(messages: list[dict[str, object]] | None) -> list[str]:
     """The text of each tool result of the turn `messages` ends with, in its order: the rows a tool
     answered with after the last message of the user's. A result given as parts is the text of its text
-    parts, one to a line, and a result with no text is left out. None when `messages` is None or holds
-    no message of the user's, which leaves no saying which results are the turn's."""
+    parts, one to a line, and a result with no text is left out. An empty list when `messages` is None
+    or holds no message of the user's, which leaves no saying which results are the turn's."""
     rows = messages or []
     last = max((place for place, row in enumerate(rows) if row.get("role") == "user"), default=None)
     if last is None:
@@ -186,8 +186,10 @@ def remember(
       states it and `tool_observed` when a tool result does. It is counted as stored, as undecided when
       the store function answers `store.gate_error`, or as failed for any other error, each of which
       the store function has recorded.
-    A fact the judge cannot decide on is never stored and not kept to be tried again. When the judge
-    refuses the request as over its context, `judge.error` and `store.gate_error` are recorded as
+    A fact the judge cannot decide on at the gate or the support check is never stored and not kept to
+    be tried again; the one the store function answers `store.gate_error` for, the judge having failed
+    on whether it replaces a stored fact, waits in `store_queue` unless the answer says otherwise, and
+    the facts after it are still asked about. When the judge refuses the request as over its context, `judge.error` and `store.gate_error` are recorded as
     failed, the fact is counted as undecided, and the next one is asked about. When the judge fails or
     does not answer in time, `judge.error` or `judge.timeout` is recorded as failed, then
     `store.gate_error` with that code as its reason, and that fact and every one after it is counted as
