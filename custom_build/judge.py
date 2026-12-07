@@ -18,6 +18,9 @@ URL: Final = "https://api.typesafe.ai"
 DEADLINE: Final = 2.0
 # The judge's name for a request over one of its context limits, in the body of its refusal.
 _OVER_CONTEXT: Final = "max_tokens_exceeded"
+# What a part of a turn is called in the support check's question.
+MESSAGE_LABEL: Final = "The user's message"
+RESULT_LABEL: Final = "A tool result"
 
 
 class At(NamedTuple):
@@ -139,6 +142,77 @@ def supersede(
     state = {"stored": failures.redact(stored), "new": failures.redact(new)}
     same, replaces = _probabilities(url, state, questions, key, model, timeout)
     return same, replaces
+
+
+def keep(
+    fact: str,
+    message: str,
+    tool_results: list[str],
+    worth_keeping: Question,
+    supports: Question,
+    *,
+    drop_score: float,
+    support_threshold: float,
+    part_chars: int,
+    request_chars: int,
+    url: str,
+    key: str,
+    model: str,
+    timeout: float,
+) -> tuple[float, float]:
+    """The judge's two probabilities about a fact proposed from one turn: that it is worth keeping, and
+    that one part of the turn supports it, which is the highest any part was given.
+
+    The fact is the state of every request, as `fact`. `worth_keeping` is asked once, as worded, in the
+    first request. `supports` is asked once for each part of the turn, with MESSAGE_LABEL or RESULT_LABEL
+    in place of `{label}` in its instructions and the part's text in place of `{text}`: `message`, then
+    each of `tool_results`, an empty one left out. A part longer than `part_chars` characters is asked
+    about in pieces of that size, and the parts in one request hold at most `request_chars`, over as
+    many requests as that takes. The fact and each part go through the forced redaction first, before
+    a part is cut.
+
+    The asking stops with the first request in which a part reaches `support_threshold`, and after the
+    first request when 1 minus the fact's worth is at `drop_score` or higher, so the support is then
+    that of the parts asked about so far. A turn with no part supports nothing: 0.0.
+
+    Raises what `relevance` raises, for any of the requests, and gives no probabilities then.
+    """
+    _check(url)
+    criteria = {"true": supports["true"], "false": supports["false"]}
+    texts = [(MESSAGE_LABEL, failures.redact(message))]
+    texts += [(RESULT_LABEL, failures.redact(result)) for result in tool_results]
+    # The gate's question opens the first request; `held` is the text the request being filled holds.
+    requests: list[dict[str, object]] = [
+        {
+            "worth_keeping": {
+                "type": "noul",
+                "instructions": worth_keeping["instructions"],
+                "criteria": {"true": worth_keeping["true"], "false": worth_keeping["false"]},
+            }
+        }
+    ]
+    held = 0
+    pieces = [(label, text[at : at + part_chars]) for label, text in texts for at in range(0, len(text), part_chars)]
+    for place, (label, piece) in enumerate(pieces):
+        if held and held + len(piece) > request_chars:
+            requests.append({})
+            held = 0
+        held += len(piece)
+        requests[-1][f"s{place}"] = {
+            "type": "noul",
+            "instructions": supports["instructions"].replace("{label}", label).replace("{text}", piece),
+            "criteria": criteria,
+        }
+    state = {"fact": failures.redact(fact)}
+    worth, supported = 0.0, 0.0
+    for number, questions in enumerate(requests):
+        answers = _probabilities(url, state, questions, key, model, timeout)
+        if number == 0:
+            worth, answers = answers[0], answers[1:]
+        supported = max([supported, *answers])
+        if supported >= support_threshold or 1 - worth >= drop_score:
+            break
+    return worth, supported
 
 
 def _probabilities(
