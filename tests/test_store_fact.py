@@ -621,6 +621,71 @@ def test_a_fact_stored_on_purpose_supersedes_an_extracted_one(db, model, judged,
     assert answer["superseded"] == old and written(db) == [("extracted", None), ("explicit", None)]
 
 
+# A text an extracted fact already holds, stored on purpose: the deliberate fact takes the extracted one's
+# place, where it would otherwise stay a fact a model read out of a turn, which rule 5 does not protect.
+
+
+def test_a_fact_stored_on_purpose_supersedes_the_extracted_fact_that_holds_its_text(db, model, judged, lines):
+    old = older(db, origin="extracted")
+    answer = store(db, {"fact": "  the STAGING   database runs\npostgres 17. ", "basis": "user_stated"}, turn=4)
+    assert answer == {"stored": answer["stored"], "superseded": old} and answer["stored"] != old
+    assert replaced(db) == {old: answer["stored"]}
+    # The row extraction wrote stays, marked; the one current fact of the text is the deliberate one.
+    assert written(db) == [("extracted", None), ("explicit", 4)]
+    assert judged.sent == [] and lines() == []
+
+
+def test_a_mirrored_entry_supersedes_the_extracted_fact_that_holds_its_text(db, monkeypatch):
+    old = older(db, ENTRY, origin="extracted")
+    memory(db, monkeypatch).on_memory_write("add", "user", ENTRY)
+    assert list(replaced(db)) == [old] and written(db) == [("extracted", None), ("explicit", None)]
+
+
+def test_a_replaced_entry_whose_new_text_an_extracted_fact_holds_supersedes_that_fact_and_the_old_entrys(
+    db, monkeypatch, model
+):
+    was = older(db, ENTRY)
+    held = older(db, EDITED, origin="extracted", weights={1: 1})
+    memory(db, monkeypatch).on_memory_write("replace", "memory", EDITED, metadata={"previous_content": ENTRY})
+    # Both are replaced by the one new row: no fact stored on purpose is left pointing at an extracted one.
+    new = set(replaced(db).values())
+    assert set(replaced(db)) == {was, held} and len(new) == 1 and not new & {was, held}
+    assert written(db) == [("explicit", None), ("extracted", None), ("explicit", None)]
+
+
+def test_a_queued_fact_stored_on_purpose_takes_the_place_of_an_extracted_one_stored_while_it_waited(db):
+    # The same text, so there is no place beside it: the rule that a retried fact replaces nothing stored
+    # since it was queued is for a fact close in meaning, which can be stored beside the later one.
+    queue.add(WAITING)
+    old = older(db, NEWER, origin="extracted")
+    retry(db)
+    assert list(replaced(db)) == [old] and waits() == []
+    assert written(db) == [("extracted", None), ("explicit", None)]
+
+
+def test_nothing_is_written_over_an_extracted_fact_that_is_no_longer_current(db):
+    old, other = older(db, origin="extracted"), older(db, NEWER, weights={3: 1})
+    with psycopg.connect(db["owner"], autocommit=True) as owner:
+        owner.execute("update memory.facts set superseded_by = %s where id = %s", (other, old))
+    row = (FACT, "user_stated", None, AGENT, "s1", "explicit", None, str(point({0: 1})), BUILD)
+    with psycopg.connect(db["agent"], autocommit=True) as conn:
+        assert conn.execute(tool._OVER_EXTRACTED, (old, "extracted", *row)).fetchone() is None
+    assert replaced(db) == {old: other} and len(facts(db)) == 2
+
+
+@pytest.mark.parametrize("stored_as", ["explicit", "extracted"])
+def test_an_extracted_fact_whose_text_is_already_held_is_not_stored_again(db, stored_as):
+    older(db, NEWER, origin=stored_as)
+    queue.add(EXTRACTED)
+    retry(db)
+    assert replaced(db) == {} and written(db) == [(stored_as, None)] and waits() == []
+
+
+def test_a_fact_stored_on_purpose_whose_text_one_stored_on_purpose_holds_is_still_not_stored_again(db):
+    old = older(db)
+    assert store(db) == {"stored": old} and replaced(db) == {} and written(db) == [("explicit", None)]
+
+
 # What is refused: the model's misuse, or a text not worth keeping. No code, and nothing recorded.
 
 

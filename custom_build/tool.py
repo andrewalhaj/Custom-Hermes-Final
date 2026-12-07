@@ -326,6 +326,23 @@ limit 1
 """
 _HELD_IN_PROJECT: Final = _HELD.format(project="project = %s")
 _HELD_IN_NO_PROJECT: Final = _HELD.format(project="project is null")
+# One statement: the fact that holds the text is marked, when it is a current extracted one, as superseded
+# by a row that the same statement then writes. The store has one current fact of a text, so the new row
+# cannot be written while the old one is current, and the old one cannot point at a row that is not
+# there: the mark is read before the insert, and the pointer is checked when the statement ends. Marks
+# and writes nothing for a fact that is not extracted, or no longer current.
+_OVER_EXTRACTED: Final = r"""
+with fresh as (select gen_random_uuid() as id),
+marked as (
+  update memory.facts set superseded_by = (select id from fresh)
+  where id = %s and origin = %s and superseded_by is null and retired_at is null
+  returning id
+)
+insert into memory.facts
+  (id, body, basis, project, source, session_id, origin, source_turn, embedding, embedding_model)
+select (select id from fresh), %s, %s, %s, %s, %s, %s, %s, %s, %s from marked
+returning id::text
+"""
 
 
 def _store(
@@ -429,7 +446,10 @@ def _write(
     project's current facts:
 
     - one holds the same text, case and spacing aside: nothing is written, and the answer is
-      `{"stored": id}` with that fact's id;
+      `{"stored": id}` with that fact's id. But when the new fact was stored on purpose and the one that
+      holds the text is the extraction model's, the new fact is written and that one marked as
+      superseded by it, in one statement, so that what the agent stored on purpose is not left as a fact
+      a model read out of a turn: `{"stored": id, "superseded": id}`;
     - the new fact replaces the nearest in meaning, as `_replaced` decides, which may ask the judge: the
       new fact is written and the nearest is marked as superseded by it, both or neither, in one
       transaction, and the answer is `{"stored": id, "superseded": id}`;
@@ -439,12 +459,17 @@ def _write(
     then the later statement, the judge is not asked, and the new fact is written beside it. Nor does a
     fact the extraction model proposed replace one stored on purpose, however close: the judge is not
     asked about that pair either, and the new fact is written beside the stored one. A fact stored on
-    purpose replaces an extracted one as it replaces any other.
+    purpose replaces an extracted one as it replaces any other. Neither holds for the one case above
+    in which a text a fact already holds is written: a fact stored on purpose takes the place of the
+    extracted fact that holds its text whenever that one was stored, since the store has no place
+    beside it for a second current fact of the text.
 
     `replaces` is the id of a current fact the caller knows the new one replaces. The nearest fact is then
     not looked for and the judge is not asked: the new fact is written and that one marked, as above.
     When a current fact already holds the text, that fact is the one `replaces` is marked as superseded
-    by, and the answer is `{"stored": id, "superseded": id}`, unless it is `replaces` itself.
+    by, and the answer is `{"stored": id, "superseded": id}`, unless it is `replaces` itself. When the
+    new fact took an extracted one's place, as above, `replaces` is marked as superseded by the new row
+    too, in the same transaction, and the answer names the extracted fact.
 
     The judge is asked before the transaction opens, so the store waits on nothing while it answers. Two
     calls at the same moment do not see each other's fact; the store's unique index over a project's
@@ -452,8 +477,16 @@ def _write(
     and RuntimeError when the nearest fact could not be marked: it is no longer current, another call
     having replaced it, or the store hid it. Nothing is written then.
     """
+    row = (fact.body, fact.basis, fact.project, fact.machine_name, fact.session_id, fact.origin, fact.source_turn)
     held = _held(conn, fact.body, fact.project)
     if held is not None:
+        if fact.origin == store_queue.EXPLICIT:
+            with conn.transaction():
+                over = conn.execute(_OVER_EXTRACTED, (held, store_queue.EXTRACTED, *row, vector, build)).fetchone()
+                if over is not None:
+                    if replaces is not None and replaces != held:
+                        _mark(conn, replaces, over[0])
+                    return {"stored": over[0], "superseded": held}
         if replaces is None or replaces == held:
             return {"stored": held}
         _mark(conn, replaces, held)
@@ -473,27 +506,17 @@ def _write(
             if not protected and not _stored_since(conn, nearest_id, fact.queued_at):
                 old = _replaced(nearest_id, nearest_body, similarity, fact.body, at)
     with conn.transaction():
-        row = conn.execute(
+        written = conn.execute(
             # The origin is the fact's own, not left to the column's default: the default is the most
             # trusted origin.
             "insert into memory.facts"
             " (body, basis, project, source, session_id, origin, source_turn, embedding, embedding_model)"
             " values (%s, %s, %s, %s, %s, %s, %s, %s, %s) returning id::text",
-            (
-                fact.body,
-                fact.basis,
-                fact.project,
-                fact.machine_name,
-                fact.session_id,
-                fact.origin,
-                fact.source_turn,
-                vector,
-                build,
-            ),
+            (*row, vector, build),
         ).fetchone()
-        if row is None:
+        if written is None:
             raise RuntimeError("the insert returned no row")
-        stored: str = row[0]
+        stored: str = written[0]
         if old is None:
             return {"stored": stored}
         _mark(conn, old, stored)
