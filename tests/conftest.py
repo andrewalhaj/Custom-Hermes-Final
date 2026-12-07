@@ -207,7 +207,7 @@ class Judge:
 
     def __init__(self):
         self.answer = "scores"
-        self.scores = {}  # the probability this server gives a question whose instructions hold a text
+        self.scores = {}  # the probability this server gives a question when its instructions, or the state's `part`, hold a text
         self.redirect = None  # (status, another server's address), to answer a request with a redirect
         self.sent = []  # (path, the body, the Authorization header) of each request
         outer = self
@@ -238,7 +238,12 @@ class Judge:
                     return None
 
                 def score(question):
-                    held = [value for text, value in outer.scores.items() if text in question["instructions"]]
+                    part = body["state"].get("part", "")
+                    held = [
+                        value
+                        for text, value in outer.scores.items()
+                        if text in question["instructions"] or text in part
+                    ]
                     return held[0] if held else 0.5
 
                 nouls = {name: {"type": "noul", "noul": score(asked)} for name, asked in body["questions"].items()}

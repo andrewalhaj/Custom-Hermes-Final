@@ -299,7 +299,7 @@ WORTH: client.Question = {
     "false": "It is true only for this moment.",
 }
 SUPPORTS: client.Question = {
-    "instructions": "Does this part of the turn that `fact` was taken from state what `fact` says? {label}: {text}",
+    "instructions": "`part` is {label} from the turn that `fact` was taken from. Does `part` state what `fact` says?",
     "true": "It says it outright.",
     "false": "It does not say it.",
 }
@@ -309,7 +309,7 @@ SHOWN = "PostgreSQL 17.2 on x86_64-pc-linux-gnu"
 ASKED_WORTH, IN_SAID, IN_SHOWN = "worth remembering", "new major version", "PostgreSQL 17.2"
 
 
-def keep(judge, *, fact=FACT, message=SAID, results=(SHOWN,), part_chars=30000, request_chars=60000, timeout=2.0):
+def keep(judge, *, fact=FACT, message=SAID, results=(SHOWN,), part_chars=30000, timeout=2.0):
     return client.keep(
         fact,
         message,
@@ -319,7 +319,6 @@ def keep(judge, *, fact=FACT, message=SAID, results=(SHOWN,), part_chars=30000, 
         drop_score=0.70,
         support_threshold=0.75,
         part_chars=part_chars,
-        request_chars=request_chars,
         url=judge.url,
         key=KEY,
         model=MODEL,
@@ -328,8 +327,9 @@ def keep(judge, *, fact=FACT, message=SAID, results=(SHOWN,), part_chars=30000, 
 
 
 def asked(judge):
-    """The names of the questions in each request the judge was sent, in order."""
-    return [list(body["questions"]) for _, body, _ in judge.sent]
+    """What each request the judge was sent asks, and about what: its questions' names, and the part in
+    its state, None for a request about the fact alone."""
+    return [(list(body["questions"]), body["state"].get("part")) for _, body, _ in judge.sent]
 
 
 def test_a_fact_gets_its_worth_and_the_support_of_its_best_part(judge):
@@ -337,73 +337,77 @@ def test_a_fact_gets_its_worth_and_the_support_of_its_best_part(judge):
     assert keep(judge) == (0.9, 0.8)
 
 
-def test_one_request_carries_the_fact_as_state_and_a_question_for_each_part(judge):
+def test_the_gate_is_asked_about_the_fact_alone_and_each_part_is_the_state_of_a_request_of_its_own(judge):
     keep(judge)
-    ((path, body, authorization),) = judge.sent
-    assert path == "/v1/systemone" and authorization == f"Bearer {KEY}" and body["model"] == MODEL
-    assert body["state"] == {"fact": FACT}
+    assert all((path, key) == ("/v1/systemone", f"Bearer {KEY}") for path, _, key in judge.sent)
     criteria = {"true": SUPPORTS["true"], "false": SUPPORTS["false"]}
-    assert body["questions"] == {
-        "worth_keeping": {
-            "type": "noul",
-            "instructions": WORTH["instructions"],
-            "criteria": {"true": WORTH["true"], "false": WORTH["false"]},
+
+    def supports(label):
+        instructions = SUPPORTS["instructions"].replace("{label}", label)
+        return {"supports": {"type": "noul", "instructions": instructions, "criteria": criteria}}
+
+    assert [body for _, body, _ in judge.sent] == [
+        {
+            "model": MODEL,
+            "state": {"fact": FACT},
+            "questions": {
+                "worth_keeping": {
+                    "type": "noul",
+                    "instructions": WORTH["instructions"],
+                    "criteria": {"true": WORTH["true"], "false": WORTH["false"]},
+                }
+            },
         },
-        "s0": {
-            "type": "noul",
-            "instructions": SUPPORTS["instructions"].replace("{label}", "The user's message").replace("{text}", SAID),
-            "criteria": criteria,
-        },
-        "s1": {
-            "type": "noul",
-            "instructions": SUPPORTS["instructions"].replace("{label}", "A tool result").replace("{text}", SHOWN),
-            "criteria": criteria,
-        },
-    }
-
-
-# Twenty characters said, and a tool result of seventy: with parts of thirty and requests of sixty, the
-# result is asked about in three pieces, and the first request has no room for the second of them.
-LONG = "a" * 30 + "b" * 30 + "c" * 10
-SMALL = {"message": "m" * 20, "results": (LONG,), "part_chars": 30, "request_chars": 60}
-
-
-def test_a_long_part_is_asked_about_in_pieces_over_as_many_requests_as_they_take(judge):
-    assert keep(judge, **SMALL) == (0.5, 0.5)
-    assert asked(judge) == [["worth_keeping", "s0", "s1"], ["s2", "s3"]]
-    pieces = [
-        question["instructions"].rsplit(": ", 1)[1]
-        for _, body, _ in judge.sent
-        for name, question in body["questions"].items()
-        if name != "worth_keeping"
+        {"model": MODEL, "state": {"fact": FACT, "part": SAID}, "questions": supports("the user's message")},
+        {"model": MODEL, "state": {"fact": FACT, "part": SHOWN}, "questions": supports("a tool result")},
     ]
-    assert pieces == ["m" * 20, "a" * 30, "b" * 30, "c" * 10]
-    assert all(body["state"] == {"fact": FACT} for _, body, _ in judge.sent)
 
 
-def test_the_asking_stops_at_the_first_request_in_which_a_part_supports_the_fact(judge):
+def test_no_question_holds_a_part_of_the_turn(judge):
+    # A tool result is text from outside, and inside a question it could pass for the question.
+    keep(judge)
+    questions = json.dumps([body["questions"] for _, body, _ in judge.sent])
+    assert SAID not in questions and SHOWN not in questions
+    assert [body["state"].get("part") for _, body, _ in judge.sent] == [None, SAID, SHOWN]
+
+
+# Twenty characters said, and a tool result of seventy: with parts of thirty, the result is asked about
+# in three pieces.
+LONG = "a" * 30 + "b" * 30 + "c" * 10
+SMALL = {"message": "m" * 20, "results": (LONG,), "part_chars": 30}
+PIECES = ["m" * 20, "a" * 30, "b" * 30, "c" * 10]
+
+
+def test_a_long_part_is_asked_about_in_pieces_each_in_a_request_of_its_own(judge):
+    assert keep(judge, **SMALL) == (0.5, 0.5)
+    assert asked(judge) == [(["worth_keeping"], None), *((["supports"], piece) for piece in PIECES)]
+
+
+def test_the_asking_stops_at_the_first_part_that_supports_the_fact(judge):
     judge.scores = {"aaa": 0.75}
     assert keep(judge, **SMALL) == (0.5, 0.75)
-    assert asked(judge) == [["worth_keeping", "s0", "s1"]]
+    assert [part for _, part in asked(judge)] == [None, "m" * 20, "a" * 30]
 
 
-def test_a_part_in_a_later_request_can_be_the_one_that_supports_the_fact(judge):
+def test_a_later_part_can_be_the_one_that_supports_the_fact(judge):
     judge.scores = {"ccc": 0.9}
     assert keep(judge, **SMALL) == (0.5, 0.9)
-    assert len(judge.sent) == 2
+    assert len(judge.sent) == 5
 
 
-@pytest.mark.parametrize(("worth", "requests"), [(0.3, 1), (0.31, 2)], ids=["at the drop score", "just under it"])
-def test_the_asking_stops_after_the_first_request_when_the_gate_drops_the_fact(judge, worth, requests):
+@pytest.mark.parametrize(
+    ("worth", "requests", "supported"), [(0.3, 1, 0.0), (0.31, 5, 0.5)], ids=["at the drop score", "just under it"]
+)
+def test_no_part_is_asked_about_for_a_fact_the_gate_drops(judge, worth, requests, supported):
     judge.scores = {ASKED_WORTH: worth}
-    assert keep(judge, **SMALL) == (worth, 0.5)
+    assert keep(judge, **SMALL) == (worth, supported)
     assert len(judge.sent) == requests
 
 
 def test_a_turn_with_nothing_said_and_nothing_shown_supports_nothing(judge):
     judge.scores = {ASKED_WORTH: 0.9}
     assert keep(judge, message="", results=("",)) == (0.9, 0.0)
-    assert asked(judge) == [["worth_keeping"]]
+    assert asked(judge) == [(["worth_keeping"], None)]
 
 
 def test_a_key_in_the_fact_or_in_its_turn_does_not_leave_the_host_even_across_a_cut(judge):
@@ -468,7 +472,6 @@ def test_an_address_that_is_not_http_is_refused_before_a_fact_is_sent():
             drop_score=0.70,
             support_threshold=0.75,
             part_chars=30000,
-            request_chars=60000,
             url="file:///etc/hosts",
             key=KEY,
             model=MODEL,

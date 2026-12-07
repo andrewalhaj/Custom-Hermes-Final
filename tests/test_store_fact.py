@@ -619,10 +619,8 @@ ASKED = "[rerank.question]\ninstructions = 'Does {note} help?'\ncriteria.true = 
 RERANK = "[rerank]\nfloor = 0.25\n" + ASKED
 WORTH = "[gate.question]\ninstructions = 'Worth keeping?'\ncriteria.true = 'Yes.'\ncriteria.false = 'No.'\n"
 GATE = "[gate]\ndrop_score = 0.6\n" + WORTH
-PART = (
-    "[support.question]\ninstructions = 'Does {label} say it? {text}'\ncriteria.true = 'Yes.'\ncriteria.false = 'No.'\n"
-)
-SIZES = "part_chars = 100\nrequest_chars = 250\n"
+PART = "[support.question]\ninstructions = 'Does {label} say it?'\ncriteria.true = 'Yes.'\ncriteria.false = 'No.'\n"
+SIZES = "part_chars = 100\n"
 SUPPORT = "[support]\nthreshold = 0.8\n" + SIZES + PART
 # Everything before the gate, which a file must hold for its gate and its support check to be reached.
 BEFORE = FILTER + SUPERSEDE + RERANK
@@ -637,9 +635,9 @@ def test_the_filters_file_is_read_as_written(tmp_path):
     assert values.same_subject == {"instructions": "Same subject?", "true": "Yes.", "false": "No."}
     assert values.supersedes == {"instructions": "Replaces it?", "true": "Yes.", "false": "No."}
     assert (values.gate_drop_score, values.support_threshold) == (0.6, 0.8)
-    assert (values.part_chars, values.request_chars) == (100, 250)
+    assert values.part_chars == 100
     assert values.gate_question == {"instructions": "Worth keeping?", "true": "Yes.", "false": "No."}
-    assert values.support_question == {"instructions": "Does {label} say it? {text}", "true": "Yes.", "false": "No."}
+    assert values.support_question == {"instructions": "Does {label} say it?", "true": "Yes.", "false": "No."}
 
 
 @pytest.mark.parametrize(
@@ -710,22 +708,14 @@ def test_the_filters_file_is_read_as_written(tmp_path):
         BEFORE + GATE + "[support]\nthreshold = 0\n" + SIZES + PART,  # any answer would support a fact
         BEFORE + GATE + "[support]\nthreshold = 1.5\n" + SIZES + PART,
         BEFORE + GATE + "[support]\nthreshold = true\n" + SIZES + PART,
-        BEFORE + GATE + "[support]\nthreshold = 0.8\nrequest_chars = 250\n" + PART,  # no size for a part
-        BEFORE + GATE + "[support]\nthreshold = 0.8\npart_chars = 100\n" + PART,  # no size for a request
-        BEFORE + GATE + "[support]\nthreshold = 0.8\npart_chars = 0\nrequest_chars = 250\n" + PART,
-        BEFORE + GATE + "[support]\nthreshold = 0.8\npart_chars = 100.5\nrequest_chars = 250\n" + PART,
-        BEFORE + GATE + "[support]\nthreshold = 0.8\npart_chars = true\nrequest_chars = 250\n" + PART,
-        BEFORE
-        + GATE
-        + "[support]\nthreshold = 0.8\npart_chars = 100\nrequest_chars = 99\n"
-        + PART,  # a part would not fit
+        BEFORE + GATE + "[support]\nthreshold = 0.8\n" + PART,  # no size for a part
+        BEFORE + GATE + "[support]\nthreshold = 0.8\npart_chars = 0\n" + PART,
+        BEFORE + GATE + "[support]\nthreshold = 0.8\npart_chars = 100.5\n" + PART,
+        BEFORE + GATE + "[support]\nthreshold = 0.8\npart_chars = true\n" + PART,
         BEFORE + GATE + "[support]\nthreshold = 0.8\n" + SIZES,  # no question
-        BEFORE + GATE + SUPPORT.replace("{text}", "it"),  # no place for the part's text
         BEFORE + GATE + SUPPORT.replace("{label}", "it"),  # no place for what the part is
         BEFORE + GATE + SUPPORT.replace("criteria.false = 'No.'\n", ""),
         "support = 3\n" + BEFORE + GATE,
-        BEFORE + GATE + "[support]\nthreshold = 0.8\npart_chars = 100\nrequest_chars = 250.5\n" + PART,
-        BEFORE + GATE + "[support]\nthreshold = 0.8\npart_chars = 1\nrequest_chars = true\n" + PART,
     ],
 )
 def test_a_filters_file_that_would_switch_the_filter_off_or_break_it_does_not_load(tmp_path, text):
@@ -735,12 +725,11 @@ def test_a_filters_file_that_would_switch_the_filter_off_or_break_it_does_not_lo
 
 def test_the_gate_and_the_support_check_have_the_guides_values():
     assert (write_path.GATE_DROP_SCORE, write_path.SUPPORT_THRESHOLD) == (0.70, 0.75)
-    assert (write_path.PART_CHARS, write_path.REQUEST_CHARS) == (30000, 60000)
+    assert write_path.PART_CHARS == 30000
     assert "`fact`" in write_path.GATE_QUESTION["instructions"]
-    assert (
-        "{label}" in write_path.SUPPORT_QUESTION["instructions"]
-        and "{text}" in write_path.SUPPORT_QUESTION["instructions"]
-    )
+    # The part is named as the state's `part`, and its text has no place in the question.
+    asked = write_path.SUPPORT_QUESTION["instructions"]
+    assert "{label}" in asked and "`part`" in asked and "`fact`" in asked and "{text}" not in asked
 
 
 @pytest.mark.parametrize(
