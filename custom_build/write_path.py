@@ -125,7 +125,8 @@ def load(path: pathlib.Path) -> Values:
     gate = cast(dict[str, object], table) if isinstance(table, dict) else {}
     drop_score: object = gate.get("drop_score")
     # At 0 every fact would be dropped; at 1 only a fact the judge gives no worth at all, and above it none.
-    if not isinstance(drop_score, (int, float)) or isinstance(drop_score, bool) or not 0 < drop_score < 1:
+    # A TOML boolean is 0 or 1 to Python, which the range refuses.
+    if not isinstance(drop_score, (int, float)) or not 0 < drop_score < 1:
         raise ValueError("write_path.toml: gate.drop_score must be a number above 0 and under 1")
     table = config.get("support")
     support = cast(dict[str, object], table) if isinstance(table, dict) else {}
