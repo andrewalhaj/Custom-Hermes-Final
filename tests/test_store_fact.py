@@ -617,16 +617,29 @@ CLOSE = "[supersede]\nsimilarity = 0.9\nshort_chars = 200\n"
 SUPERSEDE = CLOSE + "ask_judge_from = 0.7\njudge_threshold = 0.6\n" + PAIR
 ASKED = "[rerank.question]\ninstructions = 'Does {note} help?'\ncriteria.true = 'It helps.'\ncriteria.false = 'It does not.'\n"
 RERANK = "[rerank]\nfloor = 0.25\n" + ASKED
+WORTH = "[gate.question]\ninstructions = 'Worth keeping?'\ncriteria.true = 'Yes.'\ncriteria.false = 'No.'\n"
+GATE = "[gate]\ndrop_score = 0.6\n" + WORTH
+PART = (
+    "[support.question]\ninstructions = 'Does {label} say it? {text}'\ncriteria.true = 'Yes.'\ncriteria.false = 'No.'\n"
+)
+SIZES = "part_chars = 100\nrequest_chars = 250\n"
+SUPPORT = "[support]\nthreshold = 0.8\n" + SIZES + PART
+# Everything before the gate, which a file must hold for its gate and its support check to be reached.
+BEFORE = FILTER + SUPERSEDE + RERANK
 
 
 def test_the_filters_file_is_read_as_written(tmp_path):
-    values = write_path.load(filter_file(tmp_path, FILTER + SUPERSEDE + RERANK))
+    values = write_path.load(filter_file(tmp_path, BEFORE + GATE + SUPPORT))
     assert values.min_length == 4 and [pattern.pattern for pattern in values.narration] == ["^let me"]
     assert (values.supersede_similarity, values.short_chars, values.rerank_floor) == (0.9, 200, 0.25)
     assert values.rerank_question == {"instructions": "Does {note} help?", "true": "It helps.", "false": "It does not."}
     assert (values.ask_judge_from, values.judge_threshold) == (0.7, 0.6)
     assert values.same_subject == {"instructions": "Same subject?", "true": "Yes.", "false": "No."}
     assert values.supersedes == {"instructions": "Replaces it?", "true": "Yes.", "false": "No."}
+    assert (values.gate_drop_score, values.support_threshold) == (0.6, 0.8)
+    assert (values.part_chars, values.request_chars) == (100, 250)
+    assert values.gate_question == {"instructions": "Worth keeping?", "true": "Yes.", "false": "No."}
+    assert values.support_question == {"instructions": "Does {label} say it? {text}", "true": "Yes.", "false": "No."}
 
 
 @pytest.mark.parametrize(
@@ -681,11 +694,62 @@ def test_the_filters_file_is_read_as_written(tmp_path):
         FILTER + SUPERSEDE + "[rerank]\nfloor = 0.25\n" + ASKED.replace("criteria.false = 'It does not.'\n", ""),
         FILTER + SUPERSEDE + "[rerank]\nfloor = 0.25\n" + ASKED.replace("'Does {note} help?'", "7"),
         FILTER + SUPERSEDE + "rerank = 3\n",
+        BEFORE,  # no gate and no support check
+        BEFORE + SUPPORT,  # no gate
+        BEFORE + WORTH + SUPPORT,  # no drop score
+        BEFORE + "[gate]\ndrop_score = 0.6\n" + SUPPORT,  # no question
+        BEFORE + "[gate]\ndrop_score = '0.6'\n" + WORTH + SUPPORT,
+        BEFORE + "[gate]\ndrop_score = true\n" + WORTH + SUPPORT,
+        BEFORE + "[gate]\ndrop_score = 0\n" + WORTH + SUPPORT,  # every fact would be dropped
+        BEFORE + "[gate]\ndrop_score = 1.5\n" + WORTH + SUPPORT,  # no fact would be dropped
+        BEFORE + GATE.replace("criteria.true = 'Yes.'\n", "") + SUPPORT,
+        "gate = 3\n" + BEFORE + SUPPORT,  # before the first table, where a line is the file's own
+        BEFORE + "[gate]\ndrop_score = 1\n" + WORTH + SUPPORT,  # only a fact of no worth at all would be dropped
+        BEFORE + GATE,  # no support check
+        BEFORE + GATE + "[support]\n" + SIZES + PART,  # no threshold
+        BEFORE + GATE + "[support]\nthreshold = 0\n" + SIZES + PART,  # any answer would support a fact
+        BEFORE + GATE + "[support]\nthreshold = 1.5\n" + SIZES + PART,
+        BEFORE + GATE + "[support]\nthreshold = true\n" + SIZES + PART,
+        BEFORE + GATE + "[support]\nthreshold = 0.8\nrequest_chars = 250\n" + PART,  # no size for a part
+        BEFORE + GATE + "[support]\nthreshold = 0.8\npart_chars = 100\n" + PART,  # no size for a request
+        BEFORE + GATE + "[support]\nthreshold = 0.8\npart_chars = 0\nrequest_chars = 250\n" + PART,
+        BEFORE + GATE + "[support]\nthreshold = 0.8\npart_chars = 100.5\nrequest_chars = 250\n" + PART,
+        BEFORE + GATE + "[support]\nthreshold = 0.8\npart_chars = true\nrequest_chars = 250\n" + PART,
+        BEFORE
+        + GATE
+        + "[support]\nthreshold = 0.8\npart_chars = 100\nrequest_chars = 99\n"
+        + PART,  # a part would not fit
+        BEFORE + GATE + "[support]\nthreshold = 0.8\n" + SIZES,  # no question
+        BEFORE + GATE + SUPPORT.replace("{text}", "it"),  # no place for the part's text
+        BEFORE + GATE + SUPPORT.replace("{label}", "it"),  # no place for what the part is
+        BEFORE + GATE + SUPPORT.replace("criteria.false = 'No.'\n", ""),
+        "support = 3\n" + BEFORE + GATE,
+        BEFORE + GATE + "[support]\nthreshold = 0.8\npart_chars = 100\nrequest_chars = 250.5\n" + PART,
+        BEFORE + GATE + "[support]\nthreshold = 0.8\npart_chars = 1\nrequest_chars = true\n" + PART,
     ],
 )
 def test_a_filters_file_that_would_switch_the_filter_off_or_break_it_does_not_load(tmp_path, text):
     with pytest.raises(ValueError, match="^write_path.toml: "):
         write_path.load(filter_file(tmp_path, text))
+
+
+def test_the_gate_and_the_support_check_have_the_guides_values():
+    assert (write_path.GATE_DROP_SCORE, write_path.SUPPORT_THRESHOLD) == (0.70, 0.75)
+    assert (write_path.PART_CHARS, write_path.REQUEST_CHARS) == (30000, 60000)
+    assert "`fact`" in write_path.GATE_QUESTION["instructions"]
+    assert (
+        "{label}" in write_path.SUPPORT_QUESTION["instructions"]
+        and "{text}" in write_path.SUPPORT_QUESTION["instructions"]
+    )
+
+
+@pytest.mark.parametrize(
+    ("worth", "supported", "kept"),
+    [(0.9, 0.9, True), (0.31, 0.75, True), (0.3, 0.9, False), (0.9, 0.74, False), (0.1, 0.1, False)],
+    ids=["worth keeping and supported", "just inside both", "at the drop score", "just under the support", "neither"],
+)
+def test_a_fact_is_kept_when_the_gate_does_not_drop_it_and_a_part_supports_it(worth, supported, kept):
+    assert write_path.kept(worth, supported) is kept
 
 
 # The failures the tool expects: answered with their code, recorded, and nothing stored.
