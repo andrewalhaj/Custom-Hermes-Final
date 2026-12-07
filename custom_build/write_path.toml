@@ -71,8 +71,8 @@ criteria.false = "It is true only for this moment or this task, such as a passin
 [support]
 threshold = 0.75
 # Characters. A part longer than this is asked about in pieces of that size, each in a request of its
-# own. The previous build measured its judge refusing one question from about 46,000 characters of dense
-# text.
+# own. The judge took a piece of this size as its state when it was measured; the previous build measured
+# its judge refusing about 46,000 characters of dense text in one question.
 # shortcut: sized for text of about 1.5 characters a token or more; denser text, such as CJK, can still put a piece over the judge's context, which drops that fact with judge.error. Lower part_chars if those events appear.
 part_chars = 30000
 
