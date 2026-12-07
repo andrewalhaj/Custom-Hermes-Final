@@ -58,7 +58,11 @@ print(json.dumps({
         "schemas": [schema["name"] for schema in provider.get_tool_schemas()],
     },
     "ordinary_provider_calls": ordinary_provider_calls,
-    "auxiliary_tasks": {task["key"]: task.get("defaults") for task in get_plugin_auxiliary_tasks()},
+    # Where each registered task goes: Hermes fills in the other keys of a route with its own defaults.
+    "auxiliary_tasks": {
+        task["key"]: {name: task["defaults"][name] for name in ("provider", "model")}
+        for task in get_plugin_auxiliary_tasks()
+    },
     "redacted": redact_sensitive_text(" ".join(sys.argv[2:])),
 }))
 """

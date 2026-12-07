@@ -214,8 +214,10 @@ def test_an_answer_that_is_not_a_list_of_facts_is_a_failure_and_not_an_empty_lis
 
 @pytest.mark.parametrize(
     ("status", "error", "code"),
-    [(500, extraction.Failed, "extract.error"), (401, extraction.Refused, "extract.refused")],
-    ids=["after a failure", "after a refused account"],
+    # Hermes v0.23.1 goes on to a task's next provider after a server error or a payment error. After a
+    # 401 or a 403 it does not go on to one of the same kind, and raises the refusal itself.
+    [(500, extraction.Failed, "extract.error"), (402, extraction.Refused, "extract.refused")],
+    ids=["after a failure", "after a refused payment"],
 )
 def test_an_answer_hermes_took_from_another_provider_is_discarded(models, tmp_path, status, error, code):
     first, second = models
