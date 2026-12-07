@@ -177,7 +177,6 @@ def keep(
 
     Raises what `relevance` raises, for any of the requests, and gives no probabilities then.
     """
-    _check(url)
     criteria = {"true": supports["true"], "false": supports["false"]}
     texts = [(MESSAGE_LABEL, failures.redact(message))]
     texts += [(RESULT_LABEL, failures.redact(result)) for result in tool_results]

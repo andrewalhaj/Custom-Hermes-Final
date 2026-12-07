@@ -57,7 +57,8 @@ def _question(table: object, name: str, *, holds: tuple[str, ...] = ()) -> judge
 
 def load(path: pathlib.Path) -> Values:
     """The values in the file at `path`: the minimum length, the narration patterns, what `[supersede]`
-    holds for a pair of facts, and the floor and the question of `[rerank]`.
+    holds for a pair of facts, the floor and the question of `[rerank]`, the drop score and the question
+    of `[gate]`, and the threshold, the two sizes and the question of `[support]`.
 
     Raises ValueError, with a message that begins "write_path.toml: " and says what is wrong, when
     `min_length` is not a whole number above 0, `narration` is not a list of at least one pattern,
@@ -67,7 +68,8 @@ def load(path: pathlib.Path) -> Values:
     at most 1, either question of `supersede.questions`, `same_subject` and `supersedes`, lacks its
     instructions or the text of a criterion, `rerank.floor` is not a number above 0 and at most 1,
     `rerank.question` lacks instructions with `{note}` in them or the text of either criterion,
-    `gate.drop_score` or `support.threshold` is not a number above 0 and at most 1, `gate.question` lacks
+    `gate.drop_score` is not a number above 0 and under 1, `support.threshold` is not a number above 0
+    and at most 1, `gate.question` lacks
     its instructions or the text of a criterion, `support.part_chars` is not a whole number above 0,
     `support.request_chars` is not a whole number of at least `support.part_chars`, or `support.question`
     lacks instructions with `{label}` and `{text}` in them or the text of either criterion. Not caught:
@@ -122,9 +124,9 @@ def load(path: pathlib.Path) -> Values:
     table = config.get("gate")
     gate = cast(dict[str, object], table) if isinstance(table, dict) else {}
     drop_score: object = gate.get("drop_score")
-    # At 0 every fact would be dropped, and no drop score is above 1.
-    if not isinstance(drop_score, (int, float)) or isinstance(drop_score, bool) or not 0 < drop_score <= 1:
-        raise ValueError("write_path.toml: gate.drop_score must be a number above 0 and at most 1")
+    # At 0 every fact would be dropped; at 1 only a fact the judge gives no worth at all, and above it none.
+    if not isinstance(drop_score, (int, float)) or isinstance(drop_score, bool) or not 0 < drop_score < 1:
+        raise ValueError("write_path.toml: gate.drop_score must be a number above 0 and under 1")
     table = config.get("support")
     support = cast(dict[str, object], table) if isinstance(table, dict) else {}
     supported: object = support.get("threshold")
