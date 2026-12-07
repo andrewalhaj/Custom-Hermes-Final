@@ -295,6 +295,42 @@ def test_a_kept_fact_the_store_function_cannot_store_is_recorded_by_it_and_count
     assert turns(host)[0][1]["failed"] == 1
 
 
+def test_a_kept_fact_the_judge_cannot_compare_with_a_stored_one_waits_in_the_queue_with_its_turn(
+    host, manager, ollama, monkeypatch
+):
+    from custom_build import judge as client
+
+    def down(*args, **kwargs):
+        raise client.Timeout("no answer")
+
+    # An extracted fact close enough to the new one that the store function asks the judge about the pair,
+    # which the stand-in judge cannot fail on alone: it answers the gate and the support check first.
+    older(host, "The staging database runs Postgres 16.", origin="extracted")
+    ollama.vectors[POSTGRES] = point({0: 1, 1: 0.6})
+    monkeypatch.setattr(client, "supersede", down)
+    manager.on_turn_start(3, SAID)
+    sync(manager)
+    assert [body for body, *_ in facts(host)] == ["The staging database runs Postgres 16."]
+    ((_, kept, _),) = queue.waiting()
+    assert (kept.body, kept.basis, kept.origin, kept.source_turn) == (POSTGRES, "tool_observed", "extracted", 3)
+    assert failed(host) == [
+        ("judge.timeout", "failed", None),
+        ("store.gate_error", "failed", "judge.timeout; the fact is queued for retry"),
+    ]
+    assert (turns(host)[0][1]["undecided"], turns(host)[0][1]["stored"]) == (1, 0)
+
+
+def test_a_turn_is_sent_nowhere_when_the_store_cannot_be_opened(host, model, judge, monkeypatch, caplog):
+    caplog.set_level(logging.DEBUG, logger=failures.__name__)
+    provider = primary()
+    away = psycopg.conninfo.make_conninfo(host["agent"], host="127.0.0.1", port=1)
+    monkeypatch.setattr(custom_build, "_read_settings", lambda: (AGENT, away))
+    provider.sync_turn(SAID, REPLY, session_id="s1", messages=turn())
+    assert model.sent == [] and judge.sent == []
+    codes = [json.loads(record.getMessage())["code"] for record in caplog.records if record.name == failures.__name__]
+    assert codes == ["db.unreachable", "events.write_failed"]
+
+
 # Which sessions
 
 
@@ -310,6 +346,7 @@ def test_a_session_that_is_not_primary_extracts_nothing(host, model, context):
 
 
 def primary():
+    """A provider started in a primary session, called as Hermes's worker calls it, without the wait."""
     provider = custom_build.CustomBuildProvider()
     provider.initialize("s1")
     return provider
@@ -348,6 +385,15 @@ def test_a_turn_that_was_never_extracted_does_not_give_its_number_to_a_later_one
     # Turn 3 was interrupted, and Hermes hands an interrupted turn to no provider: its number is let go.
     provider.sync_turn(SAID, REPLY, session_id="s1", messages=turn())
     assert [number for _, number in written(host)] == [4]
+
+
+def test_a_turn_handed_over_after_sixteen_later_ones_started_gets_no_turn(host):
+    provider = primary()
+    provider.on_turn_start(1, SAID)
+    for number in range(2, 18):
+        provider.on_turn_start(number, f"Message {number}.")
+    provider.sync_turn(SAID, REPLY, session_id="s1", messages=turn())
+    assert written(host) == [("extracted", None)]
 
 
 def test_a_reset_lets_go_of_the_turns_that_started_before_it(host):
