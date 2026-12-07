@@ -289,3 +289,181 @@ def test_an_address_that_is_not_http_is_refused_whatever_is_asked():
         client.relevance(MESSAGE, [], QUESTION, url="judge.example", key=KEY, model=MODEL, timeout=2)
     with pytest.raises(ValueError, match="not an http or https address"):
         client.supersede(STORED, NEW, SAME, REPLACES, url="judge.example", key=KEY, model=MODEL, timeout=2)
+
+
+# The gate and the support check on a fact the extraction model proposes
+
+WORTH: client.Question = {
+    "instructions": "Is `fact` worth remembering in a later session with this user?",
+    "true": "It states something lasting.",
+    "false": "It is true only for this moment.",
+}
+SUPPORTS: client.Question = {
+    "instructions": "Does this part of the turn that `fact` was taken from state what `fact` says? {label}: {text}",
+    "true": "It says it outright.",
+    "false": "It does not say it.",
+}
+FACT = "The staging database runs Postgres 17."
+SAID = "Staging is on the new major version since last week."
+SHOWN = "PostgreSQL 17.2 on x86_64-pc-linux-gnu"
+ASKED_WORTH, IN_SAID, IN_SHOWN = "worth remembering", "new major version", "PostgreSQL 17.2"
+
+
+def keep(judge, *, fact=FACT, message=SAID, results=(SHOWN,), part_chars=30000, request_chars=60000, timeout=2.0):
+    return client.keep(
+        fact,
+        message,
+        list(results),
+        WORTH,
+        SUPPORTS,
+        drop_score=0.70,
+        support_threshold=0.75,
+        part_chars=part_chars,
+        request_chars=request_chars,
+        url=judge.url,
+        key=KEY,
+        model=MODEL,
+        timeout=timeout,
+    )
+
+
+def asked(judge):
+    """The names of the questions in each request the judge was sent, in order."""
+    return [list(body["questions"]) for _, body, _ in judge.sent]
+
+
+def test_a_fact_gets_its_worth_and_the_support_of_its_best_part(judge):
+    judge.scores = {ASKED_WORTH: 0.9, IN_SAID: 0.2, IN_SHOWN: 0.8}
+    assert keep(judge) == (0.9, 0.8)
+
+
+def test_one_request_carries_the_fact_as_state_and_a_question_for_each_part(judge):
+    keep(judge)
+    ((path, body, authorization),) = judge.sent
+    assert path == "/v1/systemone" and authorization == f"Bearer {KEY}" and body["model"] == MODEL
+    assert body["state"] == {"fact": FACT}
+    criteria = {"true": SUPPORTS["true"], "false": SUPPORTS["false"]}
+    assert body["questions"] == {
+        "worth_keeping": {
+            "type": "noul",
+            "instructions": WORTH["instructions"],
+            "criteria": {"true": WORTH["true"], "false": WORTH["false"]},
+        },
+        "s0": {
+            "type": "noul",
+            "instructions": SUPPORTS["instructions"].replace("{label}", "The user's message").replace("{text}", SAID),
+            "criteria": criteria,
+        },
+        "s1": {
+            "type": "noul",
+            "instructions": SUPPORTS["instructions"].replace("{label}", "A tool result").replace("{text}", SHOWN),
+            "criteria": criteria,
+        },
+    }
+
+
+# Twenty characters said, and a tool result of seventy: with parts of thirty and requests of sixty, the
+# result is asked about in three pieces, and the first request has no room for the second of them.
+LONG = "a" * 30 + "b" * 30 + "c" * 10
+SMALL = {"message": "m" * 20, "results": (LONG,), "part_chars": 30, "request_chars": 60}
+
+
+def test_a_long_part_is_asked_about_in_pieces_over_as_many_requests_as_they_take(judge):
+    assert keep(judge, **SMALL) == (0.5, 0.5)
+    assert asked(judge) == [["worth_keeping", "s0", "s1"], ["s2", "s3"]]
+    pieces = [
+        question["instructions"].rsplit(": ", 1)[1]
+        for _, body, _ in judge.sent
+        for name, question in body["questions"].items()
+        if name != "worth_keeping"
+    ]
+    assert pieces == ["m" * 20, "a" * 30, "b" * 30, "c" * 10]
+    assert all(body["state"] == {"fact": FACT} for _, body, _ in judge.sent)
+
+
+def test_the_asking_stops_at_the_first_request_in_which_a_part_supports_the_fact(judge):
+    judge.scores = {"aaa": 0.75}
+    assert keep(judge, **SMALL) == (0.5, 0.75)
+    assert asked(judge) == [["worth_keeping", "s0", "s1"]]
+
+
+def test_a_part_in_a_later_request_can_be_the_one_that_supports_the_fact(judge):
+    judge.scores = {"ccc": 0.9}
+    assert keep(judge, **SMALL) == (0.5, 0.9)
+    assert len(judge.sent) == 2
+
+
+@pytest.mark.parametrize(("worth", "requests"), [(0.3, 1), (0.31, 2)], ids=["at the drop score", "just under it"])
+def test_the_asking_stops_after_the_first_request_when_the_gate_drops_the_fact(judge, worth, requests):
+    judge.scores = {ASKED_WORTH: worth}
+    assert keep(judge, **SMALL) == (worth, 0.5)
+    assert len(judge.sent) == requests
+
+
+def test_a_turn_with_nothing_said_and_nothing_shown_supports_nothing(judge):
+    judge.scores = {ASKED_WORTH: 0.9}
+    assert keep(judge, message="", results=("",)) == (0.9, 0.0)
+    assert asked(judge) == [["worth_keeping"]]
+
+
+def test_a_key_in_the_fact_or_in_its_turn_does_not_leave_the_host_even_across_a_cut(judge):
+    from agent.redact import register_redaction_patterns
+
+    import custom_build
+
+    register_redaction_patterns(custom_build.REDACTION_PATTERNS, source="plugin:custom_build")
+    fake = "sb_" + "secret_" + "N7UNd0UgjKTV-Uodkm0Hg0_xSvQ7d3m"
+    # The key in the result begins twenty characters in, so a cut at thirty made before the redaction
+    # would send it in two halves that no pattern knows.
+    keep(judge, fact=f"The key is {fake}", message=f"Use {fake} for it.", results=("x" * 20 + fake,), part_chars=30)
+    sent = json.dumps([body for _, body, _ in judge.sent])
+    assert fake not in sent and fake[:12] not in sent and fake[-12:] not in sent
+    assert "The key is " in sent and "Use " in sent
+
+
+@pytest.mark.parametrize(
+    ("answer", "error"),
+    [
+        ("too big", client.Refused),
+        ("error", client.Failed),
+        ("one answer too few", client.Failed),
+        ("slow", client.Timeout),
+    ],
+)
+def test_a_judge_that_fails_on_a_fact_raises_as_it_does_for_any_request(judge, answer, error):
+    judge.answer = answer
+    with pytest.raises(error):
+        keep(judge, timeout=0.3)
+
+
+def test_a_failure_in_a_later_request_raises_and_gives_no_probabilities(judge, monkeypatch):
+    answers = iter(["scores", "error"])
+    real = client._ask
+
+    def flaky(*args):
+        judge.answer = next(answers)
+        return real(*args)
+
+    monkeypatch.setattr(client, "_ask", flaky)
+    with pytest.raises(client.Failed):
+        keep(judge, **SMALL)
+    assert len(judge.sent) == 2
+
+
+def test_an_address_that_is_not_http_is_refused_before_a_fact_is_sent():
+    with pytest.raises(ValueError, match="not an http or https address"):
+        client.keep(
+            FACT,
+            SAID,
+            [SHOWN],
+            WORTH,
+            SUPPORTS,
+            drop_score=0.70,
+            support_threshold=0.75,
+            part_chars=30000,
+            request_chars=60000,
+            url="file:///etc/hosts",
+            key=KEY,
+            model=MODEL,
+            timeout=2.0,
+        )
