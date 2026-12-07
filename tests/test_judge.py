@@ -309,7 +309,7 @@ SHOWN = "PostgreSQL 17.2 on x86_64-pc-linux-gnu"
 ASKED_WORTH, IN_SAID, IN_SHOWN = "worth remembering", "new major version", "PostgreSQL 17.2"
 
 
-def keep(judge, *, fact=FACT, message=SAID, results=(SHOWN,), part_chars=30000, request_chars=60000, timeout=2.0):
+def keep(judge, *, fact=FACT, message=SAID, results=(SHOWN,), part_chars=30000, timeout=2.0):
     return client.keep(
         fact,
         message,
@@ -319,7 +319,6 @@ def keep(judge, *, fact=FACT, message=SAID, results=(SHOWN,), part_chars=30000, 
         drop_score=0.70,
         support_threshold=0.75,
         part_chars=part_chars,
-        request_chars=request_chars,
         url=judge.url,
         key=KEY,
         model=MODEL,
@@ -473,7 +472,6 @@ def test_an_address_that_is_not_http_is_refused_before_a_fact_is_sent():
             drop_score=0.70,
             support_threshold=0.75,
             part_chars=30000,
-            request_chars=60000,
             url="file:///etc/hosts",
             key=KEY,
             model=MODEL,

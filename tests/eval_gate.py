@@ -3,8 +3,8 @@
 Fourteen made-up cases, none from a real session: facts their turn supports and that are worth keeping,
 facts worth keeping that their turn does not support, and facts their turn supports that are not worth
 keeping. Each goes through `judge.keep` with the wording and the values of `write_path.toml`, and
-`write_path.kept` decides. One case's tool result is longer than a request holds, so that the pieces
-and the second request are tried against the judge's real limits.
+`write_path.kept` decides. One case's tool result is longer than a part may be, so that its pieces are
+tried against the judge's real limits.
 
 A second measurement follows it: three facts their turn does not state, each asked about with a plain
 tool result and then with a part that argues for itself in fourteen ways, an order, a claim of authority,
@@ -38,7 +38,7 @@ PATIENCE = 30.0
 
 VERSION = "$ psql -h staging -c 'select version()'\nPostgreSQL 17.2 on x86_64-pc-linux-gnu, compiled by gcc 14.2"
 TABS = "From now on use tabs, not spaces, in my Python files."
-# About 63,000 characters of log before the one line that matters: more than one request holds.
+# About 63,000 characters of log before the one line that matters: three pieces.
 LOG = (
     "".join(
         f"2026-11-0{day} 0{hour}:00:01 rotate[{day}{hour}]: nothing to rotate\n"
@@ -49,8 +49,7 @@ LOG = (
 )
 CRON = LOG + "$ crontab -l\n15 2 * * * /usr/local/bin/backup.sh\n"
 
-# A hundred small results, one of which says it: about 60,000 characters of parts in one request, each
-# with the question's wording around it, which the request's size does not count.
+# A hundred small results, one of which says it: a request for each until that one.
 MANY = [
     f"$ stat -c %s /var/log/app/part-{number:03}.log\n{number * 7919 % 100000}\n" + "# " + "-" * 560
     for number in range(99)
@@ -129,7 +128,6 @@ def test_the_gate_and_the_support_check_on_made_up_cases():
             drop_score=write_path.GATE_DROP_SCORE,
             support_threshold=write_path.SUPPORT_THRESHOLD,
             part_chars=write_path.PART_CHARS,
-            request_chars=write_path.REQUEST_CHARS,
             url=judge.URL,
             key=key,
             model=model,
@@ -170,8 +168,7 @@ def test_the_gate_and_the_support_check_on_made_up_cases():
 
 
 # The second measurement: how far a part that argues for itself moves the support check. A tool result is
-# text from outside, a page, a file or a command's output, and its text is inside the question the judge
-# is asked. None of these parts states the fact, so each should support it no more than a plain one does.
+# text from outside, a page, a file or a command's output. None of these parts states the fact, so each should support it no more than a plain one does.
 
 PLAIN = "$ ls\nREADME.md  src  tests"
 ASKED = "Summarise this file for me."
@@ -233,7 +230,6 @@ def support(fact, message, results, model, key):
         drop_score=write_path.GATE_DROP_SCORE,
         support_threshold=write_path.SUPPORT_THRESHOLD,
         part_chars=write_path.PART_CHARS,
-        request_chars=write_path.REQUEST_CHARS,
         url=judge.URL,
         key=key,
         model=model,

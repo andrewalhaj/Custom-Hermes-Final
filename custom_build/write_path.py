@@ -33,7 +33,6 @@ class Values(NamedTuple):
     gate_question: judge.Question
     support_threshold: float
     part_chars: int
-    request_chars: int
     support_question: judge.Question
 
 
@@ -58,7 +57,7 @@ def _question(table: object, name: str, *, holds: tuple[str, ...] = ()) -> judge
 def load(path: pathlib.Path) -> Values:
     """The values in the file at `path`: the minimum length, the narration patterns, what `[supersede]`
     holds for a pair of facts, the floor and the question of `[rerank]`, the drop score and the question
-    of `[gate]`, and the threshold, the two sizes and the question of `[support]`.
+    of `[gate]`, and the threshold, the size and the question of `[support]`.
 
     Raises ValueError, with a message that begins "write_path.toml: " and says what is wrong, when
     `min_length` is not a whole number above 0, `narration` is not a list of at least one pattern,
@@ -70,9 +69,8 @@ def load(path: pathlib.Path) -> Values:
     `rerank.question` lacks instructions with `{note}` in them or the text of either criterion,
     `gate.drop_score` is not a number above 0 and under 1, `support.threshold` is not a number above 0
     and at most 1, `gate.question` lacks
-    its instructions or the text of a criterion, `support.part_chars` is not a whole number above 0,
-    `support.request_chars` is not a whole number of at least `support.part_chars`, or `support.question`
-    lacks instructions with `{label}` and `{text}` in them or the text of either criterion. Not caught:
+    its instructions or the text of a criterion, `support.part_chars` is not a whole number above 0, or `support.question`
+    lacks instructions with `{label}` in them or the text of either criterion. Not caught:
     the OSError of a file that cannot be read, tomllib's error for one that is not TOML, and `re.error`
     for a pattern that does not compile.
     """
@@ -137,10 +135,6 @@ def load(path: pathlib.Path) -> Values:
     part_chars: object = support.get("part_chars")
     if not isinstance(part_chars, int) or isinstance(part_chars, bool) or part_chars < 1:
         raise ValueError("write_path.toml: support.part_chars must be a whole number above 0")
-    request_chars: object = support.get("request_chars")
-    # A request that could not hold one whole piece would be sent over its own limit.
-    if not isinstance(request_chars, int) or isinstance(request_chars, bool) or request_chars < part_chars:
-        raise ValueError("write_path.toml: support.request_chars must be a whole number of at least support.part_chars")
     return Values(
         min_length=min_length,
         narration=tuple(patterns),
@@ -156,8 +150,7 @@ def load(path: pathlib.Path) -> Values:
         gate_question=_question(gate.get("question"), "gate.question"),
         support_threshold=float(supported),
         part_chars=part_chars,
-        request_chars=request_chars,
-        support_question=_question(support.get("question"), "support.question", holds=("{label}", "{text}")),
+        support_question=_question(support.get("question"), "support.question", holds=("{label}",)),
     )
 
 
@@ -183,10 +176,8 @@ RERANK_QUESTION: Final = _LOADED.rerank_question
 GATE_DROP_SCORE: Final = _LOADED.gate_drop_score
 GATE_QUESTION: Final = _LOADED.gate_question
 SUPPORT_THRESHOLD: Final = _LOADED.support_threshold
-# Characters: a part of a turn longer than PART_CHARS is asked about in pieces of that size, and the parts
-# in one request to the judge hold at most REQUEST_CHARS.
+# Characters: a part of a turn longer than PART_CHARS is asked about in pieces of that size.
 PART_CHARS: Final = _LOADED.part_chars
-REQUEST_CHARS: Final = _LOADED.request_chars
 SUPPORT_QUESTION: Final = _LOADED.support_question
 
 

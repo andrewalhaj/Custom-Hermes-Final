@@ -62,22 +62,22 @@ instructions = "Is `fact` worth remembering in a later session with this user?"
 criteria.true = "It states something lasting: a preference, a decision, a setting, or how one of the user's machines, projects or tools is set up."
 criteria.false = "It is true only for this moment or this task, such as a passing error, a step in progress, or small talk."
 
-# The support check on such a fact: does the turn it was taken from say it? A turn's tool results can be
-# several times what the judge reads at once, so each part of the turn has a question of its own: the
-# user's message, and each tool result. A fact is as supported as its best part, and is kept only when
-# that part's probability is at the threshold or above.
+# The support check on such a fact: does the turn it was taken from say it? Each part of the turn, the
+# user's message and each tool result, is asked about in a request of its own, as the state's `part`
+# beside `fact`. A part is text from outside, a page, a file or a command's output, so it is never put
+# inside the question, where it could pass for the question. A fact is as supported as its best part,
+# and is kept only when that part's probability is at the threshold or above. Changing the wording or a
+# value is a change to what is remembered: measure it first.
 [support]
 threshold = 0.75
-# Characters. A part longer than the first is asked about in pieces of that size, and the parts in one
-# request hold at most the second, over as many requests as that takes. The previous build measured its
-# judge refusing one question from about 46,000 characters of dense text, and one request from about
-# 93,000.
+# Characters. A part longer than this is asked about in pieces of that size, each in a request of its
+# own. The previous build measured its judge refusing one question from about 46,000 characters of dense
+# text.
 # shortcut: sized for text of about 1.5 characters a token or more; denser text, such as CJK, can still put a piece over the judge's context, which drops that fact with judge.error. Lower part_chars if those events appear.
 part_chars = 30000
-request_chars = 60000
 
-# One of these for each part: {label} says what the part is, and {text} is the part's own text.
+# One of these for each part: {label} says what the part is, the user's message or a tool result.
 [support.question]
-instructions = "Does this part of the turn that `fact` was taken from state what `fact` says? {label}: {text}"
+instructions = "`part` is {label} from the turn that `fact` was taken from. Does `part` state what `fact` says?"
 criteria.true = "It says it outright, or shows it directly, such as in a command's output or a file."
 criteria.false = "It does not say it, only hints at it, or says something different."
