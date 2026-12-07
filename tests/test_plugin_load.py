@@ -40,7 +40,7 @@ def _counted(self, provider):
     return _original(self, provider)
 PluginContext.register_memory_provider = _counted
 
-from hermes_cli.plugins import discover_plugins, get_plugin_manager
+from hermes_cli.plugins import discover_plugins, get_plugin_auxiliary_tasks, get_plugin_manager
 from agent.memory_provider import MemoryProvider
 from agent.redact import redact_sensitive_text
 
@@ -58,6 +58,7 @@ print(json.dumps({
         "schemas": [schema["name"] for schema in provider.get_tool_schemas()],
     },
     "ordinary_provider_calls": ordinary_provider_calls,
+    "auxiliary_tasks": {task["key"]: task.get("defaults") for task in get_plugin_auxiliary_tasks()},
     "redacted": redact_sensitive_text(" ".join(sys.argv[2:])),
 }))
 """
@@ -254,6 +255,24 @@ def test_the_provider_load_alone_registers_the_supabase_key_patterns(tmp_path):
     # So the provider never writes without them, even where the ordinary load did not happen.
     entry = load(tmp_path, enabled=False, provider=True)
     assert not ordinary_load_ok(entry) and entry["provider"] and FAKE_BODY not in entry["redacted"]
+
+
+EXTRACTION = {"custom_build_extraction": {"provider": "claude-subscription-directsdk-experimental", "model": "haiku"}}
+
+
+def test_the_ordinary_load_registers_the_extraction_task_with_its_route(tmp_path):
+    assert load(tmp_path)["auxiliary_tasks"] == EXTRACTION
+
+
+def test_the_provider_load_alone_registers_the_extraction_task(tmp_path):
+    # Without its task Hermes would route the turn by its own "auto", to whatever provider it finds.
+    entry = load(tmp_path, enabled=False, provider=True)
+    assert not ordinary_load_ok(entry) and entry["auxiliary_tasks"] == EXTRACTION
+
+
+def test_without_the_plugin_hermes_has_no_such_task(tmp_path):
+    # The failing case for the two tests above.
+    assert load(tmp_path, enabled=False)["auxiliary_tasks"] == {}
 
 
 def test_without_the_plugin_hermes_leaves_those_keys_in_the_text(tmp_path):
