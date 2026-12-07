@@ -228,10 +228,10 @@ def retry_queued(
 
     Each goes through what `store_fact` does once its text is accepted, as the machine and the session
     that queued it and with the origin it was queued with, with EMBED_SECONDS for each request to the
-    Ollama. A fact that is stored, or that a
-    current fact of its project already holds, leaves the queue, and `store.gate_error` is recorded as
-    degraded with the tries it took in its detail. One whose request the judge refuses as over its
-    context leaves the queue too, recorded as `store_fact` records it, and the pass goes on. Any other
+    Ollama. A fact that is stored, or that a current fact of its project already holds, leaves the
+    queue, and `store.gate_error` is recorded as degraded with the tries it took in its detail. One
+    whose request the judge refuses as over its context leaves the queue too, recorded as `store_fact`
+    records it, and the pass goes on. Any other
     failure is recorded under its code as `store_fact` records it and ends the pass, the fact staying:
     a judge, an Ollama or a store that is down is asked once a start, however many facts wait. A try
     is counted for a fact before it is made, so one whose try raises is counted too.

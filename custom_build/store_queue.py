@@ -28,11 +28,10 @@ class Waiting(NamedTuple):
     """A fact as the store function takes it: its text, already redacted, what it rests on, the project's
     key or None, the machine that stores it, the session it came from or None, and who wrote it, EXPLICIT
     or EXTRACTED, which has no default: the store trusts a fact stored on purpose most, so whoever makes
-    one says which it is. `queued_at` is the time
-    `add` put it in the queue, as ISO text with its zone, by this machine's clock: None for a fact that
-    has not waited, and for one queued before the queue kept a time. `source_turn` is the session's user
-    turn the fact came from, as Hermes numbers it: None for a fact stored before any turn started, and
-    for one queued before the queue kept a turn."""
+    one says which it is. `queued_at` is the time `add` put it in the queue, as ISO text with its zone,
+    by this machine's clock: None for a fact that has not waited, and for one queued before the queue
+    kept a time. `source_turn` is the session's user turn the fact came from, as Hermes numbers it:
+    None for a fact stored before any turn started, and for one queued before the queue kept a turn."""
 
     body: str
     basis: str
