@@ -703,7 +703,8 @@ def test_the_filters_file_is_read_as_written(tmp_path):
         BEFORE + "[gate]\ndrop_score = 0\n" + WORTH + SUPPORT,  # every fact would be dropped
         BEFORE + "[gate]\ndrop_score = 1.5\n" + WORTH + SUPPORT,  # no fact would be dropped
         BEFORE + GATE.replace("criteria.true = 'Yes.'\n", "") + SUPPORT,
-        BEFORE + "gate = 3\n" + SUPPORT,
+        "gate = 3\n" + BEFORE + SUPPORT,  # before the first table, where a line is the file's own
+        BEFORE + "[gate]\ndrop_score = 1\n" + WORTH + SUPPORT,  # only a fact of no worth at all would be dropped
         BEFORE + GATE,  # no support check
         BEFORE + GATE + "[support]\n" + SIZES + PART,  # no threshold
         BEFORE + GATE + "[support]\nthreshold = 0\n" + SIZES + PART,  # any answer would support a fact
@@ -722,7 +723,9 @@ def test_the_filters_file_is_read_as_written(tmp_path):
         BEFORE + GATE + SUPPORT.replace("{text}", "it"),  # no place for the part's text
         BEFORE + GATE + SUPPORT.replace("{label}", "it"),  # no place for what the part is
         BEFORE + GATE + SUPPORT.replace("criteria.false = 'No.'\n", ""),
-        BEFORE + GATE + "support = 3\n",
+        "support = 3\n" + BEFORE + GATE,
+        BEFORE + GATE + "[support]\nthreshold = 0.8\npart_chars = 100\nrequest_chars = 250.5\n" + PART,
+        BEFORE + GATE + "[support]\nthreshold = 0.8\npart_chars = 1\nrequest_chars = true\n" + PART,
     ],
 )
 def test_a_filters_file_that_would_switch_the_filter_off_or_break_it_does_not_load(tmp_path, text):
