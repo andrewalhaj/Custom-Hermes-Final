@@ -166,6 +166,12 @@ def test_the_fact_is_stored_under_the_session_hermes_names_with_the_turn(host, m
     assert facts(host)[0][-1] == "s7"
 
 
+def test_a_turn_hermes_names_no_session_with_is_stored_under_the_session_that_started(host):
+    provider = primary()
+    provider.sync_turn(SAID, REPLY, session_id="", messages=turn())
+    assert facts(host)[0][-1] == "s1"
+
+
 def test_a_kept_fact_is_given_thirty_seconds_for_its_embedding(host, manager, monkeypatch):
     waits = []
     real = embedding.for_store
@@ -208,6 +214,12 @@ def test_a_tool_result_given_as_parts_is_read_as_its_text(host, manager, model):
     rows.insert(1, {"role": "tool", "content": [{"type": "text", "text": SHOWN}, {"type": "image_url"}]})
     sync(manager, rows)
     assert json.loads(model.sent[0][1]["messages"][1]["content"])["tool_results"] == [SHOWN]
+
+
+def test_a_turn_handed_over_without_its_messages_sends_the_message_alone(host, model):
+    model.content = json.dumps([TABS])
+    primary().sync_turn(SAID, REPLY, session_id="s1")
+    assert json.loads(model.sent[0][1]["messages"][1]["content"]) == {"user": SAID, "tool_results": []}
 
 
 def test_a_turn_with_no_tool_result_sends_the_message_alone(host, manager, model):
