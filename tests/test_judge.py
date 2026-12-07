@@ -413,11 +413,18 @@ def test_a_key_in_the_fact_or_in_its_turn_does_not_leave_the_host_even_across_a_
 
     register_redaction_patterns(custom_build.REDACTION_PATTERNS, source="plugin:custom_build")
     fake = "sb_" + "secret_" + "N7UNd0UgjKTV-Uodkm0Hg0_xSvQ7d3m"
-    # The key in the result begins twenty characters in, so a cut at thirty made before the redaction
-    # would send it in two halves that no pattern knows.
-    keep(judge, fact=f"The key is {fake}", message=f"Use {fake} for it.", results=("x" * 20 + fake,), part_chars=30)
+    # The key in the result begins twenty characters in, after a space, so a cut at thirty made before
+    # the redaction would send it in pieces that no pattern knows; and so would a result not redacted.
+    keep(
+        judge,
+        fact=f"The key is {fake}",
+        message=f"Use {fake} for it.",
+        results=("x" * 19 + " " + fake,),
+        part_chars=30,
+    )
     sent = json.dumps([body for _, body, _ in judge.sent])
-    assert fake not in sent and fake[:12] not in sent and fake[-12:] not in sent
+    # No twelve characters of the key in a row, wherever a cut fell.
+    assert not [at for at in range(len(fake) - 11) if fake[at : at + 12] in sent]
     assert "The key is " in sent and "Use " in sent
 
 
