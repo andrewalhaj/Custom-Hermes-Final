@@ -67,9 +67,14 @@ def waiting() -> list[tuple[int, Waiting, int]]:
             list[tuple[int, str, int]],
             db.execute("select id, fact, attempts from queued order by attempts, id").fetchall(),
         )
-    # A row from before the queue kept an origin names none. Only the tool and the mirror of built-in
-    # memory queued a fact then, and both store on purpose.
-    return [(row, Waiting(**{"origin": EXPLICIT, **json.loads(text)}), attempts) for row, text, attempts in rows]
+    queued: list[tuple[int, Waiting, int]] = []
+    for row, text, attempts in rows:
+        fact = json.loads(text)
+        # A row from before the queue kept an origin names none. Only the tool and the mirror of built-in
+        # memory queued a fact then, and both store on purpose.
+        fact.setdefault("origin", EXPLICIT)
+        queued.append((row, Waiting(**fact), attempts))
+    return queued
 
 
 def done(row: int) -> None:
