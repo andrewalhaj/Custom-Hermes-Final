@@ -32,7 +32,7 @@ EMBED_SECONDS: Final = 5.0
 # The reason a fact is retired for when its entry is removed from built-in memory.
 RETIRED_AS: Final = "removed from built-in memory"
 # Who wrote a fact the agent stores or built-in memory mirrors: someone, on purpose.
-ORIGIN: Final = "explicit"
+ORIGIN: Final = store_queue.EXPLICIT
 # Seconds of a search's time kept back from the rerank, to hand the results over once the judge has answered.
 RERANK_MARGIN: Final = 0.3
 
@@ -134,7 +134,7 @@ def store_fact(
         return {"error": opened[1]}
     conn = opened[0]
     try:
-        fact = store_queue.Waiting(body, basis, key, machine_name, session_id, source_turn=turn)
+        fact = store_queue.Waiting(body, basis, key, machine_name, session_id, ORIGIN, source_turn=turn)
         return _attempt(conn, fact, url, at)
     finally:
         conn.close()
@@ -215,7 +215,7 @@ def mirror(
         replaces = None
         if action == "replace" and previous:
             replaces = _held(conn, failures.redact(previous).strip(), None)
-        fact = store_queue.Waiting(body, "user_stated", None, machine_name, session_id, source_turn=turn)
+        fact = store_queue.Waiting(body, "user_stated", None, machine_name, session_id, ORIGIN, source_turn=turn)
         _attempt(conn, fact, url, at, replaces=replaces)
     finally:
         conn.close()
@@ -227,7 +227,8 @@ def retry_queued(
     """Try again to store each fact that waits in `store_queue`, the facts tried least first.
 
     Each goes through what `store_fact` does once its text is accepted, as the machine and the session
-    that queued it, with EMBED_SECONDS for each request to the Ollama. A fact that is stored, or that a
+    that queued it and with the origin it was queued with, with EMBED_SECONDS for each request to the
+    Ollama. A fact that is stored, or that a
     current fact of its project already holds, leaves the queue, and `store.gate_error` is recorded as
     degraded with the tries it took in its detail. One whose request the judge refuses as over its
     context leaves the queue too, recorded as `store_fact` records it, and the pass goes on. Any other
@@ -435,7 +436,10 @@ def _write(
     - otherwise the new fact is written beside them: `{"stored": id}`.
 
     A fact that waited in the queue replaces nothing stored since `fact.queued_at`: the nearest fact is
-    then the later statement, the judge is not asked, and the new fact is written beside it.
+    then the later statement, the judge is not asked, and the new fact is written beside it. Nor does a
+    fact the extraction model proposed replace one stored on purpose, however close: the judge is not
+    asked about that pair either, and the new fact is written beside the stored one. A fact stored on
+    purpose replaces an extracted one as it replaces any other.
 
     `replaces` is the id of a current fact the caller knows the new one replaces. The nearest fact is then
     not looked for and the judge is not asked: the new fact is written and that one marked, as above.
@@ -456,14 +460,22 @@ def _write(
         return {"stored": held, "superseded": replaces}
     old = replaces
     if old is None:
+        # The nearest fact's origin is read in the statement that finds it, so no other write comes between.
         nearest = conn.execute(
-            "select id::text, body, similarity from memory.nearest_current_fact(%s, %s)", (vector, fact.project)
+            "select n.id::text, n.body, n.similarity, f.origin"
+            " from memory.nearest_current_fact(%s, %s) n join memory.facts f on f.id = n.id",
+            (vector, fact.project),
         ).fetchone()
-        if nearest is not None and not _stored_since(conn, nearest[0], fact.queued_at):
-            old = _replaced(*_nearest(nearest), fact.body, at)
+        if nearest is not None:
+            nearest_id, nearest_body, similarity, origin = _nearest(nearest)
+            # What the agent stored on purpose is not replaced by what a model read out of a turn.
+            protected = fact.origin == store_queue.EXTRACTED and origin == store_queue.EXPLICIT
+            if not protected and not _stored_since(conn, nearest_id, fact.queued_at):
+                old = _replaced(nearest_id, nearest_body, similarity, fact.body, at)
     with conn.transaction():
         row = conn.execute(
-            # The origin is named, not left to the column's default: the default is the most trusted origin.
+            # The origin is the fact's own, not left to the column's default: the default is the most
+            # trusted origin.
             "insert into memory.facts"
             " (body, basis, project, source, session_id, origin, source_turn, embedding, embedding_model)"
             " values (%s, %s, %s, %s, %s, %s, %s, %s, %s) returning id::text",
@@ -473,7 +485,7 @@ def _write(
                 fact.project,
                 fact.machine_name,
                 fact.session_id,
-                ORIGIN,
+                fact.origin,
                 fact.source_turn,
                 vector,
                 build,
@@ -540,9 +552,10 @@ def _replaced(old: str, old_body: str, similarity: float, body: str, at: judge.A
     return old if min(answers) >= write_path.JUDGE_THRESHOLD else None
 
 
-def _nearest(row: TupleRow) -> tuple[str, str, float]:
-    """The id, the text and the cosine similarity in a row of `memory.nearest_current_fact`."""
-    return row[0], row[1], row[2]
+def _nearest(row: TupleRow) -> tuple[str, str, float, str]:
+    """The id, the text and the cosine similarity in a row of `memory.nearest_current_fact`, and the
+    origin `_write` reads beside them."""
+    return row[0], row[1], row[2], row[3]
 
 
 def search_memory(

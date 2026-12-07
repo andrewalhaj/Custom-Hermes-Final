@@ -14,6 +14,10 @@ from typing import Final, NamedTuple, cast
 
 from plugins.plugin_storage import plugin_db
 
+# Who wrote a fact: the agent on purpose, with its tool or through built-in memory, or the extraction model.
+EXPLICIT: Final = "explicit"
+EXTRACTED: Final = "extracted"
+
 _FILE: Final = "store_queue.db"
 _TABLE: Final = (
     "create table if not exists queued (id integer primary key, fact text not null, attempts integer not null)"
@@ -22,7 +26,9 @@ _TABLE: Final = (
 
 class Waiting(NamedTuple):
     """A fact as the store function takes it: its text, already redacted, what it rests on, the project's
-    key or None, the machine that stores it, and the session it came from or None. `queued_at` is the time
+    key or None, the machine that stores it, the session it came from or None, and who wrote it, EXPLICIT
+    or EXTRACTED, which has no default: the store trusts a fact stored on purpose most, so whoever makes
+    one says which it is. `queued_at` is the time
     `add` put it in the queue, as ISO text with its zone, by this machine's clock: None for a fact that
     has not waited, and for one queued before the queue kept a time. `source_turn` is the session's user
     turn the fact came from, as Hermes numbers it: None for a fact stored before any turn started, and
@@ -33,6 +39,7 @@ class Waiting(NamedTuple):
     project: str | None
     machine_name: str
     session_id: str | None
+    origin: str
     queued_at: str | None = None
     source_turn: int | None = None
 
@@ -61,7 +68,9 @@ def waiting() -> list[tuple[int, Waiting, int]]:
             list[tuple[int, str, int]],
             db.execute("select id, fact, attempts from queued order by attempts, id").fetchall(),
         )
-    return [(row, Waiting(**json.loads(text)), attempts) for row, text, attempts in rows]
+    # A row from before the queue kept an origin names none. Only the tool and the mirror of built-in
+    # memory queued a fact then, and both store on purpose.
+    return [(row, Waiting(**{"origin": EXPLICIT, **json.loads(text)}), attempts) for row, text, attempts in rows]
 
 
 def done(row: int) -> None:
