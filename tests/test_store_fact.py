@@ -653,6 +653,26 @@ def test_a_replaced_entry_whose_new_text_an_extracted_fact_holds_supersedes_that
     assert written(db) == [("explicit", None), ("extracted", None), ("explicit", None)]
 
 
+def test_a_queued_fact_stored_on_purpose_takes_the_place_of_an_extracted_one_stored_while_it_waited(db):
+    # The same text, so there is no place beside it: the rule that a retried fact replaces nothing stored
+    # since it was queued is for a fact close in meaning, which can be stored beside the later one.
+    queue.add(WAITING)
+    old = older(db, NEWER, origin="extracted")
+    retry(db)
+    assert list(replaced(db)) == [old] and waits() == []
+    assert written(db) == [("extracted", None), ("explicit", None)]
+
+
+def test_nothing_is_written_over_an_extracted_fact_that_is_no_longer_current(db):
+    old, other = older(db, origin="extracted"), older(db, NEWER, weights={3: 1})
+    with psycopg.connect(db["owner"], autocommit=True) as owner:
+        owner.execute("update memory.facts set superseded_by = %s where id = %s", (other, old))
+    row = (FACT, "user_stated", None, AGENT, "s1", "explicit", None, str(point({0: 1})), BUILD)
+    with psycopg.connect(db["agent"], autocommit=True) as conn:
+        assert conn.execute(tool._OVER_EXTRACTED, (old, "extracted", *row)).fetchone() is None
+    assert replaced(db) == {old: other} and len(facts(db)) == 2
+
+
 @pytest.mark.parametrize("stored_as", ["explicit", "extracted"])
 def test_an_extracted_fact_whose_text_is_already_held_is_not_stored_again(db, stored_as):
     older(db, NEWER, origin=stored_as)

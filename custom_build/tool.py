@@ -459,7 +459,10 @@ def _write(
     then the later statement, the judge is not asked, and the new fact is written beside it. Nor does a
     fact the extraction model proposed replace one stored on purpose, however close: the judge is not
     asked about that pair either, and the new fact is written beside the stored one. A fact stored on
-    purpose replaces an extracted one as it replaces any other.
+    purpose replaces an extracted one as it replaces any other. Neither holds for the one case above
+    in which a text a fact already holds is written: a fact stored on purpose takes the place of the
+    extracted fact that holds its text whenever that one was stored, since the store has no place
+    beside it for a second current fact of the text.
 
     `replaces` is the id of a current fact the caller knows the new one replaces. The nearest fact is then
     not looked for and the judge is not asked: the new fact is written and that one marked, as above.
