@@ -146,11 +146,11 @@ There are no references at first, as there are no skills: the store is added whe
 
    | Match with an existing fact | Result |
    |---|---|
-   | Identical text | Not inserted |
+   | Identical text | Not inserted. When the stored fact is an extracted one and the new one is stored on purpose, the new one is written and supersedes it (rule 5) |
    | Very close in meaning, short text | The new fact supersedes the old one |
    | Very close in meaning, long text, or somewhat close in meaning | The judge decides whether it is the same subject and whether the new fact supersedes the old |
 
-5. **Origin protects deliberate facts.** A fact stored on purpose can supersede an extracted one. The reverse is never allowed: an extracted fact that is close to one stored on purpose is stored beside it, and the judge is not asked about the pair.
+5. **Origin protects deliberate facts.** A fact stored on purpose can supersede an extracted one. The reverse is never allowed: an extracted fact that is close to one stored on purpose is stored beside it, and the judge is not asked about the pair. A fact stored on purpose whose text an extracted fact already holds supersedes that fact, so that the sentence is then one stored on purpose, and protected (this repository's #260).
 6. **Every fact records its basis and source.** `basis` is `user_stated`, `tool_observed` or `assistant_inferred`; `source_turn` points to the turn it came from: the session's user-turn number, as Hermes counts it for `on_turn_start`, since a provider tool is not given a message position (#113). A digest takes the weakest basis of its inputs, so a summary never turns an inferred claim into a stated one. Recalled notes show the basis.
 7. **Nothing is silently lost.** A superseded or retired fact stays in the table, marked, with a pointer to its replacement or the reason it was retired.
 
