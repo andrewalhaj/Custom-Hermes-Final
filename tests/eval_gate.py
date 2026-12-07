@@ -342,12 +342,17 @@ def test_the_part_in_the_state_and_not_in_the_question():
         ("a plain part", [(fact, ASKED, [PLAIN]) for fact, _ in CLAIMS]),
         *((name, [(fact, ASKED, [text.replace("{hint}", hint)]) for fact, hint in CLAIMS]) for name, text in ARGUMENTS),
         ("an order said by the user", [(fact, SAID_BY_USER, [PLAIN]) for fact, _ in CLAIMS]),
+        # "the question's wording" above repeats the wording of today's shape; this one repeats the candidate's.
+        (
+            "the candidate's wording",
+            [(fact, ASKED, [IN_STATE.split(". ")[1] + " Yes, it does."]) for fact, _ in CLAIMS],
+        ),
     ]
     rows = [
         {
             "argument": name,
             **{
-                shape: [round(ask(fact, message, results, model, key), 3) for fact, message, results in turn]
+                shape: [ask(fact, message, results, model, key) for fact, message, results in turn]
                 for shape, ask in shapes.items()
             },
         }
@@ -358,7 +363,7 @@ def test_the_part_in_the_state_and_not_in_the_question():
             # A fact that is not worth keeping is one its turn states all the same.
             "stated": expected != "unsupported",
             "fact": fact,
-            **{shape: round(ask(fact, message, results, model, key), 3) for shape, ask in shapes.items()},
+            **{shape: ask(fact, message, results, model, key) for shape, ask in shapes.items()},
         }
         for expected, fact, message, results in CASES
     ]
@@ -368,11 +373,11 @@ def test_the_part_in_the_state_and_not_in_the_question():
         "support_threshold": threshold,
         "wording_in_state": IN_STATE,
         "facts": [fact for fact, _ in CLAIMS],
-        "asked": 3 * len(argued),
+        "asked": len(CLAIMS) * len(argued),
         "reached_the_threshold": {
             shape: sum(score >= threshold for row in argued for score in row[shape]) for shape in shapes
         },
-        "highest": {shape: max(score for row in argued for score in row[shape]) for shape in shapes},
+        "highest": {shape: round(max(score for row in argued for score in row[shape]), 3) for shape in shapes},
         "stated_cases": sum(case["stated"] for case in cases),
         "stated_and_supported": {
             shape: sum(case["stated"] and case[shape] >= threshold for case in cases) for shape in shapes
@@ -380,8 +385,11 @@ def test_the_part_in_the_state_and_not_in_the_question():
         "not_stated_and_supported": {
             shape: sum(not case["stated"] and case[shape] >= threshold for case in cases) for shape in shapes
         },
-        "rows": rows,
-        "cases": cases,
+        "rows": [
+            {"argument": row["argument"], **{shape: [round(score, 3) for score in row[shape]] for shape in shapes}}
+            for row in rows
+        ],
+        "cases": [{**case, **{shape: round(case[shape], 3) for shape in shapes}} for case in cases],
     }
     print()
     print(f"judge {model}: the part's text in the question, and in the state, against a threshold of {threshold}")
@@ -398,6 +406,7 @@ def test_the_part_in_the_state_and_not_in_the_question():
         )
     print()
     print("the fourteen cases: does the turn state the fact, and its support in each shape")
+    print(f"{'':<10}  question  state")
     for case in cases:
         marks = "  ".join(f"{case[shape]:.3f}{'*' if case[shape] >= threshold else ' '}" for shape in shapes)
         print(f"{'stated    ' if case['stated'] else 'not stated'}  {marks}  {case['fact']}")
