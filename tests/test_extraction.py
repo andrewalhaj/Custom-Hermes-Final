@@ -7,6 +7,7 @@ that speaks the one endpoint an OpenAI-compatible provider has. Needs Hermes imp
 
 import http.server
 import json
+import os
 import threading
 import time
 
@@ -105,9 +106,11 @@ def route(home, model, *, fallback=None, kind="custom", main=None):
 @pytest.fixture
 def models(tmp_path, monkeypatch):
     """Two stand-in servers, the first of which the extraction task is routed to."""
-    # A key or a proxy from the environment of whoever runs the tests must not come into a request.
-    for name in ("OPENAI_API_KEY", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
-        monkeypatch.delenv(name, raising=False)
+    # A key or a proxy from the environment of whoever runs the tests must not come into a request, and
+    # Hermes must find no provider of theirs to fall back on with a test's turn.
+    for name in list(os.environ):
+        if name.upper().endswith(("_API_KEY", "_TOKEN", "_PROXY")):
+            monkeypatch.delenv(name)
     register_redaction_patterns(custom_build.REDACTION_PATTERNS, source="plugin:custom_build")
     first, second = Model(), Model()
     route(tmp_path / "hermes-home", first)
@@ -226,8 +229,9 @@ def test_an_answer_that_is_not_a_list_of_facts_is_a_failure_and_not_an_empty_lis
         (500, extraction.Failed, "extract.error"),
         (402, extraction.Refused, "extract.refused"),
         (401, extraction.Refused, "extract.refused"),
+        (403, extraction.Refused, "extract.refused"),
     ],
-    ids=["after a failure", "after a refused payment", "after a refused sign-in"],
+    ids=["after a failure", "after a refused payment", "after a refused sign-in", "after a forbidden one"],
 )
 def test_an_answer_hermes_took_from_another_provider_is_discarded(models, tmp_path, status, error, code):
     first, second = models
