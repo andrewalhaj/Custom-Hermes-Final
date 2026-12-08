@@ -147,9 +147,7 @@ def turn_again(row: int) -> None:
         db.execute("update queued_turns set attempts = attempts + 1 where id = ?", (row,))
 
 
-def turn_keeps(row: int, facts: list[str]) -> None:
-    """Leave the turn at `row` with `facts` as the ones still undecided."""
+def turn_keeps(row: int, turn: WaitingTurn) -> None:
+    """Leave `turn` at `row` in place of the turn there, as when fewer of its facts are still undecided."""
     with _open() as db, db:
-        db.execute(
-            "update queued_turns set turn = json_set(turn, '$.facts', json(?)) where id = ?", (json.dumps(facts), row)
-        )
+        db.execute("update queued_turns set turn = ? where id = ?", (json.dumps(turn._asdict()), row))

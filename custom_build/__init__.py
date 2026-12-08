@@ -89,15 +89,16 @@ class CustomBuildProvider(MemoryProvider):
     def initialize(self, session_id: str, **kwargs: object) -> None:
         """Keep the session's name and, in a primary session, retry what the judge left undecided: the
         facts that wait, as `fact_store.retry_queued` does, then the turns, as `extraction.retry_turns`
-        does. Raises what they raise."""
+        does, unless a service that is down ended the first pass. Raises what they raise."""
         self._session_id = session_id or None
         # Hermes names what kind of session starts, and asks that only a primary one writes: a subagent,
         # a cron run or a flush would each retry the same queue beside the session that owns it.
         self._primary = kwargs.get("agent_context", "primary") == "primary"
-        if self._primary:
-            fact_store.retry_queued(
-                read_settings=_read_settings, read_ollama_url=_read_ollama_url, read_judge=_read_judge
-            )
+        # The turns need the judge, the Ollama and the store that the facts do: one that just failed
+        # is not asked again in the same start.
+        if self._primary and fact_store.retry_queued(
+            read_settings=_read_settings, read_ollama_url=_read_ollama_url, read_judge=_read_judge
+        ):
             extraction.retry_turns(
                 read_settings=_read_settings, read_ollama_url=_read_ollama_url, read_judge=_read_judge
             )

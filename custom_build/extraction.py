@@ -411,8 +411,8 @@ def retry_turns(
     fails on whether a kept fact replaces a stored one, the store function has recorded it and put the
     fact in the queue of single facts, with the time its turn was queued: the turn stays with the facts
     after it, and the pass ends. When the store function fails for a kept fact in any other way, which
-    it has recorded, the turn stays with that fact and the ones after it and the pass ends too. A try is counted for a turn before it is made, so
-    one whose try raises is counted.
+    it has recorded, the turn stays with that fact and the ones after it and the pass ends too. A try
+    is counted for a turn before it is made, so one whose try raises is counted.
 
     Nothing is read and nothing is opened for an empty queue. When the store cannot be opened,
     `failures.connect` records why and the queue is left as it was. Not caught: settings.Unusable from
@@ -438,9 +438,9 @@ def retry_turns(
                 if settled.outcome in ("down", "failed", "waits"):
                     # The judge, the Ollama or the store is down: asked once a start. A fact that
                     # waits is in the queue of single facts now, so its turn keeps only what follows.
-                    left = turn.facts[place + (settled.outcome == "waits") :]
+                    left = turn.facts[place + 1 :] if settled.outcome == "waits" else turn.facts[place:]
                     if left:
-                        store_queue.turn_keeps(row, left)
+                        store_queue.turn_keeps(row, turn._replace(facts=left))
                     else:
                         store_queue.turn_done(row)
                     if settled.down:

@@ -182,8 +182,11 @@ def test_a_turn_tried_again_has_one_more_try_counted():
 
 def test_a_turn_keeps_only_the_facts_it_is_told_are_still_undecided():
     queue.add_turn(waiting_turn())
-    queue.turn_keeps(queue.waiting_turns()[0][0], [OTHER.body])
-    assert turns() == [(waiting_turn(facts=[OTHER.body]), 1)]
+    ((row, turn, _),) = queue.waiting_turns()
+    queue.turn_keeps(row, turn._replace(facts=[OTHER.body]))
+    assert (
+        turns() == [(waiting_turn(facts=[OTHER.body]), 1)] and queue.waiting_turns()[0][1].queued_at == turn.queued_at
+    )
 
 
 def test_the_turns_tried_least_wait_first_and_then_the_oldest():
