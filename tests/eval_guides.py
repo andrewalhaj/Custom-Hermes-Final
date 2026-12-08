@@ -1,4 +1,4 @@
-"""A measurement, not a test: how well recall finds the facts in `eval_guides.json`.
+r"""A measurement, not a test: how well recall finds the facts in `eval_guides.json`.
 
 The set holds short facts taken from this repository's guides and questions of three kinds: `shared`
 uses the words of a fact that answers it, `reworded` avoids them, and `no_answer` is answered by no
@@ -12,10 +12,11 @@ has the pinned model, and the judge's model and key:
         EVAL_JUDGE_KEY="$(<a command that prints the key from a secret store>)" \
         python -m pytest -q -s tests/eval_guides.py
 
-The key is read from the environment and is never an argument, and is never typed into the command. Every question and every fact a search finds goes to the judge. It prints the report, and
-writes it as JSON to the file EVAL_OUT names when that is set. It fails, and does not skip, without
-EVAL_OLLAMA_URL, EVAL_JUDGE_MODEL or EVAL_JUDGE_KEY. The set is small: a difference of two or three questions between
-two runs means nothing.
+The key is read from the environment, never an argument and never typed into the command. Every question
+and every fact a search finds goes to the judge. It prints the report, and writes it as JSON to the file
+EVAL_OUT names when that is set. It fails, and does not skip, without EVAL_OLLAMA_URL, EVAL_JUDGE_MODEL
+or EVAL_JUDGE_KEY. The set is small: a difference of two or three questions between two runs means
+nothing.
 """
 
 import json

@@ -1,15 +1,15 @@
-"""The throwaway database the store tests run against (issue #7), ported from the previous repository (C9).
+"""The throwaway database the store tests run against, and stand-ins for the Ollama and the judge.
 
 `db` gives each test an empty database with every migration applied in order, a login that joins
-`memory_agent` the way a maintainer adds a machine (OPERATIONS.md section 3), and a login that joins no
-group. The tests need a Postgres 17 server named by TEST_DATABASE_URL, a superuser connection; they fail,
-never skip, without it (C3). Roles are server-wide, so the server must be a throwaway one used by one test
-run at a time. The fixture fails before creating anything when the server already has one of its roles,
-including one left over from an interrupted run, and drops only the roles it created.
+`memory_agent` the way a maintainer adds a machine, and a login that joins no group. The tests need a
+Postgres 17 server named by TEST_DATABASE_URL, a superuser connection; they fail, never skip, without
+it. Roles are server-wide, so the server must be a throwaway one used by one test run at a time. The
+fixture fails before creating anything when the server already has one of its roles, including one left
+over from an interrupted run, and drops only the roles it created.
 
-`ollama` gives a test a stand-in for the Ollama that embeds: a server on this machine that speaks Ollama's
-two endpoints, the list of models and the embed call. `judge` gives one for the judge: a server that
-speaks its one endpoint. No model runs here.
+`ollama` gives a test a stand-in for the Ollama that embeds: a server on this machine that speaks
+Ollama's two endpoints, the list of models and the embed call. `judge` gives one for the judge: a server
+that speaks its one endpoint. No model runs here.
 """
 
 import http.server
