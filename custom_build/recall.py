@@ -15,8 +15,10 @@ from . import embedding, failures, judge, project, search
 
 
 class _Spawn(Protocol):
-    """What this module uses of Hermes's `spawn_context_thread`: an unstarted thread that runs `target`
-    with the session's context."""
+    """What this module uses of Hermes's `spawn_context_thread`.
+
+    An unstarted thread that runs `target` with the session's context.
+    """
 
     def __call__(self, target: Callable[[], object], *, name: str) -> threading.Thread: ...
 
@@ -37,8 +39,10 @@ HEADER: Final = (
 
 
 def failed(code: str) -> str:
-    """What a turn is told when recall failed with `code`. It says the notes are unknown, so that the turn
-    does not read a failure as "nothing found"."""
+    """What a turn is told when recall failed with `code`.
+
+    It says the notes are unknown, so that the turn does not read a failure as "nothing found".
+    """
     return f"Recall failed ({code}): memory could not be searched this turn, so its notes are unknown, not empty."
 
 
@@ -52,18 +56,15 @@ def notes(
 ) -> str:
     """What `prefetch()` gives the coming turn for the user's `message`.
 
-    The facts `search.find` finds, one to a line under HEADER; the empty string when it finds none or
-    `message` is blank, which is not searched; `failed(code)` when the search failed, with the code
-    `search.find` recorded, or `unhandled` when the search raised, which the boundary wrapper records.
+    It returns within DEADLINE_S seconds, give or take the time to start a thread.
 
-    Returns within DEADLINE_S seconds, give or take the time to start a thread. A search that has not
-    finished by then is left to end by itself, and the turn is given `failed("recall.timeout")`. That
-    code is recorded as failed, once, from another thread, so that recording it costs the turn nothing:
-    by the search itself when the store cancels it at its own limit, and otherwise by a thread that
-    waits for the search to end, or to have had every limit it runs under. A search that ends late with
-    another failure has that failure's code recorded as well.
-
-    Raises only what starting a thread raises.
+    Returns: the facts `search.find` finds, one to a line under HEADER; the empty string when it finds none
+        or `message` is blank, which is not searched; `failed(code)` with the code `search.find` recorded
+        when the search failed, with `unhandled` when it raised, which the boundary wrapper records, or with
+        `recall.timeout` when it has not finished in time and is left to end by itself.
+    Records: recall.timeout (failed), once and from another thread, so that recording it costs the turn
+        nothing. A search that ends late with another failure has that failure's code recorded as well.
+    Raises: only what starting a thread raises.
     """
     if not message.strip():
         return ""

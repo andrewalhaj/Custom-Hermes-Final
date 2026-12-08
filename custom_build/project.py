@@ -39,10 +39,11 @@ _NO_TERMINAL_DIRECTORY: Final = frozenset({"", ".", "./", "auto", "cwd"})
 def current() -> str | None:
     """The key of the active session's workspace, or None when it has no project.
 
-    The workspace is the one the session declared, else the profile's terminal directory, else the
-    directory Hermes resolves for the agent. Raises as `key` does; a declared directory that does not
-    exist raises CalledProcessError and is never replaced by the launch directory. A relative one is
-    taken from the process's directory, as Hermes itself takes it.
+    The workspace is the one the session declared, else the profile's terminal directory, else the directory
+    Hermes resolves for the agent. A relative one is taken from the process's directory, as Hermes takes it.
+
+    Raises: what `key` raises; CalledProcessError for a declared directory that does not exist, which is
+        never replaced by the launch directory.
     """
     declared = scoped_session_cwd()
     if not declared:
@@ -55,14 +56,15 @@ def key(cwd: Path) -> str | None:
     """The key of the repository holding `cwd`, or None.
 
     Spellings of one repository share a key: a trailing `/` or `.git` never changes it, and on a known
-    public host neither does the transport or the letter case of the owner and repository names. Any
-    other host keeps its transport and the case of its path.
+    public host neither does the transport or the letter case of the owner and repository names. Any other
+    host keeps its transport and the case of its path.
 
-    None for a directory outside any repository and for a repository whose origin is missing, a local
-    path or a file URL. Raises ValueError, with a fixed message that never carries the origin, for an
-    origin that cannot be keyed: an unknown transport, a malformed URL, or an SSH path relative to a
-    login's home on a host that is not a known public one. Raises CalledProcessError, without git's
-    output, for any other git failure, and FileNotFoundError when git is not installed.
+    Returns: the key; None for a directory outside any repository, and for a repository whose origin is
+        missing, a local path or a file URL.
+    Raises: ValueError, with a fixed message that never carries the origin, for an origin that cannot be
+        keyed: an unknown transport, a malformed URL, or an SSH path relative to a login's home on a host
+        that is not a known public one. CalledProcessError, without git's output, for any other git failure.
+        FileNotFoundError when git is not installed.
     """
     # git's messages are translated; the one compared below is the English one.
     env = {name: value for name, value in os.environ.items() if name not in _GIT_OVERRIDES}

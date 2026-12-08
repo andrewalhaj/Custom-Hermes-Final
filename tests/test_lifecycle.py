@@ -1,6 +1,7 @@
-"""What the store holds for a fact's lifecycle: the hash of its text, the pointer to the fact that replaced
-it, the columns that retire it, the indexes over current facts, the two functions that read them, and
-who wrote a fact and in which turn.
+"""What the store holds for a fact's lifecycle.
+
+The hash of its text, the pointer to the fact that replaced it, the columns that retire it, the indexes
+over current facts, the two functions that read them, and who wrote a fact and in which turn.
 
 Run against the throwaway Postgres of the store tests, with every migration applied. A current fact is
 one that is neither superseded nor retired.
@@ -34,9 +35,11 @@ def keep(conn, body, *, project=None, angle=None):
 
 
 def only_the_vector_index(conn):
-    """Leave the planner the vector index alone for the nearest rows. On a table this small it otherwise
-    reads every row, or the rows of one project, and sorts them, which is exact and tests nothing of the
-    index's scan."""
+    """Leave the planner the vector index alone for the nearest rows.
+
+    On a table this small it otherwise reads every row, or the rows of one project, and sorts them, which is
+    exact and tests nothing of the index's scan.
+    """
     for way in ("seqscan", "bitmapscan", "sort"):
         conn.execute(f"set enable_{way} = off")
 

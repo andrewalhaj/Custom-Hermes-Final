@@ -1,6 +1,6 @@
-"""Prove each guard step in .github/workflows/ci.yml against its failing and passing cases (CONTRIBUTING.md C6).
+"""Prove each guard step in .github/workflows/ci.yml against its failing and passing cases.
 
-Ported from the previous repository under rule C9 (issue #3). Each test takes a step's `run` script from the
+Ported from the previous repository. Each test takes a step's `run` script from the
 workflow and runs it the way GitHub runs `shell: bash` (`bash --noprofile --norc -eo pipefail`) inside a
 throwaway git repository built for the case. A failing case passes only if the step fails with the message
 that names its cause, so a step that breaks for some other reason cannot pass a test by accident.
@@ -1317,7 +1317,7 @@ def test_a_byte_that_is_not_utf8_shows_in_the_summary_and_is_not_dropped(tmp_pat
 
 
 def fills_the_cap(summary):
-    """A cut summary is as long as the step's limit of 900,000 bytes allows, and no longer (#44)."""
+    """A cut summary is as long as the step's limit of 900,000 bytes allows, and no longer."""
     return 899_000 < len(summary.encode()) <= 900_000
 
 
@@ -1575,8 +1575,11 @@ NOT_THE_ARCHIVE = b"not the archive the release published\n"
 
 
 def lint(tmp_path, *, workflow=SOUND_WORKFLOW, hook=SOUND_HOOK, dependabot=None, path=None):
-    """The lint step's exit code and output in a repository that holds one workflow and the hook, and
-    Dependabot's file when `dependabot` gives its text. `path` is the whole PATH the step runs with."""
+    """The lint step's exit code and output in a repository that holds one workflow and the hook.
+
+    Dependabot's file is there too when `dependabot` gives its text. `path` is the whole PATH the step runs
+    with.
+    """
     # actionlint finds the workflows from the repository's root, which it takes from git.
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     files = {".github/workflows/ci.yml": workflow, ".githooks/pre-commit": hook}
@@ -1679,9 +1682,12 @@ def test_ci_installs_the_pinned_linters_checked_against_their_checksums_before_t
 
 
 def install_linters(tmp_path, matching):
-    """The install step's exit code, its output, how many archives it downloaded and what it added to the
-    job's PATH, run with a curl that writes NOT_THE_ARCHIVE for every download and a tar that unpacks nothing. The first `matching` of the
-    step's three checksums are replaced by that file's own, so that the step reaches the check after them."""
+    """The install step's exit code, its output, how many archives it downloaded and what it added to PATH.
+
+    It is run with a curl that writes NOT_THE_ARCHIVE for every download and a tar that unpacks nothing. The
+    first `matching` of the step's three checksums are replaced by that file's own, so that the step reaches
+    the check after them.
+    """
     script = step_script(LINT_INSTALL)
     pinned = re.findall(r"\b[0-9a-f]{64}\b", script)
     assert len(pinned) == len(LINTERS)

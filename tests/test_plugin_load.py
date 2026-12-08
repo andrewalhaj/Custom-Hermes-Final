@@ -1,4 +1,4 @@
-"""Load custom_build the way an agent host does (ARCHITECTURE.md section 1; CONTRIBUTING.md 8 and 8.2).
+"""Load custom_build the way an agent host does.
 
 Each case copies the plugin into a throwaway Hermes home and runs Hermes v0.23.1's ordinary discovery, its
 memory-provider loader, or `hermes plugins doctor --ci`, in a process of its own, because Hermes keeps its
@@ -113,8 +113,11 @@ def break_register(plugin_dir):
 
 
 def load(tmp_path, *, enabled=True, broken=False, provider=False, init=None, manifest=None):
-    """Hermes's entry for the plugin after ordinary discovery in a throwaway home, and, with `provider`,
-    what its memory-provider loader gave. `init` and `manifest` are each an (old, new) change to the copy."""
+    """Hermes's entry for the plugin after ordinary discovery in a throwaway home.
+
+    With `provider`, also what its memory-provider loader gave. `init` and `manifest` are each an (old, new)
+    change to the copy.
+    """
     home = tmp_path / "home"
     plugin = copy_plugin(home / "plugins" / "custom_build")
     if broken:
@@ -212,8 +215,10 @@ def test_the_provider_defines_only_what_the_interface_requires_and_prefetch():
 
 
 def crash(tmp_path, *, machine_name):
-    """A provider loaded by Hermes whose prefetch() and initialize() are each made to raise: prefetch's
-    answer, and the (level, event) lines the failure module left in Hermes's own `errors.log`."""
+    """A provider loaded by Hermes whose prefetch() and initialize() are each made to raise.
+
+    Gives prefetch's answer, and the (level, event) lines the failure module left in Hermes's own `errors.log`.
+    """
     home = tmp_path / "home"
     copy_plugin(home / "plugins" / "custom_build")
     setting = f"  entries:\n    custom_build:\n      settings:\n        machine_name: {machine_name}\n"

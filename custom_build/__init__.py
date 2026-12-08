@@ -1,12 +1,9 @@
-"""custom_build: one Hermes plugin, which Hermes loads twice (ARCHITECTURE.md section 1).
+"""custom_build: one Hermes plugin, which Hermes loads twice.
 
 `register()` runs under both loads: the ordinary one, from `plugins.enabled`, and the memory-provider
 one, from `memory.provider`. Both hand Hermes the key formats its redactor does not cover, so the
-provider never writes without them; only the provider load registers the provider. The package also
-holds the failure module (`failures`), the settings (`settings`), the project key (`project`), the
-two tools (`tool`), the filter on a stored fact (`write_path`), the model that embeds one
-(`embedding`), the search (`search`) and automatic recall (`recall`). The ordinary load also registers the `hermes custom-build` command, which scheduled
-jobs run under.
+provider never writes without them, and the build's auxiliary task. Only the provider load registers the
+provider, and only the ordinary load the `hermes custom-build` command, which scheduled jobs run under.
 """
 
 import argparse
@@ -55,11 +52,11 @@ def _read_judge() -> judge.At:
 class CustomBuildProvider(MemoryProvider):
     """The memory provider Hermes selects with `memory.provider`.
 
-    It recalls by meaning and by words before each turn, offers two tools, `store_fact` and
-    `search_memory`, keeps the turn Hermes starts, mirrors the writes Hermes reports to built-in
-    memory, and hands each finished turn of a primary session to extraction; every method not defined here is Hermes's default. Each method Hermes calls goes through
-    the boundary wrapper, so an unexpected exception is recorded as `unhandled`; prefetch() then returns
-    RECALL_CRASHED, and any other method raises it again.
+    It recalls by meaning and by words before each turn, offers two tools, `store_fact` and `search_memory`,
+    keeps the turn Hermes starts, mirrors the writes Hermes reports to built-in memory, and hands each
+    finished turn of a primary session to extraction. Every method not defined here is Hermes's default.
+    Each method Hermes calls goes through the boundary wrapper, so an unexpected exception is recorded as
+    `unhandled`; `prefetch()` then returns RECALL_CRASHED, and any other method raises it again.
     """
 
     def __init__(self) -> None:
@@ -87,9 +84,13 @@ class CustomBuildProvider(MemoryProvider):
 
     @failures.boundary(_read_settings)
     def initialize(self, session_id: str, **kwargs: object) -> None:
-        """Keep the session's name and, in a primary session, retry what the judge left undecided: the
-        facts that wait, as `fact_store.retry_queued` does, then the turns, as `extraction.retry_turns`
-        does, unless the store could not be opened for the first. Raises what they raise."""
+        """Keep the session's name and, in a primary session, retry what the judge left undecided.
+
+        The facts that wait go first, as `fact_store.retry_queued` does, then the turns, as `extraction.retry_turns`
+        does, unless the store could not be opened for the first.
+
+        Raises: what `fact_store.retry_queued` and `extraction.retry_turns` raise.
+        """
         self._session_id = session_id or None
         # Hermes names what kind of session starts, and asks that only a primary one writes: a subagent,
         # a cron run or a flush would each retry the same queue beside the session that owns it.
@@ -123,8 +124,10 @@ class CustomBuildProvider(MemoryProvider):
 
     @failures.boundary(_read_settings)
     def on_turn_start(self, turn_number: int, message: str, **kwargs: object) -> None:
-        """Keep the number of the user turn Hermes starts, for the facts stored in it, and its message,
-        for the facts extracted from it once it has ended."""
+        """Keep the number and the message of the user turn Hermes starts.
+
+        The number is for the facts stored in the turn, the message for the facts extracted from it once it has ended.
+        """
         self._turn = turn_number
         with self._starts:
             self._started.append((turn_number, message))
@@ -140,9 +143,12 @@ class CustomBuildProvider(MemoryProvider):
         messages: list[dict[str, object]] | None = None,
         **kwargs: object,
     ) -> None:
-        """Send a finished turn of a primary session to the extraction model and store what the judge
-        keeps of its answer, as `extraction.remember` does; nothing in any other session. The reply,
-        `assistant_content`, is not read. Raises what `extraction.remember` raises."""
+        """Send a finished turn of a primary session to extraction, as `extraction.remember` does.
+
+        Nothing happens in any other session. The reply, `assistant_content`, is not read.
+
+        Raises: what `extraction.remember` raises.
+        """
         if not self._primary:
             return
         extraction.remember(
@@ -156,12 +162,15 @@ class CustomBuildProvider(MemoryProvider):
         )
 
     def _turn_of(self, message: str) -> int | None:
-        """The number of the oldest kept turn that started with `message`, or None when none did. That
-        turn and those kept before it are let go: Hermes hands turns over in the order they ended, so
-        an older one still kept was never handed over."""
+        """The number of the oldest kept turn that started with `message`, or None when none did.
+
+        That turn and those kept before it are let go.
+        """
         with self._starts:
             for place, (number, started) in enumerate(self._started):
                 if started == message:
+                    # Hermes hands turns over in the order they ended, so an older one still kept was never
+                    # handed over.
                     del self._started[: place + 1]
                     return number
         return None
@@ -170,9 +179,12 @@ class CustomBuildProvider(MemoryProvider):
     def on_memory_write(
         self, action: str, target: str, content: str, metadata: dict[str, object] | None = None
     ) -> None:
-        """Mirror a write Hermes committed to `MEMORY.md` or `USER.md`, whichever `target` names, as
-        `mirror.mirror` does, with the entry as it was from `metadata["previous_content"]`. Raises what it
-        raises."""
+        """Mirror a write Hermes committed to `MEMORY.md` or `USER.md`, as `mirror.mirror` does.
+
+        `target` names the file, and the entry as it was is `metadata["previous_content"]`.
+
+        Raises: what `mirror.mirror` raises.
+        """
         previous = (metadata or {}).get("previous_content")
         mirror.mirror(
             action,

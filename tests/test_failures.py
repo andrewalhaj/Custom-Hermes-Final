@@ -1,4 +1,4 @@
-"""The failure catalog (ARCHITECTURE.md section 6.1; CONTRIBUTING.md rules F1 and F6)."""
+"""The failure catalog."""
 
 import pathlib
 import re

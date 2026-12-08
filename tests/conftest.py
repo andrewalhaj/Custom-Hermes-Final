@@ -1,15 +1,15 @@
-"""The throwaway database the store tests run against (issue #7), ported from the previous repository (C9).
+"""The throwaway database the store tests run against, and stand-ins for the Ollama and the judge.
 
 `db` gives each test an empty database with every migration applied in order, a login that joins
-`memory_agent` the way a maintainer adds a machine (OPERATIONS.md section 3), and a login that joins no
-group. The tests need a Postgres 17 server named by TEST_DATABASE_URL, a superuser connection; they fail,
-never skip, without it (C3). Roles are server-wide, so the server must be a throwaway one used by one test
-run at a time. The fixture fails before creating anything when the server already has one of its roles,
-including one left over from an interrupted run, and drops only the roles it created.
+`memory_agent` the way a maintainer adds a machine, and a login that joins no group. The tests need a
+Postgres 17 server named by TEST_DATABASE_URL, a superuser connection; they fail, never skip, without
+it. Roles are server-wide, so the server must be a throwaway one used by one test run at a time. The
+fixture fails before creating anything when the server already has one of its roles, including one left
+over from an interrupted run, and drops only the roles it created.
 
-`ollama` gives a test a stand-in for the Ollama that embeds: a server on this machine that speaks Ollama's
-two endpoints, the list of models and the embed call. `judge` gives one for the judge: a server that
-speaks its one endpoint. No model runs here.
+`ollama` gives a test a stand-in for the Ollama that embeds: a server on this machine that speaks
+Ollama's two endpoints, the list of models and the embed call. `judge` gives one for the judge: a server
+that speaks its one endpoint. No model runs here.
 """
 
 import http.server
@@ -33,13 +33,16 @@ AGENT = "host-a"  # a machine's login is named as the machine
 
 @pytest.fixture(autouse=True)
 def hermes_home(tmp_path, monkeypatch):
-    """A Hermes home of the test's own. A provider that starts reads the queue of facts kept there, and
-    without this it would read, and could empty, the one of whoever runs the tests."""
+    """A Hermes home of the test's own.
+
+    A provider that starts reads the queue of facts kept there, and without this it would read, and could
+    empty, the one of whoever runs the tests.
+    """
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes-home"))
 
 
 def refuse_existing_roles(admin):
-    """Fail before anything is created when the server already has a role the tests make (C7)."""
+    """Fail before anything is created when the server already has a role the tests make."""
     found = admin.execute(
         "select rolname from pg_roles where rolname = any(%s) order by rolname", ([AGENT, *GROUP_ROLES],)
     ).fetchall()
@@ -60,8 +63,10 @@ def db():
 
 @pytest.fixture
 def db_before_newest():
-    """As `db`, with every migration but the newest applied: the store a plugin runs against in the time
-    before the newest one reaches it."""
+    """As `db`, with every migration but the newest applied.
+
+    It is the store a plugin runs against in the time before the newest one reaches it.
+    """
     yield from _database(MIGRATIONS[:-1])
 
 

@@ -1,12 +1,10 @@
-"""Extraction: a model reads one turn and proposes the facts worth remembering from it, and the judge
-says which of them are kept.
+"""Extraction: a model proposes the facts worth remembering from one turn, and the judge says which are kept.
 
-`propose` asks the model. It is reached through Hermes's auxiliary client, as the build's own task, so a
-profile routes it with an `auxiliary.custom_build_extraction` block. Every failure is raised with its
-catalog code, and with a message that holds nothing that was sent and nothing the provider answered.
-`remember` is a whole turn: what the model proposes, the judge's verdict on each fact, and the store
-function for the ones it keeps, with one event that sums the turn up. A turn the judge was down for
-waits in `store_queue` with the facts not yet decided on, and `retry_turns` puts those to the judge again.
+`propose` asks the model, through Hermes's auxiliary client as the build's own task, which a profile
+routes with an `auxiliary.custom_build_extraction` block. `remember` is a whole turn: what the model
+proposes, the judge's verdict on each fact, and the store function for the ones it keeps. A turn the
+judge was down for waits in `store_queue`, and `retry_turns` puts its facts to the judge again. An error
+no function here names is not caught, and reaches the boundary wrapper.
 """
 
 import json
@@ -23,8 +21,10 @@ from . import fact_store, failures, judge, project, store_queue, write_path
 
 
 class _Ask(Protocol):
-    """What this module uses of Hermes's `call_llm`: the provider's answer to `messages`, sent as the
-    auxiliary task `task`, with the route that answered put into `route_info`."""
+    """What this module uses of Hermes's `call_llm`.
+
+    The provider's answer to `messages`, sent as the auxiliary task `task`; `route_info` is given the route.
+    """
 
     def __call__(self, *, task: str, messages: list[dict[str, str]], route_info: dict[str, str]) -> object: ...
 
@@ -72,27 +72,29 @@ class Failed(Exception):
 
 
 class Refused(Failed):
-    """The model's provider refused the account: logged out, billing, or forbidden. A Failed with a code of
-    its own, so a caller that does not tell them apart still records the right one."""
+    """The model's provider refused the account: logged out, billing, or forbidden.
+
+    A Failed with a code of its own, so a caller that does not tell them apart still records the right one.
+    """
 
     code: ClassVar[str] = "extract.refused"
 
 
 def propose(message: str, tool_results: list[str]) -> list[str]:
-    """The facts the extraction model proposes from one turn, each as text, in its order: none when it
-    finds nothing worth remembering.
+    """The facts the extraction model proposes from one turn, each as text, in its order.
 
-    The turn is the user's `message` and the turn's `tool_results`, each through the forced redaction
-    first, as `failures.redact` gives it, and never the agent's replies. One call to Hermes's auxiliary
-    client, as the task TASK, with the time the task's configuration gives it.
+    The turn is the user's `message` and its `tool_results`, each through `failures.redact` first, never the agent's
+    replies. One call to Hermes's auxiliary client, as the task TASK, with the time its configuration gives.
 
-    Raises Refused when the provider refuses the account, with the status 401, 402 or 403, or when
-    Hermes answered from another provider after what it calls an auth error or a payment error. Raises
-    Failed when the call fails in any other way Hermes or a provider raises by one of the types named
-    below, when Hermes answered from another provider at all, whose answer is discarded, and when the
-    answer is not a JSON array of texts that each say something; an array inside a Markdown code fence
-    is read. Not caught: any other error from the call, and an ImportError when Hermes's redactor
-    cannot be imported, before anything is sent.
+    Returns: the facts; `[]` when the model finds nothing worth remembering. An array inside a Markdown code
+        fence is read.
+    Raises:
+        Refused (extract.refused): the provider refused the account, with the status 401, 402 or 403, or
+            Hermes answered from another provider after what it calls an auth error or a payment error.
+        Failed (extract.error): the call failed in another way, by a type Hermes or a provider raises;
+            Hermes answered from another provider at all, whose answer is discarded; or the answer is not
+            a JSON array of texts that each say something.
+        The message of either holds nothing that was sent and nothing the provider answered.
     """
     turn = {"user": failures.redact(message), "tool_results": [failures.redact(result) for result in tool_results]}
     messages = [{"role": "system", "content": PROMPT}, {"role": "user", "content": json.dumps(turn)}]
@@ -141,14 +143,15 @@ def propose(message: str, tool_results: list[str]) -> list[str]:
 
 
 def results_of(messages: list[dict[str, object]] | None) -> list[str]:
-    """The text of each tool result of the turn `messages` ends with, in its order: the rows a tool
-    answered with after the last message of the user's. A result given as parts is the text of its text
-    parts, one to a line, and a result with no text is left out. An empty list when `messages` is None
-    or holds no message of the user's, which leaves no saying which results are the turn's.
+    """The text of each tool result of the turn `messages` ends with, in its order.
 
-    The list is read as it is when the turn is extracted, which can be after the next turn has started.
-    Hermes v0.23.1 builds each turn's list anew from the history, so a later turn adds nothing to it;
-    a Hermes that handed over one growing list would have this read the wrong turn's results."""
+    They are the rows a tool answered with after the last message of the user's. A result given as parts is the
+    text of its text parts, one to a line, and a result with no text is left out. `[]` when `messages` is None
+    or holds no message of the user's, which leaves no saying which results are the turn's.
+    """
+    # Read as the list is when the turn is extracted, which can be after the next turn has started. Hermes
+    # v0.23.1 builds each turn's list anew from the history, so a later turn adds nothing to it; a Hermes that
+    # handed over one growing list would have this read the wrong turn's results.
     rows = messages or []
     last = max((place for place, row in enumerate(rows) if row.get("role") == "user"), default=None)
     if last is None:
@@ -169,16 +172,28 @@ def results_of(messages: list[dict[str, object]] | None) -> list[str]:
 
 
 class _Settled(NamedTuple):
-    """What became of one proposed fact: `outcome`, one of the keys of _COUNTED or "down", the judge's
-    requests for it, and for "down" the judge's code."""
+    """What became of one proposed fact.
+
+    `outcome` is a key of _COUNTED or "down", `requests` the judge's requests for it, `down` the judge's code then.
+    """
 
     outcome: str
     requests: int = 0
     down: str = ""
 
 
-# Under which of a turn's counts each outcome goes. A fact the judge refused to read, and one the store
-# function could not compare with a stored fact, were not decided on either.
+# What can become of one proposed fact, and under which of a turn's counts each outcome goes:
+#   held         a current fact of the turn's project already holds the text; the judge is not asked
+#   dropped      the gate dropped it
+#   unsupported  no part of the turn states it
+#   stored       stored, as `user_stated` when the user's message states it, else as `tool_observed`
+#   refused      the judge refused a request about it as over its context, here or in the store function,
+#                after judge.error and store.gate_error are recorded: the fact is dropped
+#   waits        the judge could not compare it with a stored fact, which the store function recorded: it
+#                is in the queue of single facts
+#   failed       any other error of the store function, which has recorded it
+# "down" has no count: the judge failed or did not answer in time, judge.error or judge.timeout is
+# recorded, nothing is stored, and what becomes of the fact is the caller's.
 _COUNTED: Final = {
     "held": "held",
     "dropped": "dropped",
@@ -213,22 +228,9 @@ def _settle(
     at: judge.At,
     timeout: float | None,
 ) -> _Settled:
-    """Put one fact proposed from `turn`, its text `body` already redacted, to the judge, and store it
-    when the judge keeps it, with `timeout` seconds for each request to the Ollama, as
-    `fact_store.attempt` takes it.
+    """Put one fact proposed from `turn`, its text `body` already redacted, to the judge, and store it when kept.
 
-    The outcome is "held" when a current fact of the turn's project already holds the text, and the
-    judge is not asked; "dropped" when the gate drops it and "unsupported" when no part of the turn
-    states it; "stored" when the store function stored it, with the basis `user_stated` when the user's
-    message states it and `tool_observed` when a tool result does; "waits" when the store function
-    could not have the judge compare it with a stored fact and put it in the queue of single facts, and
-    "failed" for any other error of its, each of which it has recorded. It is "refused" when the judge
-    refuses a request about it as over its context, here or in the store function, after `judge.error`
-    and `store.gate_error` are recorded as failed: the fact is dropped. It is "down" when the judge fails
-    or does not answer in time, after its code, `judge.error` or `judge.timeout`, is recorded as
-    failed: nothing is stored, and what becomes of the fact is the caller's.
-
-    Not caught: what `fact_store.holder` and `fact_store.attempt` do not catch.
+    What became of it and what was recorded, as the comment at _COUNTED says. `timeout` is as for `fact_store.attempt`.
     """
     if fact_store.holder(conn, body, turn.project) is not None:
         return _Settled("held")
@@ -298,32 +300,27 @@ def remember(
     read_ollama_url: Callable[[], str],
     read_judge: Callable[[], judge.At],
 ) -> None:
-    """Propose facts from one finished turn and store the ones the judge keeps, as extracted facts of
-    the session's project, with `session_id` and `turn`, the turn they came from or None when it is not
-    known. The turn is the user's `message` and what `results_of` gives for `messages`: never a reply.
+    """Propose facts from one finished turn and store the ones the judge keeps.
 
-    The store is opened first, and nothing is sent anywhere when it cannot be: `failures.connect`
-    records why. A model that fails is recorded as failed, as `extract.refused` or `extract.error`,
-    with no reason, and nothing more happens. Otherwise each proposed fact, redacted, in its order,
-    goes through `_settle`, with `fact_store.EXTRACT_EMBED_SECONDS` for each request to the Ollama.
+    They are stored as extracted facts of the session's project, with `session_id` and `turn`, the turn they
+    came from or None when it is not known. The turn is the user's `message` and what `results_of` gives for
+    `messages`: never a reply. The store is opened first, and nothing is sent anywhere when it cannot be.
+    Each proposed fact, redacted, goes through `_settle` in its order. A fact the judge cannot decide on is
+    never stored: when the judge is down, that fact and every one proposed after it wait in `store_queue`
+    with the turn, for `retry_turns`.
 
-    A fact the judge cannot decide on is never stored. When the judge fails or does not answer in time,
-    that fact and every one proposed after it wait in `store_queue` with the turn, redacted, for
-    `retry_turns`, none of them asked about now, and `store.gate_error` is recorded as failed with the
-    judge's code and QUEUED as its reason. A fact whose request the judge refuses as over its context
-    is dropped, and the next one is asked about.
-
-    Last, `extract.turn` is recorded, as ok, or as empty when the model proposed nothing. Its detail
-    holds counts and sizes only: `chars`, the characters of the message and the results, and `results`,
-    how many; `proposed` and what became of them, `stored`, `held`, `dropped`, `unsupported`,
-    `undecided` and `failed`, with `queued`, how many of the undecided wait with the turn;
-    `judge_requests`, the requests of the facts the judge decided on; and `seconds`, from the call to
-    the event. The connection is closed before returning.
-
-    Not caught: settings.Unusable from the three readers, what `project.current` raises, an ImportError
-    when Hermes's redactor cannot be imported, what `propose` and `_settle` do not catch, what
-    `store_queue` raises for a queue that cannot be written, and what psycopg raises for a connection
-    lost between two facts. A turn that crashes records no `extract.turn`.
+    Records: extract.refused or extract.error (failed) when the model fails, and nothing more happens;
+        store.gate_error (failed), with the judge's code and QUEUED as its reason, when the turn waits; and
+        last extract.turn (ok, or empty when nothing was proposed), whose detail holds counts and sizes
+        only: chars, results, proposed, stored, held, dropped, unsupported, undecided, queued (the undecided
+        that wait with the turn), failed, judge_requests (of the facts the judge decided on) and seconds. A
+        turn that crashes records no extract.turn. For each fact put to the judge: judge.error or
+        judge.timeout (failed) when it is down; judge.error, then store.gate_error (failed), when it refuses
+        the request as over its context; what `fact_store.attempt` records. Also what `failures.connect`
+        records.
+    Raises: settings.Unusable; what `project.current` raises; what `store_queue` raises for a queue that
+        cannot be written; what psycopg raises for a connection lost between two facts; what `fact_store.attempt`
+        raises.
     """
     started = time.monotonic()
     machine_name, database_url = read_settings()
@@ -395,29 +392,22 @@ def remember(
 def retry_turns(
     *, read_settings: failures.ReadSettings, read_ollama_url: Callable[[], str], read_judge: Callable[[], judge.At]
 ) -> None:
-    """Put the facts of each turn that waits in `store_queue` to the judge again, the turns tried least
-    first, and store the ones it keeps, as the machine, the project, the session and the turn they were
-    queued with.
+    """Put the facts of each turn that waits in `store_queue` to the judge again, and store the ones it keeps.
 
-    Each fact goes through `_settle`, with `embedding.EMBED_SECONDS` for each request to the Ollama. A
-    fact the judge decides on, kept or not, or that a current fact already holds, leaves its turn, and
-    `store.gate_error` is recorded as degraded with the tries its turn took in its detail. One the
-    judge refuses as over its context leaves too, recorded as `_settle` records it. A turn with no fact
-    left leaves the queue.
+    The turns tried least go first, and a fact is stored as the machine, the project, the session and the
+    turn it was queued with. Each fact goes through `_settle`, with the wait a store inside a turn has. One
+    that is decided, already held or refused leaves its turn, and a turn with no fact left leaves the queue.
+    The pass ends, the turn keeping what is undecided, when the judge is down; when a kept fact must wait on
+    its own for the judge, which takes it out of the turn with the time the turn was queued; or when the
+    store function fails for one in any other way. So a service that is down is asked once a start. A try is
+    counted before it is made, so one whose try raises is counted. Nothing is read or opened for an empty
+    queue, and a store that cannot be opened leaves the queue as it was.
 
-    When the judge fails or does not answer in time, the turn stays with that fact and the ones after
-    it, `store.gate_error` is recorded as failed with the judge's code and QUEUED as its reason, and
-    the pass ends: a judge that is down is asked once a start, however many turns wait. When the judge
-    fails on whether a kept fact replaces a stored one, the store function has recorded it and put the
-    fact in the queue of single facts, with the time its turn was queued: the turn stays with the facts
-    after it, and the pass ends. When the store function fails for a kept fact in any other way, which
-    it has recorded, the turn stays with that fact and the ones after it and the pass ends too. A try
-    is counted for a turn before it is made, so one whose try raises is counted.
-
-    Nothing is read and nothing is opened for an empty queue. When the store cannot be opened,
-    `failures.connect` records why and the queue is left as it was. Not caught: settings.Unusable from
-    the three readers, what `_settle` does not catch, and what `store_queue` raises for a queue that
-    cannot be read or written.
+    Records: store.gate_error (degraded), with the turn's tries in its detail, for each fact that leaves
+        decided or held; store.gate_error (failed), with the judge's code and QUEUED as its reason, when the
+        judge is down; what `remember` records for each fact put to the judge; what `failures.connect` records.
+    Raises: settings.Unusable; what `store_queue` raises for a queue that cannot be read or written; what
+        `fact_store.attempt` raises.
     """
     queued = store_queue.waiting_turns()
     if not queued:

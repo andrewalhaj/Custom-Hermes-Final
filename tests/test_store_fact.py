@@ -70,8 +70,10 @@ def model(ollama):
 
 @pytest.fixture(autouse=True)
 def judged(judge):
-    """The stand-in judge every search reranks through. It gives each fact 0.5 unless a case says otherwise,
-    which leaves the fused order as it is."""
+    """The stand-in judge every search reranks through.
+
+    It gives each fact 0.5 unless a case says otherwise, which leaves the fused order as it is.
+    """
     JUDGE["at"] = judge_at(judge)
     return judge
 
@@ -1287,8 +1289,10 @@ def test_a_queued_fact_whose_retry_crashes_moves_behind_the_others(db, monkeypat
 
 
 def start(db, monkeypatch, **kwargs):
-    """Start the provider the way Hermes does, through its own memory manager, which hands on what it is
-    told of the session; returns the provider."""
+    """Start the provider the way Hermes does, through its own memory manager, and return it.
+
+    The manager hands on what it is told of the session.
+    """
     from agent.memory_manager import MemoryManager
 
     monkeypatch.setattr(custom_build, "_read_settings", lambda: (AGENT, db["agent"]))
@@ -1354,8 +1358,10 @@ EDITED = "Andrew prefers four spaces in Python."
 
 
 def memory(db, monkeypatch):
-    """Hermes's own memory manager, with the provider started in a primary session: the manager is what
-    reports a built-in memory write to a provider."""
+    """Hermes's own memory manager, with the provider started in a primary session.
+
+    The manager is what reports a built-in memory write to a provider.
+    """
     from agent.memory_manager import MemoryManager
 
     monkeypatch.setattr(custom_build, "_read_settings", lambda: (AGENT, db["agent"]))

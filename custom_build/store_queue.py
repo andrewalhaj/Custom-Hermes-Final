@@ -1,11 +1,10 @@
-"""The queue a fact waits in when the judge could not decide on it, so that it is neither stored
-unchecked nor forgotten.
+"""The queue a fact waits in when the judge could not decide on it: neither stored unchecked nor forgotten.
 
-It is a file of the plugin's own under the Hermes home of the machine, which a reinstall of the plugin
-leaves in place. A fact the store function could not compare with a stored one waits on its own; a fact
-the extraction model proposed that the judge failed on, or never got to, waits with its turn, which the judge is to
-check it against, the turn kept once with all its facts still undecided. Everything is redacted before
-it comes here. Nothing in this module is caught: a queue that cannot be opened or written is a crash.
+It is a file of the plugin's own under the Hermes home, which a reinstall leaves in place. A fact the
+store function could not compare with a stored one waits on its own. A fact the extraction model
+proposed that the judge failed on, or never got to, waits with its turn, kept once with all its facts
+still undecided. Everything is redacted before it comes here. Nothing in this module is caught: a queue
+that cannot be opened or written is a crash.
 """
 
 import contextlib
@@ -35,13 +34,19 @@ _TURNS: Final = (
 
 
 class Waiting(NamedTuple):
-    """A fact as the store function takes it: its text, already redacted, what it rests on, the project's
-    key or None, the machine that stores it, the session it came from or None, and who wrote it, EXPLICIT
-    or EXTRACTED, which has no default: the store trusts a fact stored on purpose most, so whoever makes
-    one says which it is. `queued_at` is the time `add` put it in the queue, as ISO text with its zone,
-    by this machine's clock: None for a fact that has not waited, and for one queued before the queue
-    kept a time. `source_turn` is the session's user turn the fact came from, as Hermes numbers it:
-    None for a fact stored before any turn started, and for one queued before the queue kept a turn."""
+    """A fact as the store function takes it, its text already redacted.
+
+    Attributes:
+        body, basis: the text, and what it rests on.
+        project, machine_name, session_id: the project's key or None, the machine that stores it, and the
+            session it came from or None.
+        origin: who wrote it, EXPLICIT or EXTRACTED. It has no default: the store trusts a fact stored on
+            purpose most, so whoever makes one says which it is.
+        queued_at: when it first waited, as ISO text with its zone, by this machine's clock. None for a fact
+            that has not waited, and for one queued before the queue kept a time.
+        source_turn: the session's user turn it came from, as Hermes numbers it. None for a fact stored
+            before any turn started, and for one queued before the queue kept a turn.
+    """
 
     body: str
     basis: str
@@ -54,11 +59,16 @@ class Waiting(NamedTuple):
 
 
 class WaitingTurn(NamedTuple):
-    """A turn the judge has not decided on: the user's message and the turn's tool results, each already
-    redacted, the facts proposed from it that are still undecided, redacted and in the order they were
-    proposed, the project's key or None, the machine, the session or None, and the session's user turn,
-    as Hermes numbers it, or None when it is not known. `queued_at` is the time `add_turn` put it in the
-    queue, as ISO text with its zone, by this machine's clock: None for a turn that has not waited."""
+    """A turn the judge has not decided on, everything in it already redacted.
+
+    Attributes:
+        message, tool_results: the user's message and the turn's tool results.
+        facts: the facts proposed from it that are still undecided, in the order they were proposed.
+        project, machine_name, session_id: the project's key or None, the machine, and the session or None.
+        source_turn: the session's user turn, as Hermes numbers it, or None when it is not known.
+        queued_at: when `add_turn` queued it, as ISO text with its zone, by this machine's clock. None for a
+            turn that has not waited.
+    """
 
     message: str
     tool_results: list[str]
@@ -78,8 +88,11 @@ def _open() -> contextlib.closing[sqlite3.Connection]:
 
 
 def add(fact: Waiting) -> None:
-    """Put `fact` in the queue, with one try counted, the one that just failed. Its `queued_at` is the
-    time it is now, unless it has one already, from the turn it waited with: that one is kept."""
+    """Put `fact` in the queue, with one try counted, the one that just failed.
+
+    Its `queued_at` is the time it is now, unless it has one already, from the turn it waited with: that one is
+    kept.
+    """
     # A fact replaces nothing stored since it first waited, so a second wait must not move that time.
     queued = fact._replace(queued_at=fact.queued_at or datetime.datetime.now(datetime.UTC).isoformat())
     # The inner `db` commits, or rolls back when the insert raises.
@@ -88,8 +101,11 @@ def add(fact: Waiting) -> None:
 
 
 def waiting() -> list[tuple[int, Waiting, int]]:
-    """Every fact in the queue as (its row, the fact, the tries counted so far): the facts tried least
-    first, and among those the oldest, so that a fact the judge keeps failing on moves behind the others."""
+    """Every fact in the queue as (its row, the fact, the tries counted so far).
+
+    The facts tried least come first, and among those the oldest, so that a fact the judge keeps failing on
+    moves behind the others.
+    """
     with _open() as db:
         # The cast: sqlite3 gives rows of anything, and these three columns are what the table declares.
         rows = cast(
@@ -119,16 +135,14 @@ def again(row: int) -> None:
 
 
 def add_turn(turn: WaitingTurn) -> None:
-    """Put `turn` in the queue, with one try counted, the one that just failed, and the time it is now
-    as its `queued_at`."""
+    """Put `turn` in the queue, with one try counted, the one that just failed, and now as its `queued_at`."""
     queued = turn._replace(queued_at=datetime.datetime.now(datetime.UTC).isoformat())
     with _open() as db, db:
         db.execute("insert into queued_turns (turn, attempts) values (?, 1)", (json.dumps(queued._asdict()),))
 
 
 def waiting_turns() -> list[tuple[int, WaitingTurn, int]]:
-    """Every turn in the queue as (its row, the turn, the tries counted so far): the turns tried least
-    first, and among those the oldest."""
+    """Every turn in the queue as (its row, the turn, its tries so far), the least tried and then the oldest first."""
     with _open() as db:
         # The cast: sqlite3 gives rows of anything, and these three columns are what the table declares.
         rows = cast(

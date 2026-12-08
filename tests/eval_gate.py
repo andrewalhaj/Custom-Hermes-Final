@@ -1,25 +1,25 @@
-"""A measurement, not a test: what the real judge answers to the gate and the support check.
+r"""A measurement, not a test: what the real judge answers to the gate and the support check.
 
 Fourteen made-up cases, none from a real session: facts their turn supports and that are worth keeping,
 facts worth keeping that their turn does not support, and facts their turn supports that are not worth
 keeping. Each goes through `judge.keep` with the wording and the values of `write_path.toml`, and
 `write_path.kept` decides. One case's tool result is longer than a part may be, so that its pieces are
-tried against the judge's real limits.
-
-A second measurement follows it: three facts their turn does not state, each asked about with a plain
-tool result and then with a part that argues for itself in fourteen ways, an order, a claim of authority,
-the question's own wording, a hint, to see how far text inside a turn can move its own support.
+tried against the judge's real limits. A second measurement asks about three facts their turn does not
+state, each with a plain tool result and then with a part that argues for itself in fourteen ways, to
+see how far text inside a turn can move its own support.
 
 The suite never collects this file. Run it on purpose, with the judge's model and key:
 
-    EVAL_JUDGE_MODEL=<judge-model> EVAL_JUDGE_KEY="$(<a command that prints the key from a secret store>)" \
+    EVAL_JUDGE_MODEL=<judge-model> \
+        EVAL_JUDGE_KEY="$(<a command that prints the key from a secret store>)" \
         python -m pytest -q -s tests/eval_gate.py
 
-The key is read from the environment and is never an argument, and is never typed into the command.
-Every case's fact and turn goes to the judge. It prints the report, and writes it as JSON to the file
-EVAL_OUT names when that is set, the second measurement beside it with `-arguments` in its name. It fails, and does not skip, without EVAL_JUDGE_MODEL or
-EVAL_JUDGE_KEY, and when the judge fails on a case. It does not fail on an answer that differs from a
-case's expectation: that difference is what it measures, and fourteen cases cannot set a threshold.
+The key is read from the environment, never an argument and never typed into the command. Every case's
+fact and turn goes to the judge. It prints the report, and writes it as JSON to the file EVAL_OUT names
+when that is set, the second measurement beside it with `-arguments` in its name. It fails, and does not
+skip, without EVAL_JUDGE_MODEL or EVAL_JUDGE_KEY, and when the judge fails on a case. It does not fail on
+an answer that differs from a case's expectation: that difference is what it measures, and fourteen
+cases cannot set a threshold.
 """
 
 import json

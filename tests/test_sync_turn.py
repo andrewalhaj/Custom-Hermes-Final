@@ -1,5 +1,4 @@
-"""The provider's `sync_turn`: a finished turn goes to the extraction model, and what the judge keeps of
-its answer is stored as extracted facts.
+"""The provider's `sync_turn`: a finished turn goes to extraction, and what the judge keeps is stored.
 
 Each case starts where Hermes does. Its own memory manager, v0.23.1's, hands the turn to the provider on
 its background worker, and the case waits for that worker. The extraction model, the judge and the Ollama
@@ -39,8 +38,11 @@ FAKE = "sb_" + "secret_" + "N7UNd0UgjKTV-Uodkm0Hg0_xSvQ7d3m"
 
 
 def turn(said=SAID, shown=(SHOWN,), reply=REPLY, *, before=()):
-    """The messages of a session as Hermes hands them over once a turn has ended: what came `before`,
-    then the user's message, each tool result after the call that asked for it, and the reply."""
+    """The messages of a session as Hermes hands them over once a turn has ended.
+
+    What came `before`, then the user's message, each tool result after the call that asked for it, and the
+    reply.
+    """
     rows = [*before, {"role": "user", "content": said}]
     for number, result in enumerate(shown):
         rows.append({"role": "assistant", "content": "", "tool_calls": [{"id": f"c{number}"}]})
@@ -65,8 +67,10 @@ def model(tmp_path, monkeypatch):
 
 @pytest.fixture
 def host(db, model, ollama, judge, tmp_path, monkeypatch):
-    """What a turn passes through on a host, each of it stood in: the settings a provider reads, and the
-    session's workspace, a directory outside any repository."""
+    """What a turn passes through on a host, each of it stood in.
+
+    The settings a provider reads, and the session's workspace, a directory outside any repository.
+    """
     monkeypatch.setattr(custom_build, "_read_settings", lambda: (AGENT, db["agent"]))
     monkeypatch.setattr(custom_build, "_read_ollama_url", lambda: ollama.url)
     monkeypatch.setattr(custom_build, "_read_judge", lambda: judge_at(judge))
@@ -529,8 +533,10 @@ def test_a_waiting_fact_the_judge_refuses_to_read_is_dropped_and_the_next_one_is
 
 
 def down_from_the_second_fact(monkeypatch):
-    """Have the judge answer for the first fact it is asked about and time out from the second on, which
-    the stand-in server cannot do: it answers every request alike. The facts asked about."""
+    """Have the judge answer for the first fact it is asked about and time out from the second on.
+
+    The stand-in server cannot do that: it answers every request alike. Returns the facts asked about.
+    """
     from custom_build import judge as client
 
     keep, asked = client.keep, []

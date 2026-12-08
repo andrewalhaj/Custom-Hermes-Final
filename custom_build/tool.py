@@ -1,15 +1,8 @@
-"""The two tools the provider offers: one stores a fact on purpose, one searches the stored facts.
+"""The two tools the provider offers the agent: `store_fact` and `search_memory`.
 
-`store_fact` answers one of three ways, so that a failure never reads as a stored fact or as a refusal:
-`{"stored": id}`, with `"superseded": id` beside it when the new fact replaced a stored one;
-`{"refused": why}`, for a text the filter turns away or an argument the model got wrong; `{"error": code}`,
-for a failure the tool expects, which is recorded under that code first, with `"queued": true` or
-`false` beside `store.gate_error`, the one failure after which a fact may still be stored later. A
-stored fact has its vector and the build that made it: a fact that cannot be embedded is not stored.
-`search_memory` answers `{"results": [...]}`, empty when there is nothing to find, or `{"error": ...}` with a reason
-in words for a query the model got wrong, or with the code of a failure, recorded first. `search.find` is
-the search under it, which automatic recall uses too. Every fact goes through the one store function,
-`fact_store.attempt`.
+Each answers a mapping. A failure the tool expects is `{"error": code}`, recorded under that code first,
+and never reads as a result or as a refusal. An error no function here names is not caught, and reaches
+the boundary wrapper.
 """
 
 from collections.abc import Callable, Mapping
@@ -72,32 +65,26 @@ def store_fact(
     read_ollama_url: Callable[[], str],
     read_judge: Callable[[], judge.At],
 ) -> Mapping[str, object]:
-    """Run the tool for one call and return its answer. `turn` is the session's user turn the call is
-    made in, stored with the fact as the turn it came from, or None before any turn has started.
+    """Run the `store_fact` tool for one call.
 
-    `{"refused": why}` when `fact` is not text, `basis` is not one of BASES, or the redacted text fails
-    the pattern filter, as a whole or in what is left of it beside the masked parts; nothing is
-    recorded, the store is not opened and nothing is sent to the Ollama. `{"error": code}`, after the
-    code is recorded as failed under the machine's name: `db.auth` or `db.unreachable` when the store
-    cannot be opened, `embed.unavailable` or `embed.model_mismatch` when `embedding.for_store` raises
-    it for the text's first `fact_store.EMBED_CHARS` characters, each connect and each read given
-    `embedding.EMBED_SECONDS`,
-    `db.unreachable` when the connection is lost during that or during the write, `db.query` when the
-    store refuses the write, by its row policy or for want of a grant. `{"error": "store.gate_error",
-    "queued": true or false}` when the judge had to decide whether the fact replaces a stored one and
-    could not: nothing is stored, and `queued` says whether the fact waits in `store_queue` to be tried again,
-    which it does unless the judge refused the request as over its context. Otherwise what
-    `fact_store`'s `_write` answers: `{"stored": id}`, the id of the new row or of the current fact of
-    this project that already holds the text, and `"superseded": id` beside it when the new fact replaced a stored one. A fact the store
-    refuses as a second current copy of its text, which another call stored at the same moment, is answered
-    `{"stored": id}` with that call's fact too, after `db.query` is recorded as degraded: that event
-    goes with a stored fact, not a failure. The connection is closed before returning.
+    `turn` is the session's user turn the call is made in, stored with the fact as the turn it came from, or
+    None before any turn has started.
 
-    Anything else is not caught: settings.Unusable from `read_settings`, `read_ollama_url` or
-    `read_judge`, what `project.current` raises for a workspace it cannot key, an ImportError when
-    Hermes's redactor cannot be imported, any other error from the store, such as a missing table or a
-    statement it cancels, and what `store_queue.add` raises for a queue that cannot be written. Nothing is
-    stored in any of those cases.
+    Returns:
+        {"stored": id}, the new row or the current fact of this project that already holds the text, with
+            "superseded": id beside it when the new fact replaced a stored one.
+        {"refused": why} when `fact` is not text, `basis` is not one of BASES, or the redacted text fails
+            the pattern filter, as a whole or in what is left of it beside the masked parts. Nothing is
+            recorded, the store is not opened and nothing is sent to the Ollama.
+        {"error": code} for a failure, recorded first. `store.gate_error` has "queued": true or false
+            beside it: whether the fact waits in `store_queue` to be tried again, which it does unless the
+            judge refused the request as over its context. Nothing is stored.
+    Records: db.auth or db.unreachable (failed) when the store cannot be opened, as `failures.connect` says;
+        db.unreachable, db.query, embed.unavailable, embed.model_mismatch, judge.error, judge.timeout and
+        store.gate_error (failed), as `fact_store.attempt` says for each; db.query (degraded)
+        for a fact another call stored at the same moment, which is answered {"stored": id} with that fact.
+    Raises: settings.Unusable; what `project.current` raises for a workspace it cannot key; what
+        `fact_store.attempt` raises.
     """
     fact, basis = args.get("fact"), args.get("basis")
     if not isinstance(fact, str):
@@ -134,11 +121,12 @@ def search_memory(
     read_ollama_url: Callable[[], str],
     read_judge: Callable[[], judge.At],
 ) -> dict[str, object]:
-    """Run the search tool for one call and return its answer.
+    """Run the `search_memory` tool for one call.
 
-    `{"results": [...]}` with what `search.find` found, an empty list when nothing matches. `{"error": why}`,
-    in words and with nothing recorded, when `query` is not text or is blank: the model's misuse.
-    `{"error": code}` with the code `search.find` recorded when the search failed. Raises what `search.find` raises.
+    Returns: {"results": [...]} with what `search.find` found, `[]` when nothing matches; {"error": why}, in
+        words and with nothing recorded, when `query` is not text or is blank, the model's misuse; or
+        {"error": code} with the code `search.find` recorded when the search failed.
+    Raises: what `search.find` raises.
     """
     query = args.get("query")
     if not isinstance(query, str) or not query.strip():

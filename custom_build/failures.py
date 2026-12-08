@@ -1,11 +1,10 @@
-"""The failure module: the catalog of codes, the one recording helper and the boundary wrapper
-(ARCHITECTURE.md sections 2, 6.1 and 7).
+"""The failure module: the catalog of codes, the one recording helper and the two wrappers.
 
 Every event is logged as one JSON line and written to memory.events with the same fields, through
-`record`. `boundary` wraps each method Hermes calls on the memory provider, and `job` runs each
-scheduled job on a host. tests/test_failures.py holds the catalog to the table in ARCHITECTURE.md 6.1,
-tests/test_record.py drives each handler in the helper to the code it emits, and tests/test_boundary.py
-and tests/test_job.py do the same for the two wrappers.
+`record`. `boundary` wraps each method Hermes calls on the memory provider, and `job` runs each scheduled
+job on a host; they are the only code that catches everything. tests/test_failures.py holds the catalog
+to the guide's table, tests/test_record.py drives each handler in the helper to the code it emits, and
+tests/test_boundary.py and tests/test_job.py do the same for the two wrappers.
 """
 
 import functools
@@ -155,15 +154,19 @@ REFUSED_LOGIN: Final = (
 
 
 class UnknownCode(ValueError):
-    """A code that is not in the catalog: a bug in the caller (rule F6)."""
+    """A code that is not in the catalog: a bug in the caller."""
 
 
 def redact(text: str) -> str:
-    """The recorder's forced redaction: Hermes's redactor with force on, which applies even on a host
-    that switched redaction off (ARCHITECTURE.md section 7). The two wrappers are to use it too.
+    """The recorder's forced redaction: Hermes's redactor with force on.
 
-    It masks the Supabase key formats only in a process where `register()` has handed Hermes the
-    build's patterns; a caller in a process that loads the plugin another way must see to that first."""
+    It applies even on a host that switched redaction off. It masks the Supabase key formats only in a process
+    where `register()` has handed Hermes the build's patterns; a caller that loads the plugin another way must
+    see to that first.
+
+    Raises: ImportError when Hermes's redactor cannot be imported. A caller that redacts before it sends or
+        stores then sends and stores nothing.
+    """
     # imported here, so that a redactor that cannot be imported is a failure of the write, not of the load
     from agent.redact import redact_sensitive_text
 
@@ -177,8 +180,10 @@ def _clean(value: dict[str, _Uncleaned]) -> dict[str, JSON]: ...
 @overload
 def _clean(value: _Uncleaned) -> JSON: ...
 def _clean(value: _Uncleaned) -> JSON:
-    """Text redacted and then cut, in that order (rule L4); a mapping's keys and values and a list's items
-    walked; the rest as it is. Two keys that are the same once redacted and cut become one."""
+    """Text redacted and then cut, in that order.
+
+    Mappings and lists are walked, the rest left as it is. Two keys that are the same once cleaned become one.
+    """
     if isinstance(value, str):
         return redact(value)[:TEXT_LIMIT]
     if isinstance(value, dict):
@@ -189,8 +194,10 @@ def _clean(value: _Uncleaned) -> JSON:
 
 
 def _lost(code: str, lost: str, source: JSON, why: str, error: Exception | None = None) -> None:
-    """The local fallback (rule F5): one ERROR line that names the event that did not reach the store, and
-    the type of the error that stopped it under its OpenTelemetry name (rule L3)."""
+    """The local fallback: one ERROR line that names the event that did not reach the store.
+
+    It carries the type of the error that stopped it, under its OpenTelemetry name.
+    """
     detail = {"lost": lost} if error is None else {"lost": lost, "error.type": type(error).__name__}
     logger.error(
         json.dumps(
@@ -220,29 +227,25 @@ def record(
     turn: int | None = None,
     detail: dict[str, JSON] | None = None,
 ) -> bool:
-    """Log one JSON line and write the matching memory.events row; return True when the row was written.
+    """Log one JSON line and write the matching memory.events row.
 
-    `conn` is a psycopg connection in autocommit mode with no transaction open, so that True means the
-    row is committed and not waiting on a caller's transaction; or None when the caller has none because
-    the store is down. The check is made once, before the insert, so the connection must not be shared
-    with a thread that opens transactions on it. `detail` holds IDs, counts, scores and hashes as values JSON and jsonb can carry, never
-    content. Every text value, the keys of `detail` among them, is redacted and then cut before it is
-    logged or stored. A failure code, or a failed or
-    degraded result, is logged at WARNING; any other event at INFO.
+    `conn` is a psycopg connection in autocommit mode with no transaction open, so that a written row is
+    committed and not waiting on a caller's transaction; or None when the store is down. It must not be
+    shared with a thread that opens transactions on it. `detail` holds IDs, counts, scores and hashes, as
+    values JSON and jsonb can carry, never content. Every text value, the keys of `detail` among them, is
+    redacted and then cut before it is logged or stored. A failure code, or a failed or degraded result, is
+    logged at WARNING; any other event at INFO.
 
-    Raises, before anything is logged or written: UnknownCode for a code outside the catalog, and
-    ValueError for an unknown result, a connection that is not in autocommit mode, or one with a
-    transaction open. Each is a bug in the caller.
-
-    Returns False in these three cases. The caller gets the same False for each; a reader of the log
-    tells them apart by the code of the ERROR line:
-    - Hermes's redactor cannot be imported (ImportError): `redact.failed`, with the error's type and no
-      text from the caller. Nothing of the event is logged or stored;
-    - `conn` is None: the event's line is logged, then `events.write_failed`;
-    - the store is down or closed, or its row policy refuses the row (STORE_ERRORS): the event's line is
-      logged, then `events.write_failed` with the error's type and SQL state, never its message.
-    Any other error is not caught here: not one the redactor raises, not one from a wrong query, and not
-    one from an argument the table cannot take, such as a turn past the column's range.
+    Returns: True when the row was written. False, the same for each case, when it was not; the code of the
+        ERROR line in the log tells them apart:
+        redact.failed: Hermes's redactor cannot be imported. Nothing of the event is logged or stored.
+        events.write_failed: `conn` is None; or the store is down or closed, or its row policy refuses the
+            row, which is logged with the error's type and SQL state, never its message. The event's own
+            line is logged first.
+    Raises: UnknownCode for a code outside the catalog, and ValueError for an unknown result, a connection
+        not in autocommit mode, or one with a transaction open: each before anything is logged or written,
+        and each a bug in the caller. Any other error from the redactor or the store, such as one for an
+        argument the table cannot take.
     """
     if code not in CATALOG:
         raise UnknownCode(code)
@@ -300,15 +303,14 @@ def record(
 def connect(
     machine_name: str, database_url: str
 ) -> tuple[psycopg.Connection[TupleRow], None] | tuple[None, Literal["db.auth", "db.unreachable"]]:
-    """A new connection to the store and None; or None and the code of why there is none.
+    """A new connection to the store, in autocommit mode as `record` needs it, which the caller closes.
 
-    The connection is in autocommit mode, as `record` needs it, and the caller closes it. When the store
-    cannot be opened (psycopg.OperationalError), the failure is recorded as failed under `machine_name`
-    and its code returned in the connection's place: `db.auth` when the server answered and refused the
-    login, `db.unreachable` for anything else, a timeout after CONNECT_TIMEOUT seconds among them. That
-    event has no reason, because psycopg's message names the host and the user, and no row, because
-    there is no store to write it to: an `events.write_failed` line follows it. Anything else is not
-    caught.
+    Returns: the connection and None; or None and the code of why there is none, `db.auth` when the server
+        answered and refused the login, `db.unreachable` for anything else, a timeout after CONNECT_TIMEOUT
+        seconds among them.
+    Records: that code (failed), under `machine_name`, with no reason, because psycopg's message names the
+        host and the user, and with no row, there being no store to write it to: an events.write_failed
+        line follows it.
     """
     try:
         return psycopg.connect(database_url, autocommit=True, connect_timeout=CONNECT_TIMEOUT), None
@@ -320,9 +322,11 @@ def connect(
 
 
 def _locations(exc: Exception) -> str:
-    """`exc`'s type and where it passed, as "Type at file:line in function; ...", innermost frame first so
-    that a cut keeps where it was raised. Never its message, a source line or a local variable: any of
-    them can hold content or a secret."""
+    """`exc`'s type and where it passed, as "Type at file:line in function; ...".
+
+    Never its message, a source line or a local variable: any of them can hold content or a secret.
+    """
+    # Innermost frame first, so that a cut keeps where it was raised.
     frames = reversed(traceback.extract_tb(exc.__traceback__))
     where = f"{type(exc).__name__} at " + "; ".join(f"{f.filename}:{f.lineno} in {f.name}" for f in frames)
     return where[:TEXT_LIMIT]
@@ -355,28 +359,21 @@ def boundary(read_settings: ReadSettings, *, note: _R) -> Callable[[Callable[_P,
 def boundary(read_settings: ReadSettings, *, note: _R | None = None) -> Callable[[Callable[_P, _R]], Callable[_P, _R]]:
     """Decorator for a method Hermes calls on the memory provider: the boundary wrapper.
 
-    The wrapped method returns what the method returns. When the method raises an Exception of any type,
-    the wrapper records `unhandled` as failed and then, with `note` given (prefetch), returns `note`, which
-    must say that recall failed and carry the code; with no `note` (any other method), raises the same
-    exception again.
+    The wrapped method returns what the method returns. When it raises an Exception of any type, the wrapper
+    records the crash and then, with `note` given (prefetch), returns `note`, which must say that recall
+    failed and carry the code; with no `note`, it raises the same exception again. Recording never changes
+    what the wrapper returns or raises. `read_settings()` gives the machine's name and the store's
+    connection string, or raises settings.Unusable; it is called only when the method has raised.
 
-    `read_settings()` gives the machine's name and the store's connection string, as `settings.read`
-    does, or raises settings.Unusable. It is called only when the method has raised.
-
-    The event's reason is the sanitized diagnostic: the exception's type and its stack locations (file,
-    line, function), never its message, through the forced redaction. Its session is the `session_id`
-    keyword the method was called with, if any. The wrapper opens a connection to the store for the event's
-    row and closes it. When the store cannot be opened, `connect` records why, as `db.auth` or
-    `db.unreachable`; the event's line is then logged at WARNING and an `events.write_failed` line at
-    ERROR, and no row is written.
-
-    Recording never changes what the wrapper returns or raises. When the event cannot be handed to the
-    helper, one `events.write_failed` line is logged at ERROR, with no source, that names `unhandled` as
-    lost, the type of the error that stopped it, and the diagnostic:
-    - the settings are unusable (settings.Unusable): the line also names the settings at fault;
-    - the redactor, `read_settings` or the helper raises anything else, a caller's bug among them: the
-      diagnostic in the line is then not redacted. It still holds the type and the locations only;
-    - the diagnostic itself cannot be built: the line holds the crash's type alone.
+    Records: unhandled (failed), through a connection the wrapper opens and closes. Its reason is the
+        sanitized diagnostic, the exception's type and its stack locations, never its message, redacted;
+        its session is the `session_id` keyword the method was called with, if any.
+        When the store cannot be opened, what `connect` records, and no row is written.
+        When the event cannot be handed to the helper, one events.write_failed line at ERROR, with no
+        source, naming `unhandled` as lost, the type of the error that stopped it, and the diagnostic:
+        with the settings at fault when they are unusable; not redacted when the redactor, `read_settings`
+        or the helper raised anything else, though it still holds the type and the locations only; the
+        crash's type alone when the diagnostic cannot be built.
     """
 
     def contain(call: Callable[[], _T], crashed: Callable[[str, Exception], None], answer: _T | None) -> _T:
@@ -419,30 +416,22 @@ def boundary(read_settings: ReadSettings, *, note: _R | None = None) -> Callable
 def job(name: str, read_settings: ReadSettings, run: Callable[[psycopg.Connection[TupleRow], str], bool]) -> None:
     """The job wrapper: run a scheduled job on a host, and end the process with status 1 when it fails.
 
-    `run(conn, machine_name)` is the job, called `name` in what is recorded and printed. `conn` is a
-    connection as `connect` gives it, which the wrapper opens and closes. `run` returns whether the row
-    of the job's own event was written. `read_settings` is as for `boundary`.
+    `run(conn, machine_name)` is the job, called `name` in what is recorded and printed; `conn` is opened and
+    closed here, as `connect` gives it. `run` returns whether the row of the job's own event was written.
+    `read_settings` is as for `boundary`.
 
-    Returns when `run` returned True, and prints nothing. In each case below it prints one line to
-    stderr, "custom-build <name> failed: <what>", for whoever the scheduler alerts, and raises
-    SystemExit(1):
-    - the settings are unusable (settings.Unusable): <what> is `config.missing` and each setting at
-      fault. The job does not run. There is no machine to record under, so one `events.write_failed`
-      line is logged at ERROR, with no source, that names `config.missing` as lost and the settings;
-    - the store cannot be opened: <what> is `db.auth` or `db.unreachable`, which `connect` recorded. The
-      job does not run;
-    - `run` raises an Exception of any type: <what> is "unhandled and job.failed". Both are recorded as
-      failed under the machine's name, each with the job's name in its detail and the sanitized
-      diagnostic as its reason: the exception's type and its stack locations, never its message. A
-      transaction the job left open is rolled back first, so that the two rows are committed. When
-      recording raises an Exception of any type, a caller's bug among them, one `events.write_failed`
-      line is logged at ERROR instead, with no source, that names `unhandled` as lost, the type of the
-      error that stopped it, and the diagnostic, which is then not redacted and still holds the type and
-      the locations only;
-    - `run` returned False: <what> is `events.write_failed`, which the helper logged.
-
-    Anything else that `read_settings` or `connect` raises is not caught: the process ends on that
-    error's traceback, before the job has started, with nothing recorded.
+    Returns: when `run` returned True, having printed nothing.
+    Raises: SystemExit(1), after one line to stderr, "custom-build <name> failed: <what>", where <what> is
+        config.missing with each setting at fault, or db.auth or db.unreachable, and the job does not run;
+        "unhandled and job.failed" when `run` raised an Exception of any type; events.write_failed when it
+        returned False. Anything else `read_settings` or `connect` raises ends the process on its traceback,
+        before the job has started, with nothing recorded.
+    Records: unhandled and job.failed (failed) when `run` raised, each with the job's name in its detail and
+        the sanitized diagnostic as its reason, after a transaction the job left open is rolled back. One
+        events.write_failed line at ERROR, with no source, naming what was lost: config.missing when the
+        settings are unusable, and unhandled when recording itself raised, with the diagnostic, which is
+        then not redacted and still holds the type and the locations only. What `connect` records when
+        the store cannot be opened.
     """
 
     def stop(what: str) -> SystemExit:

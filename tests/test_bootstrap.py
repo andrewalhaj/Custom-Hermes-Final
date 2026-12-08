@@ -1,4 +1,4 @@
-"""Prove the bootstrap repository guards (CONTRIBUTING.md section 8, issue #3).
+"""Prove the bootstrap repository guards.
 
 The guide links resolve, the allow-list `.gitignore` hides what must never be committed and shows what may
 be, every action is pinned to a commit SHA, and Dependabot keeps those pins current.
@@ -367,7 +367,7 @@ def test_the_agent_guide_points_to_the_status_file():
 
 
 def left_over(text):
-    """The words of the two sentences #77 removed that are still in the text."""
+    """The words of the two removed sentences that are still in the text."""
     return [word for word in ("readme.md", "milestone") if word in text.lower()]
 
 

@@ -40,10 +40,15 @@ class Question(TypedDict):
 
 
 class Verdict(NamedTuple):
-    """What the judge says of a fact proposed from one turn: the probability that it is worth keeping;
-    the highest probability, of the parts asked about, that a part of the turn states it; which part
-    reached the threshold it was asked against, MESSAGE_LABEL or RESULT_LABEL, or None when none did;
-    and the requests it took."""
+    """What the judge says of a fact proposed from one turn.
+
+    Attributes:
+        worth: the probability that it is worth keeping.
+        supported: the highest probability, of the parts asked about, that a part of the turn states it.
+        stated_by: the part that reached the threshold it was asked against, MESSAGE_LABEL or RESULT_LABEL, or
+            None when none did.
+        requests: the requests it took.
+    """
 
     worth: float
     supported: float
@@ -70,13 +75,17 @@ class Failed(Exception):
 
 
 class Refused(Failed):
-    """The judge refused the request as over its context, which the same request would get again. A
-    Failed, with its code: a caller that does not tell them apart treats it as any other failure."""
+    """The judge refused the request as over its context, which the same request would get again.
+
+    A Failed, with its code: a caller that does not tell them apart treats it as any other failure.
+    """
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    """A redirect is not followed: the request carries the key and the text, and urllib would send both on
-    to whatever address the answer names. The redirect's own status then reaches the caller as an error."""
+    """A redirect is not followed: its own status reaches the caller as an error.
+
+    The request carries the key and the text, and urllib would send both on to the address the answer names.
+    """
 
     def redirect_request(
         self,
@@ -98,17 +107,18 @@ def relevance(
 ) -> list[float]:
     """The judge's probability that each of `notes` helps answer `message`, in the notes' order.
 
-    One request to the judge at `url`, as `model`, with `key`: the message is the state, and each note is
-    in a question of its own, `question` with the note's text in place of `{note}` in its instructions.
-    The message and each note go through the forced redaction first, as `failures.redact` gives it. No
-    request is made for no notes. The connect and each read wait at most `timeout` seconds; looking the
-    host's name up is not bounded, and neither is an answer that keeps arriving slowly.
+    One request to the judge at `url`, as `model`, with `key`: the message is the state, and each note is in
+    a question of its own, `question` with the note's text in place of `{note}` in its instructions. The
+    message and each note go through `failures.redact` first. No request is made for no notes. The connect and each read
+    wait at most `timeout` seconds; looking the host's name up is not bounded, and neither is an answer that
+    keeps arriving slowly.
 
-    Raises Timeout when the judge does not answer in time; Failed when it cannot be reached, answers with
-    an error status or a redirect, or does not answer with one probability from 0 to 1 for each note,
-    and its Refused when the judge refuses the request as over its context;
-    ValueError, before anything is sent, when `url` is not an `http://` or `https://` address. An
-    ImportError when Hermes's redactor cannot be imported is not caught, and nothing is sent.
+    Raises:
+        Timeout (judge.timeout): the judge does not answer in time.
+        Failed (judge.error): it cannot be reached, answers with an error status or a redirect, or does not
+            answer with one probability from 0 to 1 for each note.
+        Refused, a Failed: it refuses the request as over its context.
+        ValueError: `url` is not an `http://` or `https://` address. Raised before anything is sent.
     """
     _check(url)
     if not notes:
@@ -136,12 +146,13 @@ def supersede(
     model: str,
     timeout: float,
 ) -> tuple[float, float]:
-    """The judge's two probabilities about a stored fact and a new one: that they are about the same
-    subject, and that the new one replaces what the stored one says.
+    """The judge's two probabilities about a stored fact and a new one.
 
-    One request, as for `relevance`: the two texts are the state, as `stored` and `new`, redacted first,
-    and the questions are asked as worded. Raises what `relevance` raises, and Refused, which is a
-    Failed, when the judge refuses the request as over its context.
+    They are that the two are about the same subject, and that the new one replaces what the stored one
+    says. One request, as for `relevance`: the two texts are the state, as `stored` and `new`, redacted
+    first, and the questions are asked as worded.
+
+    Raises: what `relevance` raises.
     """
     questions: dict[str, object] = {
         name: {
@@ -171,23 +182,20 @@ def keep(
     model: str,
     timeout: float,
 ) -> Verdict:
-    """The judge's two probabilities about a fact proposed from one turn: that it is worth keeping, and
-    that one part of the turn supports it, which is the highest any part was given; with the kind of
-    part that reached `support_threshold`, the user's message or a tool result, and the requests made.
+    """The judge's verdict on whether a fact proposed from one turn is worth keeping and a part of the turn states it.
 
-    `worth_keeping` is asked first, as worded, in a request whose state is the fact alone, as `fact`.
-    `supports` is then asked once for each part of the turn, in a request of its own whose state is the
-    fact and that part, as `part`: `message`, then each of `tool_results`, an empty one left out. Its
-    instructions get MESSAGE_LABEL or RESULT_LABEL in place of `{label}`, and never a part's text: a
-    part is text from outside, which inside a question could pass for the question. A part longer than
-    `part_chars` characters is asked about in pieces of that size, each in its own request. The fact
-    and each part go through the forced redaction first, before a part is cut.
+    `worth_keeping` is asked first, as worded, with the fact alone as the state. No part is asked about when
+    1 minus the fact's worth is at `drop_score` or higher. Otherwise `supports` is asked once for each part,
+    `message` and then each of `tool_results`, an empty one left out, in a request of its own whose state is
+    the fact and that part, as `part`. A part longer than `part_chars` characters is asked about in pieces
+    of that size, and the asking stops with the first part that reaches `support_threshold`. The question's
+    instructions get MESSAGE_LABEL or RESULT_LABEL in place of `{label}`, and never a part's text: a part is
+    text from outside, which inside a question could pass for the question. The fact and each part are
+    redacted first, before a part is cut.
 
-    No part is asked about when 1 minus the fact's worth is at `drop_score` or higher: the support is
-    then 0.0, as it is for a turn with no part. The asking stops with the first part that reaches
-    `support_threshold`, so the support is then that of the parts asked about so far.
-
-    Raises what `relevance` raises, for any of the requests, and gives no probabilities then.
+    Returns: the Verdict. Its support is the highest of the parts asked about so far, and 0.0 when the gate
+        dropped the fact or the turn has no part.
+    Raises: what `relevance` raises, for any of the requests, and gives no verdict then.
     """
     state = {"fact": failures.redact(fact)}
     gate: dict[str, object] = {
@@ -243,16 +251,19 @@ def _probabilities(
 
 
 def _check(url: str) -> None:
-    """Raise ValueError for an address urllib would open as a file, or could not open at all. Its own
-    error for an address with no scheme quotes the address."""
+    """Raise ValueError for an address urllib would open as a file, or could not open at all.
+
+    urllib's own error for an address with no scheme quotes the address.
+    """
     if not url.startswith(("http://", "https://")):
         raise ValueError("the judge's address is not an http or https address")
 
 
 def _ask(url: str, body: dict[str, object], key: str, timeout: float) -> object:
-    """What the judge at `url` answers to `body`, as parsed JSON. Raises Timeout for a request that times
-    out; Refused for one the judge refuses as over its context; and Failed for one that fails, is
-    answered with any other error status, or with something that is not JSON."""
+    """What the judge at `url` answers to `body`, as parsed JSON.
+
+    Raises Timeout; Refused when the judge refuses the request as over its context; Failed for any other failure.
+    """
     request = urllib.request.Request(
         url + "/v1/systemone",
         data=json.dumps(body).encode(),

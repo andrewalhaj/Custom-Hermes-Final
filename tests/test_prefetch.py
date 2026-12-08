@@ -1,5 +1,4 @@
-"""Automatic recall: what `prefetch()` gives a turn, how long it may take, and what a turn is told when
-recall fails.
+"""Automatic recall: what `prefetch()` gives a turn, how long it may take, and what a failed recall tells it.
 
 Run against the throwaway Postgres of the store tests. The session's workspace is declared through Hermes
 v0.23.1's own `agent.runtime_cwd`, in a throwaway directory or repository, so that no case reads the
@@ -83,8 +82,10 @@ def model(ollama):
 
 @pytest.fixture(autouse=True)
 def judged(judge):
-    """The stand-in judge every search reranks through. It gives each fact 0.5 unless a case says otherwise,
-    which leaves the fused order as it is."""
+    """The stand-in judge every search reranks through.
+
+    It gives each fact 0.5 unless a case says otherwise, which leaves the fused order as it is.
+    """
     JUDGE["at"] = judge_at(judge)
     return judge
 
