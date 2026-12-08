@@ -20,6 +20,10 @@ from . import failures
 MODEL: Final = "qwen3-embedding:4b"
 # The size of the model's vectors, which the store's column and its index are made for.
 DIMENSIONS: Final = 2560
+# How long each connect to the Ollama and each read from it may take for a caller inside a turn: the
+# two tools, the mirror, the queue's retry and recall. It does not bound a request as a whole, nor the
+# three a fact takes: `embed` says what is left.
+EMBED_SECONDS: Final = 5.0
 # A request carries the text it embeds, and the Ollama is on this machine or on the tailnet, so no request
 # goes through a proxy the environment or the system names.
 _DIRECT: Final = urllib.request.build_opener(urllib.request.ProxyHandler({}))

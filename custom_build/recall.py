@@ -11,7 +11,7 @@ from typing import Final, Protocol, cast
 
 import agent.memory_provider
 
-from . import failures, judge, project, search, tool
+from . import embedding, failures, judge, project, search
 
 
 class _Spawn(Protocol):
@@ -52,9 +52,9 @@ def notes(
 ) -> str:
     """What `prefetch()` gives the coming turn for the user's `message`.
 
-    The facts `tool.find` finds, one to a line under HEADER; the empty string when it finds none or
+    The facts `search.find` finds, one to a line under HEADER; the empty string when it finds none or
     `message` is blank, which is not searched; `failed(code)` when the search failed, with the code
-    `tool.find` recorded, or `unhandled` when the search raised, which the boundary wrapper records.
+    `search.find` recorded, or `unhandled` when the search raised, which the boundary wrapper records.
 
     Returns within DEADLINE_S seconds, give or take the time to start a thread. A search that has not
     finished by then is left to end by itself, and the turn is given `failed("recall.timeout")`. That
@@ -71,7 +71,7 @@ def notes(
 
     @failures.boundary(read_settings, note=failed("unhandled"))
     def search_for(*, session_id: str | None) -> str:
-        found = tool.find(
+        found = search.find(
             message,
             session_id=session_id,
             read_settings=read_settings,
@@ -90,7 +90,7 @@ def notes(
         # and its one to the judge may each take, a request being a connect and a read. An Ollama whose name is slow to look
         # up, or whose answer keeps arriving slowly, can outlast it, and its timeout is then recorded twice.
         searching.join(
-            2 * search.DEADLINE_MS / 1000 + failures.CONNECT_TIMEOUT + 6 * tool.EMBED_SECONDS + 2 * judge.DEADLINE
+            2 * search.DEADLINE_MS / 1000 + failures.CONNECT_TIMEOUT + 6 * embedding.EMBED_SECONDS + 2 * judge.DEADLINE
         )
         if answers == [failed("recall.timeout")]:
             return False
