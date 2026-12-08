@@ -82,10 +82,9 @@ class Refused(Failed):
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    """A redirect is not followed.
+    """A redirect is not followed: its own status reaches the caller as an error.
 
-    The request carries the key and the text, and urllib would send both on to whatever address the answer
-    names. The redirect's own status then reaches the caller as an error.
+    The request carries the key and the text, and urllib would send both on to the address the answer names.
     """
 
     def redirect_request(
@@ -151,7 +150,9 @@ def supersede(
 
     They are that the two are about the same subject, and that the new one replaces what the stored one
     says. One request, as for `relevance`: the two texts are the state, as `stored` and `new`, redacted
-    first, and the questions are asked as worded. Raises what `relevance` raises.
+    first, and the questions are asked as worded.
+
+    Raises: what `relevance` raises.
     """
     questions: dict[str, object] = {
         name: {
@@ -261,8 +262,7 @@ def _check(url: str) -> None:
 def _ask(url: str, body: dict[str, object], key: str, timeout: float) -> object:
     """What the judge at `url` answers to `body`, as parsed JSON.
 
-    Raises Timeout for a request that times out; Refused for one the judge refuses as over its context; and
-    Failed for one that fails, is answered with any other error status, or with something that is not JSON.
+    Raises Timeout; Refused when the judge refuses the request as over its context; Failed for any other failure.
     """
     request = urllib.request.Request(
         url + "/v1/systemone",

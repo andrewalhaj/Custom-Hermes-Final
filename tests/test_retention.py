@@ -4,7 +4,7 @@ Ported from the previous repository's tests. The `db` fixture (conftest.py) appl
 superuser. Supabase's `postgres` role is not one, so one case applies the migrations as a role with
 CREATEROLE alone, as Supabase's documentation describes `postgres`. pg_cron, which runs the function daily
 on the project, is not in the test server, and the migration does not schedule the job: a maintainer does,
-afterwards (OPERATIONS.md section 4). The tests call the function the way that job does, as the role that
+afterwards. The tests call the function the way that job does, as the role that
 applied the migration.
 """
 

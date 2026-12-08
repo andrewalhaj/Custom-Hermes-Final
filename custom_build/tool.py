@@ -84,7 +84,7 @@ def store_fact(
         store.gate_error (failed), as `fact_store.attempt` says for each; db.query (degraded)
         for a fact another call stored at the same moment, which is answered {"stored": id} with that fact.
     Raises: settings.Unusable; what `project.current` raises for a workspace it cannot key; what
-        `store_queue.add` raises for a queue that cannot be written.
+        `fact_store.attempt` raises.
     """
     fact, basis = args.get("fact"), args.get("basis")
     if not isinstance(fact, str):

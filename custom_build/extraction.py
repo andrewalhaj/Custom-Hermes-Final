@@ -23,8 +23,7 @@ from . import fact_store, failures, judge, project, store_queue, write_path
 class _Ask(Protocol):
     """What this module uses of Hermes's `call_llm`.
 
-    The provider's answer to `messages`, sent as the auxiliary task `task`, with the route that answered put
-    into `route_info`.
+    The provider's answer to `messages`, sent as the auxiliary task `task`; `route_info` is given the route.
     """
 
     def __call__(self, *, task: str, messages: list[dict[str, str]], route_info: dict[str, str]) -> object: ...
@@ -174,8 +173,7 @@ def results_of(messages: list[dict[str, object]] | None) -> list[str]:
 class _Settled(NamedTuple):
     """What became of one proposed fact.
 
-    `outcome` is one of the keys of _COUNTED or "down", `requests` the judge's requests for it, and `down` the
-    judge's code for "down".
+    `outcome` is a key of _COUNTED or "down", `requests` the judge's requests for it, `down` the judge's code then.
     """
 
     outcome: str
@@ -190,10 +188,11 @@ class _Settled(NamedTuple):
 #   stored       stored, as `user_stated` when the user's message states it, else as `tool_observed`
 #   refused      the judge refused a request about it as over its context, here or in the store function,
 #                after judge.error and store.gate_error are recorded: the fact is dropped
-#   waits        the judge could not compare it with a stored fact: it is in the queue of single facts
+#   waits        the judge could not compare it with a stored fact, which the store function recorded: it
+#                is in the queue of single facts
 #   failed       any other error of the store function, which has recorded it
-# "down" has no count: the judge failed or did not answer in time, its code is recorded, nothing is
-# stored, and what becomes of the fact is the caller's.
+# "down" has no count: the judge failed or did not answer in time, judge.error or judge.timeout is
+# recorded, nothing is stored, and what becomes of the fact is the caller's.
 _COUNTED: Final = {
     "held": "held",
     "dropped": "dropped",
@@ -230,10 +229,7 @@ def _settle(
 ) -> _Settled:
     """Put one fact proposed from `turn`, its text `body` already redacted, to the judge, and store it when kept.
 
-    Returns: what became of it, as the comment at _COUNTED lists, "down" among them. `timeout` is as
-        `fact_store.attempt` takes it.
-    Records: judge.error or judge.timeout (failed) when the judge is down; judge.error, then store.gate_error
-        (failed), when it refuses the request as over its context; what `fact_store.attempt` records.
+    What became of it and what was recorded, as the comment at _COUNTED says. `timeout` is as for `fact_store.attempt`.
     """
     if fact_store.holder(conn, body, turn.project) is not None:
         return _Settled("held")
@@ -316,8 +312,11 @@ def remember(
         store.gate_error (failed), with the judge's code and QUEUED as its reason, when the turn waits; and
         last extract.turn (ok, or empty when nothing was proposed), whose detail holds counts and sizes
         only: chars, results, proposed, stored, held, dropped, unsupported, undecided, queued (the undecided
-        that wait with the turn), failed, judge_requests (of the facts the judge decided on) and seconds. A turn that
-        crashes records no extract.turn. Also what `_settle` and `failures.connect` record.
+        that wait with the turn), failed, judge_requests (of the facts the judge decided on) and seconds. A
+        turn that crashes records no extract.turn. For each fact put to the judge: judge.error or
+        judge.timeout (failed) when it is down; judge.error, then store.gate_error (failed), when it refuses
+        the request as over its context; what `fact_store.attempt` records. Also what `failures.connect`
+        records.
     Raises: settings.Unusable; what `project.current` raises; what `store_queue` raises for a queue that
         cannot be written; what psycopg raises for a connection lost between two facts.
     """
@@ -404,7 +403,7 @@ def retry_turns(
 
     Records: store.gate_error (degraded), with the turn's tries in its detail, for each fact that leaves
         decided or held; store.gate_error (failed), with the judge's code and QUEUED as its reason, when the
-        judge is down; what `_settle` and `failures.connect` record.
+        judge is down; what `remember` records for each fact put to the judge; what `failures.connect` records.
     Raises: settings.Unusable; what `store_queue` raises for a queue that cannot be read or written.
     """
     queued = store_queue.waiting_turns()

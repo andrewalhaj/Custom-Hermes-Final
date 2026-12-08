@@ -87,7 +87,9 @@ class CustomBuildProvider(MemoryProvider):
         """Keep the session's name and, in a primary session, retry what the judge left undecided.
 
         The facts that wait go first, as `fact_store.retry_queued` does, then the turns, as `extraction.retry_turns`
-        does, unless the store could not be opened for the first. Raises what they raise.
+        does, unless the store could not be opened for the first.
+
+        Raises: what they raise.
         """
         self._session_id = session_id or None
         # Hermes names what kind of session starts, and asks that only a primary one writes: a subagent,
@@ -143,8 +145,9 @@ class CustomBuildProvider(MemoryProvider):
     ) -> None:
         """Send a finished turn of a primary session to extraction, as `extraction.remember` does.
 
-        Nothing happens in any other session. The reply, `assistant_content`, is not read. Raises what
-        `extraction.remember` raises.
+        Nothing happens in any other session. The reply, `assistant_content`, is not read.
+
+        Raises: what `extraction.remember` raises.
         """
         if not self._primary:
             return
@@ -161,12 +164,13 @@ class CustomBuildProvider(MemoryProvider):
     def _turn_of(self, message: str) -> int | None:
         """The number of the oldest kept turn that started with `message`, or None when none did.
 
-        That turn and those kept before it are let go: Hermes hands turns over in the order they ended, so an older
-        one still kept was never handed over.
+        That turn and those kept before it are let go.
         """
         with self._starts:
             for place, (number, started) in enumerate(self._started):
                 if started == message:
+                    # Hermes hands turns over in the order they ended, so an older one still kept was never
+                    # handed over.
                     del self._started[: place + 1]
                     return number
         return None
@@ -177,8 +181,9 @@ class CustomBuildProvider(MemoryProvider):
     ) -> None:
         """Mirror a write Hermes committed to `MEMORY.md` or `USER.md`, as `mirror.mirror` does.
 
-        `target` names the file, and the entry as it was is `metadata["previous_content"]`. Raises what
-        `mirror.mirror` raises.
+        `target` names the file, and the entry as it was is `metadata["previous_content"]`.
+
+        Raises: what `mirror.mirror` raises.
         """
         previous = (metadata or {}).get("previous_content")
         mirror.mirror(

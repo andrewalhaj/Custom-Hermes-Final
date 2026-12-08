@@ -70,10 +70,10 @@ def build(url: str, *, timeout: float) -> str:
 def embed(url: str, texts: list[str], *, timeout: float) -> list[list[float]]:
     """One vector of DIMENSIONS numbers for each of `texts`, in their order, from the Ollama at `url`.
 
-    Each text goes through `failures.redact` first, since `url` may be another machine: the vector is of the text with its
-    secrets masked, which is also how a fact is stored. Each connect and each read waits at most `timeout`
-    seconds. Looking the host's name up is not bounded, and neither is an answer that keeps arriving slowly,
-    so a caller that cannot wait bounds the whole call itself.
+    Each text goes through `failures.redact` first, since `url` may be another machine: the vector is of the text
+    with its secrets masked, which is also how a fact is stored. Each connect and each read waits at most
+    `timeout` seconds. Looking the host's name up is not bounded, and neither is an answer that keeps arriving
+    slowly, so a caller that cannot wait bounds the whole call itself.
 
     Raises:
         Unavailable (embed.unavailable): the Ollama cannot be asked, or does not answer with one vector of
@@ -133,8 +133,7 @@ def _is_number(value: object) -> bool:
 def _ask(url: str, path: str, body: dict[str, object] | None, *, timeout: float) -> object:
     """What the Ollama at `url` answers on `path`, as parsed JSON.
 
-    Raises Unavailable for a request that fails, times out, is answered with an error status, or is answered
-    with something that is not JSON.
+    Raises Unavailable for a request that fails, times out, or is answered with an error status or not with JSON.
     """
     # Checked here, with a message of its own: urllib would open a file or an ftp address too, and its
     # error for an address with no scheme quotes the address.

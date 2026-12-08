@@ -182,8 +182,7 @@ def _clean(value: _Uncleaned) -> JSON: ...
 def _clean(value: _Uncleaned) -> JSON:
     """Text redacted and then cut, in that order.
 
-    A mapping's keys and values and a list's items are walked; the rest is left as it is. Two keys that are the
-    same once redacted and cut become one.
+    Mappings and lists are walked, the rest left as it is. Two keys that are the same once cleaned become one.
     """
     if isinstance(value, str):
         return redact(value)[:TEXT_LIMIT]
@@ -325,9 +324,9 @@ def connect(
 def _locations(exc: Exception) -> str:
     """`exc`'s type and where it passed, as "Type at file:line in function; ...".
 
-    Innermost frame first, so that a cut keeps where it was raised. Never its message, a source line or a local
-    variable: any of them can hold content or a secret.
+    Never its message, a source line or a local variable: any of them can hold content or a secret.
     """
+    # Innermost frame first, so that a cut keeps where it was raised.
     frames = reversed(traceback.extract_tb(exc.__traceback__))
     where = f"{type(exc).__name__} at " + "; ".join(f"{f.filename}:{f.lineno} in {f.name}" for f in frames)
     return where[:TEXT_LIMIT]
@@ -429,9 +428,10 @@ def job(name: str, read_settings: ReadSettings, run: Callable[[psycopg.Connectio
         before the job has started, with nothing recorded.
     Records: unhandled and job.failed (failed) when `run` raised, each with the job's name in its detail and
         the sanitized diagnostic as its reason, after a transaction the job left open is rolled back. One
-        events.write_failed line at ERROR, with no source, naming what was lost, when the settings are
-        unusable or recording itself raised; its diagnostic is then not redacted, and still holds the type
-        and the locations only. What `connect` records when the store cannot be opened.
+        events.write_failed line at ERROR, with no source, naming what was lost: config.missing when the
+        settings are unusable, and unhandled when recording itself raised, with the diagnostic, which is
+        then not redacted and still holds the type and the locations only. What `connect` records when
+        the store cannot be opened.
     """
 
     def stop(what: str) -> SystemExit:

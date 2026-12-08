@@ -36,18 +36,18 @@ def attempt(
 
     Against the current facts of exactly `fact.project`, case and spacing aside:
     - one holds the same text: nothing is written, unless the new fact was stored on purpose and that one is
-      the extraction model's, whose place it then takes;
+      the extraction model's, whose place it then takes, whenever that one was stored;
     - it replaces the nearest in meaning, as `_replaced` decides, which may ask the judge: the new row and
       the mark on the nearest are written together or not at all;
     - otherwise it is written beside them.
-    A fact that waited replaces nothing stored since `fact.queued_at`, and an extracted fact never replaces
-    one stored on purpose: the judge is not asked then.
+    A fact that waited does not replace a nearest fact stored since `fact.queued_at`, and an extracted fact
+    never replaces one stored on purpose: the judge is not asked then.
 
     `replaces` is a current fact the caller knows the new one replaces, so the nearest is not looked for.
     When another current fact already holds the text, `replaces` is marked as superseded by that fact, and
     "superseded" names `replaces`. When the new row took an extracted fact's place, `replaces` is marked as
     superseded by the new row too, and "superseded" names the extracted fact. When `replaces` itself holds
-    the text, nothing is marked.
+    the text, the answer is as without `replaces`.
     `waiting` says the fact is in `store_queue` already. `timeout` is the seconds for each request to the
     Ollama, `embedding.EMBED_SECONDS` when None.
 
@@ -252,7 +252,9 @@ def _store(
 def holder(conn: psycopg.Connection[TupleRow], body: str, key: str | None) -> str | None:
     """The id of the oldest current fact of exactly `key`'s project that holds `body`'s text, or None.
 
-    Case and spacing aside. Raises what psycopg raises.
+    Case and spacing aside.
+
+    Raises: what psycopg raises.
     """
     row = (
         conn.execute(_HELD_IN_NO_PROJECT, (body,)) if key is None else conn.execute(_HELD_IN_PROJECT, (key, body))
@@ -350,8 +352,7 @@ def _stored_since(conn: psycopg.Connection[TupleRow], stored: str, queued_at: st
 def _replaced(old: str, old_body: str, similarity: float, body: str, at: judge.At) -> str | None:
     """`old`, the id of the nearest stored fact, when a new fact with the text `body` replaces it, else None.
 
-    By the thresholds of `write_path` where they settle it, and otherwise by the judge's two answers. Raises
-    what `judge.supersede` raises.
+    By `write_path`'s thresholds where they settle it, else by the judge's two answers. Raises as `judge.supersede`.
     """
     # A similarity that is not a number, as for a vector of zeros, is not at or above anything.
     if not similarity >= write_path.ASK_JUDGE_FROM:

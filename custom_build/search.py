@@ -204,8 +204,7 @@ def _reranked(
 ) -> list[Found]:
     """The results of a search whose `pool` was found, in the judge's order where it can be asked.
 
-    When the judge cannot be asked in the time left, or fails, they are the pool's first facts as they are,
-    after recording why, with whether the judge was asked in the event's detail.
+    When it cannot be asked in the time left, or fails: the pool's first facts as they are, after recording why.
     """
     left = min(judge.DEADLINE, DEADLINE_MS / 1000 - (time.monotonic() - started) - RERANK_MARGIN)
     asked = left > 0
