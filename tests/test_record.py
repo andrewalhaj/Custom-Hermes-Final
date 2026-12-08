@@ -1,4 +1,4 @@
-"""The recording helper (issue #67; ARCHITECTURE.md sections 6.1, 6.2 and 7; rules F1 to F6 and L3 to L5).
+"""The recording helper.
 
 `failures.record` logs an event as one JSON line and writes the matching memory.events row. These tests
 run it against a throwaway Postgres (the `db` fixture) and Hermes v0.23.1's own redactor, with the build's

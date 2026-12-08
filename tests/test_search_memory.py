@@ -82,8 +82,10 @@ def model(ollama):
 
 @pytest.fixture(autouse=True)
 def judged(judge):
-    """The stand-in judge every search reranks through. It gives each fact 0.5 unless a case says otherwise,
-    which leaves the fused order as it is."""
+    """The stand-in judge every search reranks through.
+
+    It gives each fact 0.5 unless a case says otherwise, which leaves the fused order as it is.
+    """
     JUDGE["at"] = judge_at(judge)
     return judge
 

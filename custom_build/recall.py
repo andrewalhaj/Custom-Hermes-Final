@@ -15,8 +15,10 @@ from . import embedding, failures, judge, project, search
 
 
 class _Spawn(Protocol):
-    """What this module uses of Hermes's `spawn_context_thread`: an unstarted thread that runs `target`
-    with the session's context."""
+    """What this module uses of Hermes's `spawn_context_thread`.
+
+    An unstarted thread that runs `target` with the session's context.
+    """
 
     def __call__(self, target: Callable[[], object], *, name: str) -> threading.Thread: ...
 
@@ -37,8 +39,10 @@ HEADER: Final = (
 
 
 def failed(code: str) -> str:
-    """What a turn is told when recall failed with `code`. It says the notes are unknown, so that the turn
-    does not read a failure as "nothing found"."""
+    """What a turn is told when recall failed with `code`.
+
+    It says the notes are unknown, so that the turn does not read a failure as "nothing found".
+    """
     return f"Recall failed ({code}): memory could not be searched this turn, so its notes are unknown, not empty."
 
 

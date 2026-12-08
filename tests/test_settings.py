@@ -1,4 +1,4 @@
-"""The build's two settings (issue #87; ARCHITECTURE.md section 5.5; rule C3).
+"""The build's two settings.
 
 Each case writes a throwaway Hermes home, with a `config.yaml` and a `.env`, and reads the settings in a
 process of its own through Hermes v0.23.1 itself: the `hermes` command's module, whose import loads the
@@ -121,8 +121,11 @@ STAND_IN_KEY = "stand-in-" + "judge-key-7Qx"
 
 
 def read_judge(tmp_path, *, model=None, key=None):
-    """What `settings.judge` gave in a throwaway home: `model` as a person types it after `judge_model:` in
-    config.yaml, `key` as the value after `TYPESAFE_API_KEY=` in .env, each None when it is not there."""
+    """What `settings.judge` gave in a throwaway home.
+
+    `model` is as a person types it after `judge_model:` in config.yaml, and `key` the value after
+    `TYPESAFE_API_KEY=` in .env, each None when it is not there.
+    """
     home = tmp_path / "home"
     copy_plugin(home / "plugins" / "custom_build")
     entry = "" if model is None else f"  entries:\n    custom_build:\n      settings:\n        judge_model: {model}\n"

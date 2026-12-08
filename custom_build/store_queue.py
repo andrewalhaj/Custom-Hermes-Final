@@ -88,8 +88,11 @@ def _open() -> contextlib.closing[sqlite3.Connection]:
 
 
 def add(fact: Waiting) -> None:
-    """Put `fact` in the queue, with one try counted, the one that just failed. Its `queued_at` is the
-    time it is now, unless it has one already, from the turn it waited with: that one is kept."""
+    """Put `fact` in the queue, with one try counted, the one that just failed.
+
+    Its `queued_at` is the time it is now, unless it has one already, from the turn it waited with: that one is
+    kept.
+    """
     # A fact replaces nothing stored since it first waited, so a second wait must not move that time.
     queued = fact._replace(queued_at=fact.queued_at or datetime.datetime.now(datetime.UTC).isoformat())
     # The inner `db` commits, or rolls back when the insert raises.
@@ -98,8 +101,11 @@ def add(fact: Waiting) -> None:
 
 
 def waiting() -> list[tuple[int, Waiting, int]]:
-    """Every fact in the queue as (its row, the fact, the tries counted so far): the facts tried least
-    first, and among those the oldest, so that a fact the judge keeps failing on moves behind the others."""
+    """Every fact in the queue as (its row, the fact, the tries counted so far).
+
+    The facts tried least come first, and among those the oldest, so that a fact the judge keeps failing on
+    moves behind the others.
+    """
     with _open() as db:
         # The cast: sqlite3 gives rows of anything, and these three columns are what the table declares.
         rows = cast(
@@ -129,16 +135,14 @@ def again(row: int) -> None:
 
 
 def add_turn(turn: WaitingTurn) -> None:
-    """Put `turn` in the queue, with one try counted, the one that just failed, and the time it is now
-    as its `queued_at`."""
+    """Put `turn` in the queue, with one try counted, the one that just failed, and now as its `queued_at`."""
     queued = turn._replace(queued_at=datetime.datetime.now(datetime.UTC).isoformat())
     with _open() as db, db:
         db.execute("insert into queued_turns (turn, attempts) values (?, 1)", (json.dumps(queued._asdict()),))
 
 
 def waiting_turns() -> list[tuple[int, WaitingTurn, int]]:
-    """Every turn in the queue as (its row, the turn, the tries counted so far): the turns tried least
-    first, and among those the oldest."""
+    """Every turn in the queue as (its row, the turn, its tries so far), the least tried and then the oldest first."""
     with _open() as db:
         # The cast: sqlite3 gives rows of anything, and these three columns are what the table declares.
         rows = cast(

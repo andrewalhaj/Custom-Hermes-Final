@@ -33,8 +33,11 @@ AGENT = "host-a"  # a machine's login is named as the machine
 
 @pytest.fixture(autouse=True)
 def hermes_home(tmp_path, monkeypatch):
-    """A Hermes home of the test's own. A provider that starts reads the queue of facts kept there, and
-    without this it would read, and could empty, the one of whoever runs the tests."""
+    """A Hermes home of the test's own.
+
+    A provider that starts reads the queue of facts kept there, and without this it would read, and could
+    empty, the one of whoever runs the tests.
+    """
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes-home"))
 
 
@@ -60,8 +63,10 @@ def db():
 
 @pytest.fixture
 def db_before_newest():
-    """As `db`, with every migration but the newest applied: the store a plugin runs against in the time
-    before the newest one reaches it."""
+    """As `db`, with every migration but the newest applied.
+
+    It is the store a plugin runs against in the time before the newest one reaches it.
+    """
     yield from _database(MIGRATIONS[:-1])
 
 

@@ -1,4 +1,4 @@
-"""The project key (issue #110; ARCHITECTURE.md section 2).
+"""The project key.
 
 A fact's project is a SHA-256 digest of its repository's normalised `origin`, so it is the same on every
 machine and the store never holds a URL. Each case builds a throwaway repository with git itself and sets

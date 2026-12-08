@@ -84,9 +84,11 @@ class CustomBuildProvider(MemoryProvider):
 
     @failures.boundary(_read_settings)
     def initialize(self, session_id: str, **kwargs: object) -> None:
-        """Keep the session's name and, in a primary session, retry what the judge left undecided: the
-        facts that wait, as `fact_store.retry_queued` does, then the turns, as `extraction.retry_turns`
-        does, unless the store could not be opened for the first. Raises what they raise."""
+        """Keep the session's name and, in a primary session, retry what the judge left undecided.
+
+        The facts that wait go first, as `fact_store.retry_queued` does, then the turns, as `extraction.retry_turns`
+        does, unless the store could not be opened for the first. Raises what they raise.
+        """
         self._session_id = session_id or None
         # Hermes names what kind of session starts, and asks that only a primary one writes: a subagent,
         # a cron run or a flush would each retry the same queue beside the session that owns it.
@@ -120,8 +122,10 @@ class CustomBuildProvider(MemoryProvider):
 
     @failures.boundary(_read_settings)
     def on_turn_start(self, turn_number: int, message: str, **kwargs: object) -> None:
-        """Keep the number of the user turn Hermes starts, for the facts stored in it, and its message,
-        for the facts extracted from it once it has ended."""
+        """Keep the number and the message of the user turn Hermes starts.
+
+        The number is for the facts stored in the turn, the message for the facts extracted from it once it has ended.
+        """
         self._turn = turn_number
         with self._starts:
             self._started.append((turn_number, message))
@@ -137,9 +141,11 @@ class CustomBuildProvider(MemoryProvider):
         messages: list[dict[str, object]] | None = None,
         **kwargs: object,
     ) -> None:
-        """Send a finished turn of a primary session to the extraction model and store what the judge
-        keeps of its answer, as `extraction.remember` does; nothing in any other session. The reply,
-        `assistant_content`, is not read. Raises what `extraction.remember` raises."""
+        """Send a finished turn of a primary session to extraction, as `extraction.remember` does.
+
+        Nothing happens in any other session. The reply, `assistant_content`, is not read. Raises what
+        `extraction.remember` raises.
+        """
         if not self._primary:
             return
         extraction.remember(
@@ -153,9 +159,11 @@ class CustomBuildProvider(MemoryProvider):
         )
 
     def _turn_of(self, message: str) -> int | None:
-        """The number of the oldest kept turn that started with `message`, or None when none did. That
-        turn and those kept before it are let go: Hermes hands turns over in the order they ended, so
-        an older one still kept was never handed over."""
+        """The number of the oldest kept turn that started with `message`, or None when none did.
+
+        That turn and those kept before it are let go: Hermes hands turns over in the order they ended, so an older
+        one still kept was never handed over.
+        """
         with self._starts:
             for place, (number, started) in enumerate(self._started):
                 if started == message:
@@ -167,9 +175,11 @@ class CustomBuildProvider(MemoryProvider):
     def on_memory_write(
         self, action: str, target: str, content: str, metadata: dict[str, object] | None = None
     ) -> None:
-        """Mirror a write Hermes committed to `MEMORY.md` or `USER.md`, whichever `target` names, as
-        `mirror.mirror` does, with the entry as it was from `metadata["previous_content"]`. Raises what it
-        raises."""
+        """Mirror a write Hermes committed to `MEMORY.md` or `USER.md`, as `mirror.mirror` does.
+
+        `target` names the file, and the entry as it was is `metadata["previous_content"]`. Raises what
+        `mirror.mirror` raises.
+        """
         previous = (metadata or {}).get("previous_content")
         mirror.mirror(
             action,

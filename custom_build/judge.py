@@ -40,10 +40,15 @@ class Question(TypedDict):
 
 
 class Verdict(NamedTuple):
-    """What the judge says of a fact proposed from one turn: the probability that it is worth keeping;
-    the highest probability, of the parts asked about, that a part of the turn states it; which part
-    reached the threshold it was asked against, MESSAGE_LABEL or RESULT_LABEL, or None when none did;
-    and the requests it took."""
+    """What the judge says of a fact proposed from one turn.
+
+    Attributes:
+        worth: the probability that it is worth keeping.
+        supported: the highest probability, of the parts asked about, that a part of the turn states it.
+        stated_by: the part that reached the threshold it was asked against, MESSAGE_LABEL or RESULT_LABEL, or
+            None when none did.
+        requests: the requests it took.
+    """
 
     worth: float
     supported: float
@@ -70,13 +75,18 @@ class Failed(Exception):
 
 
 class Refused(Failed):
-    """The judge refused the request as over its context, which the same request would get again. A
-    Failed, with its code: a caller that does not tell them apart treats it as any other failure."""
+    """The judge refused the request as over its context, which the same request would get again.
+
+    A Failed, with its code: a caller that does not tell them apart treats it as any other failure.
+    """
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    """A redirect is not followed: the request carries the key and the text, and urllib would send both on
-    to whatever address the answer names. The redirect's own status then reaches the caller as an error."""
+    """A redirect is not followed.
+
+    The request carries the key and the text, and urllib would send both on to whatever address the answer
+    names. The redirect's own status then reaches the caller as an error.
+    """
 
     def redirect_request(
         self,
@@ -100,7 +110,7 @@ def relevance(
 
     One request to the judge at `url`, as `model`, with `key`: the message is the state, and each note is in
     a question of its own, `question` with the note's text in place of `{note}` in its instructions. The
-    message and each note are redacted first. No request is made for no notes. The connect and each read
+    message and each note go through `failures.redact` first. No request is made for no notes. The connect and each read
     wait at most `timeout` seconds; looking the host's name up is not bounded, and neither is an answer that
     keeps arriving slowly.
 
@@ -240,16 +250,20 @@ def _probabilities(
 
 
 def _check(url: str) -> None:
-    """Raise ValueError for an address urllib would open as a file, or could not open at all. Its own
-    error for an address with no scheme quotes the address."""
+    """Raise ValueError for an address urllib would open as a file, or could not open at all.
+
+    urllib's own error for an address with no scheme quotes the address.
+    """
     if not url.startswith(("http://", "https://")):
         raise ValueError("the judge's address is not an http or https address")
 
 
 def _ask(url: str, body: dict[str, object], key: str, timeout: float) -> object:
-    """What the judge at `url` answers to `body`, as parsed JSON. Raises Timeout for a request that times
-    out; Refused for one the judge refuses as over its context; and Failed for one that fails, is
-    answered with any other error status, or with something that is not JSON."""
+    """What the judge at `url` answers to `body`, as parsed JSON.
+
+    Raises Timeout for a request that times out; Refused for one the judge refuses as over its context; and
+    Failed for one that fails, is answered with any other error status, or with something that is not JSON.
+    """
     request = urllib.request.Request(
         url + "/v1/systemone",
         data=json.dumps(body).encode(),

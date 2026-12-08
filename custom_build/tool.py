@@ -79,8 +79,9 @@ def store_fact(
         {"error": code} for a failure, recorded first. `store.gate_error` has "queued": true or false
             beside it: whether the fact waits in `store_queue` to be tried again, which it does unless the
             judge refused the request as over its context. Nothing is stored.
-    Records: db.auth, db.unreachable, db.query, embed.unavailable, embed.model_mismatch, judge.error,
-        judge.timeout, store.gate_error (failed), as `fact_store.attempt` says for each; db.query (degraded)
+    Records: db.auth or db.unreachable (failed) when the store cannot be opened, as `failures.connect` says;
+        db.unreachable, db.query, embed.unavailable, embed.model_mismatch, judge.error, judge.timeout and
+        store.gate_error (failed), as `fact_store.attempt` says for each; db.query (degraded)
         for a fact another call stored at the same moment, which is answered {"stored": id} with that fact.
     Raises: settings.Unusable; what `project.current` raises for a workspace it cannot key; what
         `store_queue.add` raises for a queue that cannot be written.

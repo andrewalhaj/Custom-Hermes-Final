@@ -327,8 +327,10 @@ def keep(judge, *, fact=FACT, message=SAID, results=(SHOWN,), part_chars=30000, 
 
 
 def asked(judge):
-    """What each request the judge was sent asks, and about what: its questions' names, and the part in
-    its state, None for a request about the fact alone."""
+    """What each request the judge was sent asks, and about what.
+
+    Its questions' names, and the part in its state, None for a request about the fact alone.
+    """
     return [(list(body["questions"]), body["state"].get("part")) for _, body, _ in judge.sent]
 
 

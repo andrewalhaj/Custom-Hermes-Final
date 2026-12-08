@@ -1,4 +1,4 @@
-"""Prove scripts/review.py's checklist and report check (issue #27, CONTRIBUTING.md W6).
+"""Prove scripts/review.py's checklist and report check.
 
 The script's call to `claude` is not run here: it needs a login and costs a review. These tests cover what
 decides the outcome: which rules the reviewer must answer for, and which reports count as a review.

@@ -88,8 +88,9 @@ def facts(conn: psycopg.Connection[TupleRow], query: str, vector: list[float], p
 
 
 def reranked(pool: list[Found], scores: list[float]) -> list[Found]:
-    """`pool` in the judge's order: each fact with its score, `scores[place]`, highest first, and without
-    the facts scored under `write_path.RERANK_FLOOR`. Facts with one score keep the order they came in.
+    """`pool` in the judge's order, without the facts scored under `write_path.RERANK_FLOOR`.
+
+    Each fact has its score, `scores[place]`, highest first; facts with one score keep the order they came in.
     `scores` holds one probability for each fact of `pool`.
     """
     judged = [
@@ -201,9 +202,11 @@ def _reranked(
     machine_name: str,
     session_id: str | None,
 ) -> list[Found]:
-    """The results of a search whose `pool` was found: in the judge's order, or, when the judge cannot be
-    asked in the time left or fails, the pool's first facts as they are, after recording why, with
-    whether the judge was asked in the event's detail."""
+    """The results of a search whose `pool` was found, in the judge's order where it can be asked.
+
+    When the judge cannot be asked in the time left, or fails, they are the pool's first facts as they are,
+    after recording why, with whether the judge was asked in the event's detail.
+    """
     left = min(judge.DEADLINE, DEADLINE_MS / 1000 - (time.monotonic() - started) - RERANK_MARGIN)
     asked = left > 0
     why = "" if asked else "judge.timeout"
@@ -241,8 +244,9 @@ def _reranked(
 
 
 def _query_vector(conn: psycopg.Connection[TupleRow], url: str, text: str) -> list[float]:
-    """The vector of a query's `text`, as `embedding.for_store` gives it and raises for it. `conn` must be
-    the search's own, closed after it: the store's time limit for a search is set on it.
+    """The vector of a query's `text`, as `embedding.for_store` gives it and raises for it.
+
+    `conn` must be the search's own, closed after it: the store's time limit for a search is set on it.
     """
     # For every statement on `conn`, and first, so that the check of the store's build waits on the store
     # no longer than the search may.

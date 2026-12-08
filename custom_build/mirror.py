@@ -77,8 +77,10 @@ where superseded_by is null and retired_at is null and project is null
 
 
 def _retire(body: str, read_settings: failures.ReadSettings) -> None:
-    """Retire the current fact with no project that holds `body`, case and spacing aside, with the reason
-    RETIRED_AS: none when no fact holds it, or when the store cannot be opened, which `failures.connect` records.
+    """Retire the current fact with no project that holds `body`, case and spacing aside.
+
+    Its reason is RETIRED_AS. None is retired when no fact holds it, or when the store cannot be opened, which
+    `failures.connect` records.
     """
     machine_name, database_url = read_settings()
     conn = failures.connect(machine_name, database_url)[0]

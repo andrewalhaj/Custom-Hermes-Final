@@ -21,8 +21,11 @@ from . import fact_store, failures, judge, project, store_queue, write_path
 
 
 class _Ask(Protocol):
-    """What this module uses of Hermes's `call_llm`: the provider's answer to `messages`, sent as the
-    auxiliary task `task`, with the route that answered put into `route_info`."""
+    """What this module uses of Hermes's `call_llm`.
+
+    The provider's answer to `messages`, sent as the auxiliary task `task`, with the route that answered put
+    into `route_info`.
+    """
 
     def __call__(self, *, task: str, messages: list[dict[str, str]], route_info: dict[str, str]) -> object: ...
 
@@ -70,8 +73,10 @@ class Failed(Exception):
 
 
 class Refused(Failed):
-    """The model's provider refused the account: logged out, billing, or forbidden. A Failed with a code of
-    its own, so a caller that does not tell them apart still records the right one."""
+    """The model's provider refused the account: logged out, billing, or forbidden.
+
+    A Failed with a code of its own, so a caller that does not tell them apart still records the right one.
+    """
 
     code: ClassVar[str] = "extract.refused"
 
@@ -79,7 +84,7 @@ class Refused(Failed):
 def propose(message: str, tool_results: list[str]) -> list[str]:
     """The facts the extraction model proposes from one turn, each as text, in its order.
 
-    The turn is the user's `message` and its `tool_results`, each redacted first, and never the agent's
+    The turn is the user's `message` and its `tool_results`, each through `failures.redact` first, never the agent's
     replies. One call to Hermes's auxiliary client, as the task TASK, with the time its configuration gives.
 
     Returns: the facts; `[]` when the model finds nothing worth remembering. An array inside a Markdown code
@@ -87,9 +92,9 @@ def propose(message: str, tool_results: list[str]) -> list[str]:
     Raises:
         Refused (extract.refused): the provider refused the account, with the status 401, 402 or 403, or
             Hermes answered from another provider after what it calls an auth error or a payment error.
-        Failed (extract.error): the call failed in another way the handler names; Hermes answered from
-            another provider at all, whose answer is discarded; or the answer is not a JSON array of texts
-            that each say something.
+        Failed (extract.error): the call failed in another way, by a type Hermes or a provider raises;
+            Hermes answered from another provider at all, whose answer is discarded; or the answer is not
+            a JSON array of texts that each say something.
     """
     turn = {"user": failures.redact(message), "tool_results": [failures.redact(result) for result in tool_results]}
     messages = [{"role": "system", "content": PROMPT}, {"role": "user", "content": json.dumps(turn)}]
@@ -138,10 +143,11 @@ def propose(message: str, tool_results: list[str]) -> list[str]:
 
 
 def results_of(messages: list[dict[str, object]] | None) -> list[str]:
-    """The text of each tool result of the turn `messages` ends with, in its order: the rows a tool answered
-    with after the last message of the user's. A result given as parts is the text of its text parts, one to
-    a line, and a result with no text is left out. `[]` when `messages` is None or holds no message of the
-    user's, which leaves no saying which results are the turn's.
+    """The text of each tool result of the turn `messages` ends with, in its order.
+
+    They are the rows a tool answered with after the last message of the user's. A result given as parts is the
+    text of its text parts, one to a line, and a result with no text is left out. `[]` when `messages` is None
+    or holds no message of the user's, which leaves no saying which results are the turn's.
     """
     # Read as the list is when the turn is extracted, which can be after the next turn has started. Hermes
     # v0.23.1 builds each turn's list anew from the history, so a later turn adds nothing to it; a Hermes that
@@ -166,8 +172,11 @@ def results_of(messages: list[dict[str, object]] | None) -> list[str]:
 
 
 class _Settled(NamedTuple):
-    """What became of one proposed fact: `outcome`, one of the keys of _COUNTED or "down", the judge's
-    requests for it, and for "down" the judge's code."""
+    """What became of one proposed fact.
+
+    `outcome` is one of the keys of _COUNTED or "down", `requests` the judge's requests for it, and `down` the
+    judge's code for "down".
+    """
 
     outcome: str
     requests: int = 0
@@ -221,7 +230,8 @@ def _settle(
 ) -> _Settled:
     """Put one fact proposed from `turn`, its text `body` already redacted, to the judge, and store it when kept.
 
-    Returns: what became of it, as _COUNTED lists. `timeout` is as `fact_store.attempt` takes it.
+    Returns: what became of it, as the comment at _COUNTED lists, "down" among them. `timeout` is as
+        `fact_store.attempt` takes it.
     Records: judge.error or judge.timeout (failed) when the judge is down; judge.error, then store.gate_error
         (failed), when it refuses the request as over its context; what `fact_store.attempt` records.
     """

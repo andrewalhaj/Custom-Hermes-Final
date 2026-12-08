@@ -1,4 +1,4 @@
-"""Prove the bootstrap repository guards (CONTRIBUTING.md section 8, issue #3).
+"""Prove the bootstrap repository guards.
 
 The guide links resolve, the allow-list `.gitignore` hides what must never be committed and shows what may
 be, every action is pinned to a commit SHA, and Dependabot keeps those pins current.

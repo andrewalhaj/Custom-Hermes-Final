@@ -1,5 +1,8 @@
-"""The queue a fact waits in when the judge could not decide on it: a file of the plugin's own, under the
-Hermes home of the machine. Each test has a Hermes home of its own."""
+"""The queue a fact waits in when the judge could not decide on it.
+
+It is a file of the plugin's own, under the Hermes home of the machine. Each test has a Hermes home of its
+own.
+"""
 
 import datetime
 import json

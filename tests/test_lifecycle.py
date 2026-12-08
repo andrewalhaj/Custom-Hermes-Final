@@ -35,9 +35,11 @@ def keep(conn, body, *, project=None, angle=None):
 
 
 def only_the_vector_index(conn):
-    """Leave the planner the vector index alone for the nearest rows. On a table this small it otherwise
-    reads every row, or the rows of one project, and sorts them, which is exact and tests nothing of the
-    index's scan."""
+    """Leave the planner the vector index alone for the nearest rows.
+
+    On a table this small it otherwise reads every row, or the rows of one project, and sorts them, which is
+    exact and tests nothing of the index's scan.
+    """
     for way in ("seqscan", "bitmapscan", "sort"):
         conn.execute(f"set enable_{way} = off")
 

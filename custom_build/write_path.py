@@ -37,8 +37,10 @@ class Values(NamedTuple):
 
 
 def _question(table: object, name: str, *, holds: tuple[str, ...] = ()) -> judge.Question:
-    """The question in `table`, a TOML table, or a ValueError that calls it `name`. Its instructions must
-    hold each of `holds`."""
+    """The question in `table`, a TOML table, or a ValueError that calls it `name`.
+
+    Its instructions must hold each of `holds`.
+    """
     # The casts: `isinstance` proves a table and says nothing of its values, which the lines below check.
     asked = cast(dict[str, object], table) if isinstance(table, dict) else {}
     inner = asked.get("criteria")
@@ -190,6 +192,8 @@ def refusal(text: str) -> str | None:
 
 
 def kept(worth_keeping: float, supported: float) -> bool:
-    """Whether a proposed fact is kept, from the two probabilities `judge.keep` gives for it: the gate
-    does not drop it, and one part of its turn supports it."""
+    """Whether a proposed fact is kept, from the two probabilities `judge.keep` gives for it.
+
+    It is kept when the gate does not drop it and one part of its turn supports it.
+    """
     return 1 - worth_keeping < GATE_DROP_SCORE and supported >= SUPPORT_THRESHOLD

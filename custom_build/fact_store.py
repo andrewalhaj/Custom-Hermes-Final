@@ -44,8 +44,10 @@ def attempt(
     one stored on purpose: the judge is not asked then.
 
     `replaces` is a current fact the caller knows the new one replaces, so the nearest is not looked for.
-    When a current fact already holds the text, `replaces` is marked as superseded by that fact, or by the
-    new row when the new fact took an extracted one's place, and is what "superseded" then names.
+    When another current fact already holds the text, `replaces` is marked as superseded by that fact, and
+    "superseded" names `replaces`. When the new row took an extracted fact's place, `replaces` is marked as
+    superseded by the new row too, and "superseded" names the extracted fact. When `replaces` itself holds
+    the text, nothing is marked.
     `waiting` says the fact is in `store_queue` already. `timeout` is the seconds for each request to the
     Ollama, `embedding.EMBED_SECONDS` when None.
 
@@ -186,8 +188,9 @@ def _store(
     waiting: bool = False,
     replaces: str | None = None,
 ) -> Mapping[str, object]:
-    """What `_write` answers, or `{"error": code}` after recording why the store did not take the fact, as
-    `attempt` says. `vector` is the vector as text, which the column's type reads.
+    """What `_write` answers, or `{"error": code}` after recording why the store did not take the fact.
+
+    As `attempt` says. `vector` is the vector as text, which the column's type reads.
     """
     why = ""
     try:
@@ -247,8 +250,10 @@ def _store(
 
 
 def holder(conn: psycopg.Connection[TupleRow], body: str, key: str | None) -> str | None:
-    """The id of the oldest current fact of exactly `key`'s project with `body`'s text, case and spacing
-    aside, or None when no current fact holds it. Raises what psycopg raises."""
+    """The id of the oldest current fact of exactly `key`'s project that holds `body`'s text, or None.
+
+    Case and spacing aside. Raises what psycopg raises.
+    """
     row = (
         conn.execute(_HELD_IN_NO_PROJECT, (body,)) if key is None else conn.execute(_HELD_IN_PROJECT, (key, body))
     ).fetchone()
@@ -263,8 +268,9 @@ def _write(
     at: judge.At,
     replaces: str | None = None,
 ) -> dict[str, str]:
-    """Store one fact beside what its project already holds and answer for it, as `attempt` says. Raises
-    what psycopg and `_replaced` raise, and RuntimeError when the fact to supersede could not be marked.
+    """Store one fact beside what its project already holds and answer for it, as `attempt` says.
+
+    Raises what psycopg and `_replaced` raise, and RuntimeError when the fact to supersede could not be marked.
     """
     row = (fact.body, fact.basis, fact.project, fact.machine_name, fact.session_id, fact.origin, fact.source_turn)
     held = holder(conn, fact.body, fact.project)
@@ -316,8 +322,10 @@ def _write(
 
 
 def _mark(conn: psycopg.Connection[TupleRow], old: str, new: str) -> None:
-    """Mark the fact `old` as superseded by the fact `new`. Raises RuntimeError when `old` is not one
-    current fact the store lets this login mark."""
+    """Mark the fact `old` as superseded by the fact `new`.
+
+    Raises RuntimeError when `old` is not one current fact the store lets this login mark.
+    """
     # Only a fact that is still current: another call may have replaced it since it was read.
     marked = conn.execute(
         "update memory.facts set superseded_by = %s where id = %s and superseded_by is null and retired_at is null",
@@ -340,8 +348,9 @@ def _stored_since(conn: psycopg.Connection[TupleRow], stored: str, queued_at: st
 
 
 def _replaced(old: str, old_body: str, similarity: float, body: str, at: judge.At) -> str | None:
-    """`old`, the id of the nearest stored fact, when a new fact with the text `body` replaces it, else None:
-    by the thresholds of `write_path` where they settle it, and otherwise by the judge's two answers. Raises
+    """`old`, the id of the nearest stored fact, when a new fact with the text `body` replaces it, else None.
+
+    By the thresholds of `write_path` where they settle it, and otherwise by the judge's two answers. Raises
     what `judge.supersede` raises.
     """
     # A similarity that is not a number, as for a vector of zeros, is not at or above anything.
@@ -364,6 +373,5 @@ def _replaced(old: str, old_body: str, similarity: float, body: str, at: judge.A
 
 
 def _nearest(row: TupleRow) -> tuple[str, str, float, str]:
-    """The id, the text and the cosine similarity in a row of `memory.nearest_current_fact`, and the
-    origin `_write` reads beside them."""
+    """A row of `memory.nearest_current_fact` as its id, text and similarity, with the origin read beside them."""
     return row[0], row[1], row[2], row[3]

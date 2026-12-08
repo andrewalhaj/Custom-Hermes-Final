@@ -158,9 +158,11 @@ class UnknownCode(ValueError):
 
 
 def redact(text: str) -> str:
-    """The recorder's forced redaction: Hermes's redactor with force on, which applies even on a host that
-    switched redaction off. It masks the Supabase key formats only in a process where `register()` has
-    handed Hermes the build's patterns; a caller that loads the plugin another way must see to that first.
+    """The recorder's forced redaction: Hermes's redactor with force on.
+
+    It applies even on a host that switched redaction off. It masks the Supabase key formats only in a process
+    where `register()` has handed Hermes the build's patterns; a caller that loads the plugin another way must
+    see to that first.
 
     Raises: ImportError when Hermes's redactor cannot be imported. A caller that redacts before it sends or
         stores then sends and stores nothing.
@@ -178,8 +180,11 @@ def _clean(value: dict[str, _Uncleaned]) -> dict[str, JSON]: ...
 @overload
 def _clean(value: _Uncleaned) -> JSON: ...
 def _clean(value: _Uncleaned) -> JSON:
-    """Text redacted and then cut, in that order; a mapping's keys and values and a list's items
-    walked; the rest as it is. Two keys that are the same once redacted and cut become one."""
+    """Text redacted and then cut, in that order.
+
+    A mapping's keys and values and a list's items are walked; the rest is left as it is. Two keys that are the
+    same once redacted and cut become one.
+    """
     if isinstance(value, str):
         return redact(value)[:TEXT_LIMIT]
     if isinstance(value, dict):
@@ -190,8 +195,10 @@ def _clean(value: _Uncleaned) -> JSON:
 
 
 def _lost(code: str, lost: str, source: JSON, why: str, error: Exception | None = None) -> None:
-    """The local fallback: one ERROR line that names the event that did not reach the store, and
-    the type of the error that stopped it under its OpenTelemetry name (rule L3)."""
+    """The local fallback: one ERROR line that names the event that did not reach the store.
+
+    It carries the type of the error that stopped it, under its OpenTelemetry name.
+    """
     detail = {"lost": lost} if error is None else {"lost": lost, "error.type": type(error).__name__}
     logger.error(
         json.dumps(
@@ -316,9 +323,11 @@ def connect(
 
 
 def _locations(exc: Exception) -> str:
-    """`exc`'s type and where it passed, as "Type at file:line in function; ...", innermost frame first so
-    that a cut keeps where it was raised. Never its message, a source line or a local variable: any of
-    them can hold content or a secret."""
+    """`exc`'s type and where it passed, as "Type at file:line in function; ...".
+
+    Innermost frame first, so that a cut keeps where it was raised. Never its message, a source line or a local
+    variable: any of them can hold content or a secret.
+    """
     frames = reversed(traceback.extract_tb(exc.__traceback__))
     where = f"{type(exc).__name__} at " + "; ".join(f"{f.filename}:{f.lineno} in {f.name}" for f in frames)
     return where[:TEXT_LIMIT]
