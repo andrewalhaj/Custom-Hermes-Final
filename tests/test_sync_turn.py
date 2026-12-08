@@ -10,6 +10,7 @@ the store is the throwaway Postgres of the store tests.
 import json
 import logging
 import os
+import pathlib
 import subprocess
 
 import psycopg
@@ -272,7 +273,7 @@ def test_a_model_that_fails_is_recorded_under_its_code_and_nothing_is_judged_or_
 
 
 @pytest.mark.parametrize(("answer", "code"), [("error", "judge.error"), ("slow", "judge.timeout")])
-def test_a_fact_the_judge_cannot_decide_on_is_dropped_and_the_rest_of_the_turn_is_not_asked_about(
+def test_a_turn_the_judge_cannot_decide_on_waits_with_its_undecided_facts_and_is_not_asked_about_further(
     host, manager, model, judge, monkeypatch, answer, code
 ):
     from custom_build import judge as client
@@ -280,14 +281,17 @@ def test_a_fact_the_judge_cannot_decide_on_is_dropped_and_the_rest_of_the_turn_i
     monkeypatch.setattr(client, "DEADLINE", 0.3)
     model.content = json.dumps([POSTGRES, TABS])
     judge.answer = answer
+    manager.on_turn_start(3, SAID)
     sync(manager)
-    # Never stored unchecked, and not kept to be tried again until a fact has a queue that keeps its turn.
+    # Never stored unchecked: the turn waits, in a table of its own, with the facts not yet decided on.
     assert facts(host) == [] and queue.waiting() == [] and len(judge.sent) == 1
+    assert waiting_turns() == [(waiting_turn(facts=[POSTGRES, TABS]), 1)]
     assert failed(host) == [
         (code, "failed", None),
-        ("store.gate_error", "failed", f"{code}; the fact is dropped"),
+        ("store.gate_error", "failed", f"{code}; the turn's undecided facts are queued for retry"),
     ]
-    assert turns(host)[0][1]["undecided"] == 2
+    detail = turns(host)[0][1]
+    assert (detail["undecided"], detail["queued"]) == (2, 2)
 
 
 def test_a_fact_the_judge_refuses_to_read_is_dropped_and_the_next_one_is_still_asked_about(host, manager, model, judge):
@@ -297,7 +301,8 @@ def test_a_fact_the_judge_refuses_to_read_is_dropped_and_the_next_one_is_still_a
     # A refusal is the request's own: the judge is up, so the next fact is put to it too.
     assert facts(host) == [] and len(judge.sent) == 2
     assert [code for code, *_ in failed(host)] == ["judge.error", "store.gate_error"] * 2
-    assert turns(host)[0][1]["undecided"] == 2
+    assert (turns(host)[0][1]["undecided"], turns(host)[0][1]["queued"]) == (2, 0)
+    assert queue.waiting_turns() == []
 
 
 def test_a_kept_fact_the_store_function_cannot_store_is_recorded_by_it_and_counted(host, manager, ollama):
@@ -416,6 +421,162 @@ def test_a_reset_lets_go_of_the_turns_that_started_before_it(host):
     assert written(host) == [("extracted", None)]
 
 
+# The turn that waits for the judge
+
+
+def waiting_turn(**changes):
+    """A turn as it waits once the judge was down for it: the turn the cases above hand over."""
+    kept = {
+        "message": SAID,
+        "tool_results": [SHOWN],
+        "facts": [POSTGRES],
+        "project": None,
+        "machine_name": AGENT,
+        "session_id": "s1",
+        "source_turn": 3,
+    }
+    return queue.WaitingTurn(**{**kept, **changes})
+
+
+def waiting_turns():
+    """Each waiting turn without the time it was queued, and its tries."""
+    return [(turn._replace(queued_at=None), tries) for _, turn, tries in queue.waiting_turns()]
+
+
+def details(db):
+    """The detail of every event that is not a turn's summary."""
+    with psycopg.connect(db["owner"], autocommit=True) as owner:
+        rows = owner.execute("select detail from memory.events where code <> 'extract.turn' order by id").fetchall()
+    return [detail for (detail,) in rows]
+
+
+def test_a_waiting_turns_fact_is_stored_at_the_next_primary_start_with_its_basis_session_and_turn(host):
+    queue.add_turn(waiting_turn())
+    primary()
+    assert facts(host) == [(POSTGRES, "tool_observed", None, AGENT, "s1")]
+    assert written(host) == [("extracted", 3)] and queue.waiting_turns() == []
+    # A retry that got an answer is a degraded outcome, with the tries it took, and no summary of a turn.
+    assert failed(host) == [("store.gate_error", "degraded", "resolved on retry")]
+    assert details(host) == [{"attempts": 2}] and turns(host) == []
+
+
+def test_a_retried_fact_keeps_the_five_seconds_for_its_embedding_and_the_time_its_turn_was_queued(host, monkeypatch):
+    waits, kept = [], []
+    embed, attempt = embedding.for_store, fact_store.attempt
+
+    def timed(conn, url, text, *, timeout):
+        waits.append(timeout)
+        return embed(conn, url, text, timeout=timeout)
+
+    def seen(conn, fact, *args, **kwargs):
+        kept.append(fact)
+        return attempt(conn, fact, *args, **kwargs)
+
+    monkeypatch.setattr(embedding, "for_store", timed)
+    monkeypatch.setattr(fact_store, "attempt", seen)
+    queue.add_turn(waiting_turn())
+    ((_, queued, _),) = queue.waiting_turns()
+    primary()
+    assert waits == [embedding.EMBED_SECONDS] == [5.0]
+    # The time it was queued keeps it from replacing a fact stored since, as for any fact that waited.
+    assert [(fact.origin, fact.queued_at) for fact in kept] == [("extracted", queued.queued_at)]
+
+
+def test_a_waiting_fact_its_turn_does_not_state_is_not_stored_and_leaves_the_queue(host, judge):
+    judge.scores = {WORTH: 0.9, IN_SHOWN: 0.2}
+    queue.add_turn(waiting_turn())
+    primary()
+    assert facts(host) == [] and queue.waiting_turns() == []
+    assert failed(host) == [("store.gate_error", "degraded", "resolved on retry")]
+
+
+def test_a_waiting_fact_a_current_fact_already_holds_leaves_the_queue_and_the_judge_is_not_asked(host, judge):
+    older(host, POSTGRES, origin="extracted")
+    queue.add_turn(waiting_turn())
+    primary()
+    assert judge.sent == [] and queue.waiting_turns() == [] and len(facts(host)) == 1
+    assert failed(host) == [("store.gate_error", "degraded", "resolved on retry")]
+
+
+@pytest.mark.parametrize(("answer", "code"), [("error", "judge.error"), ("slow", "judge.timeout")])
+def test_a_judge_that_is_still_down_leaves_the_turn_waiting_and_ends_the_pass(host, judge, monkeypatch, answer, code):
+    from custom_build import judge as client
+
+    monkeypatch.setattr(client, "DEADLINE", 0.3)
+    judge.answer = answer
+    queue.add_turn(waiting_turn())
+    queue.add_turn(waiting_turn(session_id="s2"))
+    primary()
+    # Asked once a start: the second turn is not put to a judge that just failed, and has no try counted.
+    assert len(judge.sent) == 1 and facts(host) == []
+    assert waiting_turns() == [(waiting_turn(session_id="s2"), 1), (waiting_turn(), 2)]
+    assert failed(host) == [
+        (code, "failed", None),
+        ("store.gate_error", "failed", f"{code}; the turn's undecided facts are queued for retry"),
+    ]
+
+
+def test_a_waiting_fact_the_judge_refuses_to_read_is_dropped_and_the_next_one_is_asked_about(host, judge):
+    judge.answer = "too big"
+    queue.add_turn(waiting_turn(facts=[POSTGRES, TABS]))
+    primary()
+    assert len(judge.sent) == 2 and queue.waiting_turns() == [] and facts(host) == []
+    assert [code for code, *_ in failed(host)] == ["judge.error", "store.gate_error"] * 2
+
+
+def test_a_turn_the_judge_fails_on_part_way_keeps_only_the_facts_still_undecided(host, judge, monkeypatch):
+    from custom_build import judge as client
+
+    keep, asked = client.keep, []
+
+    def flaky(*args, **kwargs):
+        asked.append(args[0])
+        if len(asked) == 2:
+            raise client.Timeout("no answer")
+        return keep(*args, **kwargs)
+
+    monkeypatch.setattr(client, "keep", flaky)
+    queue.add_turn(waiting_turn(facts=[POSTGRES, TABS]))
+    primary()
+    assert [body for body, *_ in facts(host)] == [POSTGRES] and asked == [POSTGRES, TABS]
+    assert waiting_turns() == [(waiting_turn(facts=[TABS]), 2)]
+
+
+def test_a_kept_waiting_fact_the_store_cannot_take_stays_and_ends_the_pass(host, ollama):
+    ollama.answer = "error"
+    queue.add_turn(waiting_turn(facts=[POSTGRES, TABS]))
+    primary()
+    assert facts(host) == [] and waiting_turns() == [(waiting_turn(facts=[POSTGRES, TABS]), 2)]
+    assert [code for code, *_ in failed(host)] == ["embed.unavailable"]
+
+
+def test_a_waiting_turn_whose_retry_crashes_has_its_try_counted(host, monkeypatch):
+    def crash(*args, **kwargs):
+        raise RuntimeError("the store function broke")
+
+    monkeypatch.setattr(fact_store, "attempt", crash)
+    queue.add_turn(waiting_turn())
+    with pytest.raises(RuntimeError):
+        primary()
+    assert waiting_turns() == [(waiting_turn(), 2)]
+
+
+@pytest.mark.parametrize("context", ["subagent", "cron", "flush"])
+def test_a_session_that_is_not_primary_retries_no_waiting_turn(host, judge, context):
+    queue.add_turn(waiting_turn())
+    custom_build.CustomBuildProvider().initialize("s1", agent_context=context)
+    assert judge.sent == [] and waiting_turns() == [(waiting_turn(), 1)]
+
+
+def test_a_key_in_a_turn_that_waits_is_not_in_the_queues_file(host, manager, model, judge):
+    judge.answer = "error"
+    model.content = json.dumps([f"The user's staging key is {FAKE} and it runs PostgreSQL 17.2."])
+    said, shown = f"Use {FAKE} on staging.", f"SUPABASE_KEY={FAKE}\n{SHOWN}"
+    sync(manager, turn(said, (shown,)), said=said)
+    file = pathlib.Path(os.environ["HERMES_HOME"]) / "plugin-data" / "custom_build" / "store_queue.db"
+    assert queue.waiting_turns() and FAKE.encode() not in file.read_bytes()
+
+
 # What is recorded, and what leaves the host
 
 
@@ -436,6 +597,7 @@ def test_a_turn_records_its_counts_and_sizes_and_none_of_its_text(host, manager,
         "dropped": 0,
         "unsupported": 0,
         "undecided": 0,
+        "queued": 0,
         "failed": 0,
         "judge_requests": 3,
     }

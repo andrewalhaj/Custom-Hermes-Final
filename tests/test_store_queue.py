@@ -123,3 +123,65 @@ def test_the_facts_tried_least_wait_first_and_then_the_oldest():
     ((row, _, _), _, _) = queue.waiting()
     queue.again(row)
     assert waits() == [(OTHER, 1), (third, 1), (FACT, 2)]
+
+
+# A turn that waits: its message, its tool results and the facts of it the judge has not decided on.
+
+
+def waiting_turn(**changes):
+    kept = {
+        "message": "From now on use tabs.",
+        "tool_results": ["PostgreSQL 17.2"],
+        "facts": [FACT.body, OTHER.body],
+        "project": None,
+        "machine_name": "host-a",
+        "session_id": "s1",
+        "source_turn": 7,
+    }
+    return queue.WaitingTurn(**{**kept, **changes})
+
+
+def turns():
+    """Each waiting turn without the time it was queued, and its tries."""
+    return [(turn._replace(queued_at=None), tries) for _, turn, tries in queue.waiting_turns()]
+
+
+def test_a_turn_waits_as_it_was_added_with_one_try_counted_and_the_time_it_was_queued():
+    before = datetime.datetime.now(datetime.UTC)
+    queue.add_turn(waiting_turn())
+    ((row, turn, _),) = queue.waiting_turns()
+    assert turns() == [(waiting_turn(), 1)] and isinstance(row, int)
+    assert before <= datetime.datetime.fromisoformat(turn.queued_at) <= datetime.datetime.now(datetime.UTC)
+
+
+def test_a_waiting_turn_is_in_a_table_a_build_that_reads_only_facts_never_sees():
+    queue.add_turn(waiting_turn())
+    assert queue.waiting() == []
+    with queue._open() as db:
+        assert db.execute("select count(*) from queued").fetchone() == (0,)
+
+
+def test_a_turn_that_is_done_leaves_and_the_others_stay():
+    queue.add_turn(waiting_turn())
+    queue.add_turn(waiting_turn(session_id="s2"))
+    queue.turn_done(queue.waiting_turns()[0][0])
+    assert turns() == [(waiting_turn(session_id="s2"), 1)]
+
+
+def test_a_turn_tried_again_has_one_more_try_counted():
+    queue.add_turn(waiting_turn())
+    queue.turn_again(queue.waiting_turns()[0][0])
+    assert turns() == [(waiting_turn(), 2)]
+
+
+def test_a_turn_keeps_only_the_facts_it_is_told_are_still_undecided():
+    queue.add_turn(waiting_turn())
+    queue.turn_keeps(queue.waiting_turns()[0][0], [OTHER.body])
+    assert turns() == [(waiting_turn(facts=[OTHER.body]), 1)]
+
+
+def test_the_turns_tried_least_wait_first_and_then_the_oldest():
+    for session in ("s1", "s2", "s3"):
+        queue.add_turn(waiting_turn(session_id=session))
+    queue.turn_again(queue.waiting_turns()[0][0])
+    assert [turn.session_id for turn, _ in turns()] == ["s2", "s3", "s1"]
