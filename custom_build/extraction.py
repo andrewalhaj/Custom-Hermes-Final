@@ -436,8 +436,9 @@ def retry_turns(
                 # None: the start waits for this pass, so a fact keeps the wait of a store inside a turn.
                 settled = _settle(conn, body, turn, url, at, None)
                 if settled.outcome in ("down", "failed", "waits"):
-                    # The judge, the Ollama or the store is down: asked once a start. A fact that
-                    # waits is in the queue of single facts now, so its turn keeps only what follows.
+                    # Taken as the judge, the Ollama or the store being down, and not asked again
+                    # in this pass, though a store that refuses one fact's row reads the same. A fact
+                    # that waits is in the queue of single facts now, so its turn keeps what follows.
                     left = turn.facts[place + 1 :] if settled.outcome == "waits" else turn.facts[place:]
                     if left:
                         store_queue.turn_keeps(row, turn._replace(facts=left))

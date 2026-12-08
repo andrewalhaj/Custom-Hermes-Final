@@ -25,9 +25,12 @@ _TABLE: Final = (
     "create table if not exists queued (id integer primary key, fact text not null, attempts integer not null)"
 )
 # A table of its own: a build from before it reads `queued` alone, and a row there that it could not
-# read would stop its provider at every start.
+# read would stop its provider at every start. `autoincrement`: a row's id is never given out again, so
+# a start that still holds the id of a turn that left cannot act on another turn. It must be here from
+# the table's first creation: `if not exists` leaves a table that exists as it is.
 _TURNS: Final = (
-    "create table if not exists queued_turns (id integer primary key, turn text not null, attempts integer not null)"
+    "create table if not exists queued_turns"
+    " (id integer primary key autoincrement, turn text not null, attempts integer not null)"
 )
 
 
