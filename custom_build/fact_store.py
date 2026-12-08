@@ -44,6 +44,8 @@ def attempt(
     one stored on purpose: the judge is not asked then.
 
     `replaces` is a current fact the caller knows the new one replaces, so the nearest is not looked for.
+    When a current fact already holds the text, `replaces` is marked as superseded by that fact, or by the
+    new row when the new fact took an extracted one's place, and is what "superseded" then names.
     `waiting` says the fact is in `store_queue` already. `timeout` is the seconds for each request to the
     Ollama, `embedding.EMBED_SECONDS` when None.
 
@@ -79,13 +81,12 @@ def attempt(
 def retry_queued(
     *, read_settings: failures.ReadSettings, read_ollama_url: Callable[[], str], read_judge: Callable[[], judge.At]
 ) -> bool:
-    """Try again to store each fact that waits in `store_queue`, the facts tried least first, each through
-    `attempt` as the machine, the session and the origin it was queued with.
+    """Try again to store each fact that waits in `store_queue`, the facts tried least first.
 
-    A fact that is stored, already held, or refused by the judge as over its context leaves the queue. Any
-    other failure ends the pass, the fact staying: a service that is down is asked once a start. A try is
-    counted before it is made, so one whose try raises is counted too. Nothing is read or opened for an
-    empty queue.
+    Each goes through `attempt` as the machine, the session and the origin it was queued with. A fact that
+    is stored, already held, or refused by the judge as over its context leaves the queue. Any other failure
+    ends the pass, the fact staying: a service that is down is asked once a start. A try is counted before
+    it is made, so one whose try raises is counted too. Nothing is read or opened for an empty queue.
 
     Returns: False when the store could not be opened, so that a caller does not open it again; True
         otherwise, also when a fact's own failure ended the pass early.

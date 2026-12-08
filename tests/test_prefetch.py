@@ -1,5 +1,4 @@
-"""Automatic recall: what `prefetch()` gives a turn, how long it may take, and what a turn is told when
-recall fails.
+"""Automatic recall: what `prefetch()` gives a turn, how long it may take, and what a failed recall tells it.
 
 Run against the throwaway Postgres of the store tests. The session's workspace is declared through Hermes
 v0.23.1's own `agent.runtime_cwd`, in a throwaway directory or repository, so that no case reads the

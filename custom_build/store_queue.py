@@ -1,10 +1,10 @@
-"""The queue a fact waits in when the judge could not decide on it, so that it is neither stored unchecked
-nor forgotten: a file of the plugin's own under the Hermes home, which a reinstall leaves in place.
+"""The queue a fact waits in when the judge could not decide on it: neither stored unchecked nor forgotten.
 
-A fact the store function could not compare with a stored one waits on its own. A fact the extraction
-model proposed that the judge failed on, or never got to, waits with its turn, kept once with all its
-facts still undecided. Everything is redacted before it comes here. Nothing in this module is caught: a
-queue that cannot be opened or written is a crash.
+It is a file of the plugin's own under the Hermes home, which a reinstall leaves in place. A fact the
+store function could not compare with a stored one waits on its own. A fact the extraction model
+proposed that the judge failed on, or never got to, waits with its turn, kept once with all its facts
+still undecided. Everything is redacted before it comes here. Nothing in this module is caught: a queue
+that cannot be opened or written is a crash.
 """
 
 import contextlib

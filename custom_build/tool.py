@@ -1,5 +1,4 @@
-"""The two tools the provider offers the agent: `store_fact` stores a fact on purpose, and `search_memory`
-searches the stored facts.
+"""The two tools the provider offers the agent: `store_fact` and `search_memory`.
 
 Each answers a mapping. A failure the tool expects is `{"error": code}`, recorded under that code first,
 and never reads as a result or as a refusal. An error no function here names is not caught, and reaches
@@ -66,8 +65,10 @@ def store_fact(
     read_ollama_url: Callable[[], str],
     read_judge: Callable[[], judge.At],
 ) -> Mapping[str, object]:
-    """Run the `store_fact` tool for one call. `turn` is the session's user turn the call is made in, stored
-    with the fact as the turn it came from, or None before any turn has started.
+    """Run the `store_fact` tool for one call.
+
+    `turn` is the session's user turn the call is made in, stored with the fact as the turn it came from, or
+    None before any turn has started.
 
     Returns:
         {"stored": id}, the new row or the current fact of this project that already holds the text, with
@@ -81,7 +82,8 @@ def store_fact(
     Records: db.auth, db.unreachable, db.query, embed.unavailable, embed.model_mismatch, judge.error,
         judge.timeout, store.gate_error (failed), as `fact_store.attempt` says for each; db.query (degraded)
         for a fact another call stored at the same moment, which is answered {"stored": id} with that fact.
-    Raises: settings.Unusable; what `store_queue.add` raises for a queue that cannot be written.
+    Raises: settings.Unusable; what `project.current` raises for a workspace it cannot key; what
+        `store_queue.add` raises for a queue that cannot be written.
     """
     fact, basis = args.get("fact"), args.get("basis")
     if not isinstance(fact, str):

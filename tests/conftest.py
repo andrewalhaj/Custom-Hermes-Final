@@ -39,7 +39,7 @@ def hermes_home(tmp_path, monkeypatch):
 
 
 def refuse_existing_roles(admin):
-    """Fail before anything is created when the server already has a role the tests make (C7)."""
+    """Fail before anything is created when the server already has a role the tests make."""
     found = admin.execute(
         "select rolname from pg_roles where rolname = any(%s) order by rolname", ([AGENT, *GROUP_ROLES],)
     ).fetchall()

@@ -1,5 +1,6 @@
-"""The boundary wrapper: what each entry point does after a crash, what the diagnostic holds, and that
-recording never replaces the failure.
+"""The boundary wrapper: what happens after a crash.
+
+Each entry point's answer, what the diagnostic holds, and that recording never replaces the failure.
 
 `failures.boundary` wraps a method Hermes calls on the memory provider. These tests wrap stand-in methods
 and read what the failure module logged, with Hermes v0.23.1's own redactor and the build's key patterns

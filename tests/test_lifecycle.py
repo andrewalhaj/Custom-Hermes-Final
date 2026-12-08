@@ -1,6 +1,7 @@
-"""What the store holds for a fact's lifecycle: the hash of its text, the pointer to the fact that replaced
-it, the columns that retire it, the indexes over current facts, the two functions that read them, and
-who wrote a fact and in which turn.
+"""What the store holds for a fact's lifecycle.
+
+The hash of its text, the pointer to the fact that replaced it, the columns that retire it, the indexes
+over current facts, the two functions that read them, and who wrote a fact and in which turn.
 
 Run against the throwaway Postgres of the store tests, with every migration applied. A current fact is
 one that is neither superseded nor retired.

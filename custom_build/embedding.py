@@ -1,5 +1,4 @@
-"""Embedding through one model on an Ollama: the build it serves, a vector for each text, and the
-vector a store may keep.
+"""Embedding through one model on an Ollama: its build, a vector for each text, and the vector a store may keep.
 
 Every failure is raised with its catalog code, and with a message that holds nothing that was sent, no
 address and nothing the Ollama answered: a caller records the code and answers with it. There is no
@@ -48,8 +47,9 @@ class Mismatch(Exception):
 
 
 def build(url: str, *, timeout: float) -> str:
-    """The build of the model that the Ollama at `url` serves, as it is stored with each of its vectors:
-    `<model>@sha256:<digest>`, from the Ollama's list of models. `timeout` is as for `embed`.
+    """The build of the model that the Ollama at `url` serves, as it is stored with each of its vectors.
+
+    It is `<model>@sha256:<digest>`, from the Ollama's list of models. `timeout` is as for `embed`.
 
     Raises: Unavailable (embed.unavailable) when the Ollama cannot be asked or does not list the model;
         ValueError when `url` is not an `http://` or `https://` address.
@@ -99,8 +99,7 @@ def embed(url: str, texts: list[str], *, timeout: float) -> list[list[float]]:
 
 
 def for_store(conn: psycopg.Connection[TupleRow], url: str, text: str, *, timeout: float) -> tuple[list[float], str]:
-    """The vector of `text` and the build that made it, for a fact about to be written through `conn`, or for
-    a query about to be searched through it.
+    """The vector of `text` and the build that made it, for a fact or a query that goes through `conn`.
 
     A store keeps one build's vectors, because another build's cannot be compared with them. Its build is
     the one its facts record: a store with no fact that has a vector holds no build yet. The Ollama is asked

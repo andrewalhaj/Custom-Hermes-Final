@@ -54,11 +54,11 @@ class Found(TypedDict):
 
 
 def facts(conn: psycopg.Connection[TupleRow], query: str, vector: list[float], project: str | None) -> list[Found]:
-    """The pool of candidates for a search, best first: the facts nearest `vector` in meaning and those that
-    share a word with `query`, fused, each ranked by `fusion` and with no score.
+    """The pool of candidates for a search, best first.
 
-    `vector` is the query's, from the build whose vectors the store holds. `conn` is in autocommit mode with
-    no transaction open, and is left that way.
+    They are the facts nearest `vector` in meaning and those that share a word with `query`, fused, each
+    ranked by `fusion` and with no score. `vector` is the query's, from the build whose vectors the store
+    holds. `conn` is in autocommit mode with no transaction open, and is left that way.
 
     Returns: at most POOL facts from the scope of a session whose project key is `project`; `[]` when the
         store has no current fact with a vector in that scope and none shares a word with `query`.
@@ -132,7 +132,8 @@ def find(
     Records: db.auth, db.unreachable, embed.unavailable, embed.model_mismatch, recall.timeout (failed);
         rerank.fallback (degraded), with the judge's code as its reason, when the judge failed, timed out or
         had no time left of the search's own: the pool's first facts are returned in their fused order.
-    Raises: settings.Unusable, before anything is sent anywhere.
+    Raises: settings.Unusable, and what `project.current` raises for a workspace it cannot key, each before
+        anything is sent anywhere.
     """
     started = time.monotonic()
     # Redacted like everything sent to the store. Stored facts are redacted too, so no match is lost.

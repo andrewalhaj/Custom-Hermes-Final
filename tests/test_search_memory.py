@@ -1,5 +1,6 @@
-"""The `search_memory` tool and the search under it, by meaning and by words: what is found, in which order, by which session,
-and how each failure is answered and recorded.
+"""The `search_memory` tool and the search under it, by meaning and by words.
+
+What is found, in which order, by which session, and how each failure is answered and recorded.
 
 Run against the throwaway Postgres of the store tests, with every migration applied. The session's
 workspace is declared through Hermes v0.23.1's own `agent.runtime_cwd`, in a throwaway directory or

@@ -1,10 +1,11 @@
-"""The write path's values: the pattern filter on a fact the agent stores on purpose, when a new fact
-supersedes a stored one, how the judge is asked to rerank what a search found, and its gate and support
-check on a fact the extraction model proposes.
+"""The write path's values, read from `write_path.toml` and checked.
 
-They are in `write_path.toml`, beside this module, read and checked once when the module is imported. A
-file that is missing, is not TOML, or holds a value `load` refuses stops the plugin from loading: such a
-value would switch a check off, break it, or leave the judge without a question.
+They are the pattern filter on a fact the agent stores on purpose, when a new fact supersedes a stored
+one, how the judge is asked to rerank what a search found, and its gate and support check on a fact the
+extraction model proposes. They are in `write_path.toml`, beside this module, read and checked once when
+the module is imported. A file that is missing, is not TOML, or holds a value `load` refuses stops the
+plugin from loading: such a value would switch a check off, break it, or leave the judge without a
+question.
 """
 
 import pathlib

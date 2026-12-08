@@ -50,8 +50,9 @@ def notes(
     read_ollama_url: Callable[[], str],
     read_judge: Callable[[], judge.At],
 ) -> str:
-    """What `prefetch()` gives the coming turn for the user's `message`, within DEADLINE_S seconds, give or
-    take the time to start a thread.
+    """What `prefetch()` gives the coming turn for the user's `message`.
+
+    It returns within DEADLINE_S seconds, give or take the time to start a thread.
 
     Returns: the facts `search.find` finds, one to a line under HEADER; the empty string when it finds none
         or `message` is blank, which is not searched; `failed(code)` with the code `search.find` recorded

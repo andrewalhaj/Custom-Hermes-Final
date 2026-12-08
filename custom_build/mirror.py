@@ -1,5 +1,4 @@
-"""The mirror of built-in memory: a write Hermes commits to `MEMORY.md` or `USER.md` becomes a fact
-stored on purpose, and a removed entry retires its fact.
+"""The mirror of built-in memory: an entry Hermes writes becomes a fact stored on purpose, and a removed one retires it.
 
 Hermes takes nothing back from a mirrored write, so nothing is returned and the caller is not told of a
 failure: the events are where one shows. An error no function here names is not caught, and reaches the
@@ -26,9 +25,10 @@ def mirror(
     read_ollama_url: Callable[[], str],
     read_judge: Callable[[], judge.At],
 ) -> None:
-    """Mirror one write Hermes committed to built-in memory. `action` is `add`, `replace` or `remove`,
-    `content` the entry as it now is, `previous` the entry as it was, or None, and `turn` the user turn of
-    the write.
+    """Mirror one write Hermes committed to built-in memory.
+
+    `action` is `add`, `replace` or `remove`, `content` the entry as it now is, `previous` the entry as it was,
+    or None, and `turn` the user turn of the write.
 
     add, replace: the entry is stored through `fact_store.attempt`, redacted, as `user_stated`, with no
         project whatever the session's workspace, and without the pattern filter: a person approved the
@@ -37,7 +37,8 @@ def mirror(
     remove: that fact is retired with the reason RETIRED_AS, with nothing embedded and the judge not asked.
         When none holds `previous` nothing is retired, and when it is empty nothing is read or opened.
 
-    Records: what `fact_store.attempt` records. A fact the judge could not decide on waits in `store_queue`.
+    Records: what `fact_store.attempt` and `failures.connect` record. A fact the judge could not decide on
+        waits in `store_queue`.
     Raises: ValueError for any other action, before anything is read; settings.Unusable; what psycopg raises
         while the fact that holds `previous` is looked for or retired.
     """

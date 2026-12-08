@@ -1,5 +1,4 @@
-"""Extraction: a model reads one turn and proposes the facts worth remembering from it, and the judge says
-which of them are kept.
+"""Extraction: a model proposes the facts worth remembering from one turn, and the judge says which are kept.
 
 `propose` asks the model, through Hermes's auxiliary client as the build's own task, which a profile
 routes with an `auxiliary.custom_build_extraction` block. `remember` is a whole turn: what the model
@@ -175,8 +174,17 @@ class _Settled(NamedTuple):
     down: str = ""
 
 
-# Under which of a turn's counts each outcome goes. A fact the judge refused to read, and one the store
-# function could not compare with a stored fact, were not decided on either.
+# What can become of one proposed fact, and under which of a turn's counts each outcome goes:
+#   held         a current fact of the turn's project already holds the text; the judge is not asked
+#   dropped      the gate dropped it
+#   unsupported  no part of the turn states it
+#   stored       stored, as `user_stated` when the user's message states it, else as `tool_observed`
+#   refused      the judge refused a request about it as over its context, here or in the store function,
+#                after judge.error and store.gate_error are recorded: the fact is dropped
+#   waits        the judge could not compare it with a stored fact: it is in the queue of single facts
+#   failed       any other error of the store function, which has recorded it
+# "down" has no count: the judge failed or did not answer in time, its code is recorded, nothing is
+# stored, and what becomes of the fact is the caller's.
 _COUNTED: Final = {
     "held": "held",
     "dropped": "dropped",
@@ -211,22 +219,11 @@ def _settle(
     at: judge.At,
     timeout: float | None,
 ) -> _Settled:
-    """Put one fact proposed from `turn`, its text `body` already redacted, to the judge, and store it when
-    the judge keeps it, with `timeout` as `fact_store.attempt` takes it.
+    """Put one fact proposed from `turn`, its text `body` already redacted, to the judge, and store it when kept.
 
-    Returns the outcome:
-        held: a current fact of the turn's project already holds the text; the judge is not asked.
-        dropped, unsupported: the gate dropped it; no part of the turn states it.
-        stored: stored, as `user_stated` when the user's message states it and `tool_observed` when a tool
-            result does.
-        waits: the judge could not compare it with a stored fact, and it is in the queue of single facts.
-        failed: any other error of the store function, which has recorded it.
-        refused: the judge refused a request about it as over its context, here or in the store function;
-            the fact is dropped.
-        down: the judge failed or did not answer in time; nothing is stored, and what becomes of the fact
-            is the caller's.
-    Records: judge.error, then store.gate_error (failed) for refused; judge.error or judge.timeout (failed)
-        for down; what `fact_store.attempt` records.
+    Returns: what became of it, as _COUNTED lists. `timeout` is as `fact_store.attempt` takes it.
+    Records: judge.error or judge.timeout (failed) when the judge is down; judge.error, then store.gate_error
+        (failed), when it refuses the request as over its context; what `fact_store.attempt` records.
     """
     if fact_store.holder(conn, body, turn.project) is not None:
         return _Settled("held")
@@ -296,20 +293,21 @@ def remember(
     read_ollama_url: Callable[[], str],
     read_judge: Callable[[], judge.At],
 ) -> None:
-    """Propose facts from one finished turn and store the ones the judge keeps, as extracted facts of the
-    session's project, with `session_id` and `turn`, the turn they came from or None when it is not known.
+    """Propose facts from one finished turn and store the ones the judge keeps.
 
-    The turn is the user's `message` and what `results_of` gives for `messages`: never a reply. The store is
-    opened first, and nothing is sent anywhere when it cannot be. Each proposed fact, redacted, goes through
-    `_settle` in its order. A fact the judge cannot decide on is never stored: when the judge is down, that
-    fact and every one proposed after it wait in `store_queue` with the turn, for `retry_turns`.
+    They are stored as extracted facts of the session's project, with `session_id` and `turn`, the turn they
+    came from or None when it is not known. The turn is the user's `message` and what `results_of` gives for
+    `messages`: never a reply. The store is opened first, and nothing is sent anywhere when it cannot be.
+    Each proposed fact, redacted, goes through `_settle` in its order. A fact the judge cannot decide on is
+    never stored: when the judge is down, that fact and every one proposed after it wait in `store_queue`
+    with the turn, for `retry_turns`.
 
     Records: extract.refused or extract.error (failed) when the model fails, and nothing more happens;
         store.gate_error (failed), with the judge's code and QUEUED as its reason, when the turn waits; and
         last extract.turn (ok, or empty when nothing was proposed), whose detail holds counts and sizes
         only: chars, results, proposed, stored, held, dropped, unsupported, undecided, queued (the undecided
-        that wait), failed, judge_requests (of the facts the judge decided on) and seconds. A turn that
-        crashes records none. Also what `_settle` and `failures.connect` record.
+        that wait with the turn), failed, judge_requests (of the facts the judge decided on) and seconds. A turn that
+        crashes records no extract.turn. Also what `_settle` and `failures.connect` record.
     Raises: settings.Unusable; what `project.current` raises; what `store_queue` raises for a queue that
         cannot be written; what psycopg raises for a connection lost between two facts.
     """
@@ -383,16 +381,16 @@ def remember(
 def retry_turns(
     *, read_settings: failures.ReadSettings, read_ollama_url: Callable[[], str], read_judge: Callable[[], judge.At]
 ) -> None:
-    """Put the facts of each turn that waits in `store_queue` to the judge again, the turns tried least first,
-    and store the ones it keeps, as the machine, the project, the session and the turn they were queued with.
+    """Put the facts of each turn that waits in `store_queue` to the judge again, and store the ones it keeps.
 
-    Each fact goes through `_settle`, with the wait a store inside a turn has. One that is decided, already
-    held or refused leaves its turn, and a turn with no fact left leaves the queue. The pass ends, the turn
-    keeping what is undecided, when the judge is down; when a kept fact must wait on its own for the judge,
-    which takes it out of the turn with the time the turn was queued; or when the store function fails for
-    one in any other way. So a service that is down is asked once a start. A try is counted before it is
-    made, so one whose try raises is counted. Nothing is read or opened for an empty queue, and a store that
-    cannot be opened leaves the queue as it was.
+    The turns tried least go first, and a fact is stored as the machine, the project, the session and the
+    turn it was queued with. Each fact goes through `_settle`, with the wait a store inside a turn has. One
+    that is decided, already held or refused leaves its turn, and a turn with no fact left leaves the queue.
+    The pass ends, the turn keeping what is undecided, when the judge is down; when a kept fact must wait on
+    its own for the judge, which takes it out of the turn with the time the turn was queued; or when the
+    store function fails for one in any other way. So a service that is down is asked once a start. A try is
+    counted before it is made, so one whose try raises is counted. Nothing is read or opened for an empty
+    queue, and a store that cannot be opened leaves the queue as it was.
 
     Records: store.gate_error (degraded), with the turn's tries in its detail, for each fact that leaves
         decided or held; store.gate_error (failed), with the judge's code and QUEUED as its reason, when the

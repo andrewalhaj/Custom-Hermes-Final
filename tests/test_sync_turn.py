@@ -1,5 +1,4 @@
-"""The provider's `sync_turn`: a finished turn goes to the extraction model, and what the judge keeps of
-its answer is stored as extracted facts.
+"""The provider's `sync_turn`: a finished turn goes to extraction, and what the judge keeps is stored.
 
 Each case starts where Hermes does. Its own memory manager, v0.23.1's, hands the turn to the provider on
 its background worker, and the case waits for that worker. The extraction model, the judge and the Ollama

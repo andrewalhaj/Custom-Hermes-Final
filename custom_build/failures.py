@@ -154,13 +154,16 @@ REFUSED_LOGIN: Final = (
 
 
 class UnknownCode(ValueError):
-    """A code that is not in the catalog: a bug in the caller (rule F6)."""
+    """A code that is not in the catalog: a bug in the caller."""
 
 
 def redact(text: str) -> str:
     """The recorder's forced redaction: Hermes's redactor with force on, which applies even on a host that
     switched redaction off. It masks the Supabase key formats only in a process where `register()` has
     handed Hermes the build's patterns; a caller that loads the plugin another way must see to that first.
+
+    Raises: ImportError when Hermes's redactor cannot be imported. A caller that redacts before it sends or
+        stores then sends and stores nothing.
     """
     # imported here, so that a redactor that cannot be imported is a failure of the write, not of the load
     from agent.redact import redact_sensitive_text
@@ -175,7 +178,7 @@ def _clean(value: dict[str, _Uncleaned]) -> dict[str, JSON]: ...
 @overload
 def _clean(value: _Uncleaned) -> JSON: ...
 def _clean(value: _Uncleaned) -> JSON:
-    """Text redacted and then cut, in that order (rule L4); a mapping's keys and values and a list's items
+    """Text redacted and then cut, in that order; a mapping's keys and values and a list's items
     walked; the rest as it is. Two keys that are the same once redacted and cut become one."""
     if isinstance(value, str):
         return redact(value)[:TEXT_LIMIT]
@@ -187,7 +190,7 @@ def _clean(value: _Uncleaned) -> JSON:
 
 
 def _lost(code: str, lost: str, source: JSON, why: str, error: Exception | None = None) -> None:
-    """The local fallback (rule F5): one ERROR line that names the event that did not reach the store, and
+    """The local fallback: one ERROR line that names the event that did not reach the store, and
     the type of the error that stopped it under its OpenTelemetry name (rule L3)."""
     detail = {"lost": lost} if error is None else {"lost": lost, "error.type": type(error).__name__}
     logger.error(
@@ -361,7 +364,8 @@ def boundary(read_settings: ReadSettings, *, note: _R | None = None) -> Callable
         When the event cannot be handed to the helper, one events.write_failed line at ERROR, with no
         source, naming `unhandled` as lost, the type of the error that stopped it, and the diagnostic:
         with the settings at fault when they are unusable; not redacted when the redactor, `read_settings`
-        or the helper raised anything else; the crash's type alone when the diagnostic cannot be built.
+        or the helper raised anything else, though it still holds the type and the locations only; the
+        crash's type alone when the diagnostic cannot be built.
     """
 
     def contain(call: Callable[[], _T], crashed: Callable[[str, Exception], None], answer: _T | None) -> _T:
@@ -417,7 +421,8 @@ def job(name: str, read_settings: ReadSettings, run: Callable[[psycopg.Connectio
     Records: unhandled and job.failed (failed) when `run` raised, each with the job's name in its detail and
         the sanitized diagnostic as its reason, after a transaction the job left open is rolled back. One
         events.write_failed line at ERROR, with no source, naming what was lost, when the settings are
-        unusable or recording itself raised; its diagnostic is then not redacted.
+        unusable or recording itself raised; its diagnostic is then not redacted, and still holds the type
+        and the locations only. What `connect` records when the store cannot be opened.
     """
 
     def stop(what: str) -> SystemExit:

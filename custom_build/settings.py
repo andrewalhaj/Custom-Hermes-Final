@@ -1,9 +1,10 @@
-"""The build's settings: the machine's name and the store's connection string, where the embedding model's
-Ollama is, and the judge's model and key. Each other setting arrives with the code that reads it.
+"""The build's settings, read through Hermes and checked.
 
-This module reads and checks; it records nothing and opens no connection. A setting that is missing or
-unusable raises Unusable, with the code `config.missing` and the name of each setting at fault, never a
-value. An error from Hermes's own reading of its configuration is not caught.
+They are the machine's name and the store's connection string, where the embedding model's Ollama is,
+and the judge's model and key; each other setting arrives with the code that reads it. This module reads
+and checks; it records nothing and opens no connection. A setting that is missing or unusable raises
+Unusable, with the code `config.missing` and the name of each setting at fault, never a value. An error
+from Hermes's own reading of its configuration is not caught.
 """
 
 import re
@@ -90,8 +91,10 @@ def read(ctx: SettingsContext) -> tuple[str, str]:
 
 
 def ollama_url(ctx: SettingsContext) -> str:
-    """The address of the Ollama that embeds for this machine, with no trailing slash: OLLAMA_HERE unless the
-    `ollama_url` setting names another. `ctx` is as for `read`. Whether an Ollama answers there is not checked.
+    """The address of the Ollama that embeds for this machine, with no trailing slash.
+
+    It is OLLAMA_HERE unless the `ollama_url` setting names another. `ctx` is as for `read`. Whether an Ollama
+    answers there is not checked.
 
     Raises: Unusable (config.missing) when `embedding` is set to anything but `local`, or `ollama_url` is
         set and is not an `http://` or `https://` address: a host name or an IPv4 address, a port from 1 to
@@ -112,9 +115,10 @@ def ollama_url(ctx: SettingsContext) -> str:
 
 
 def judge(ctx: SettingsContext) -> tuple[str, str]:
-    """The judge's model and its key, as Hermes v0.23.1 gives them to a plugin: the model from `get_config`,
-    the key from Hermes's `get_secret`. `ctx` is as for `read`. Whether the judge takes the key or has the
-    model is not checked.
+    """The judge's model and its key, as Hermes v0.23.1 gives them to a plugin.
+
+    The model comes from `get_config`, the key from Hermes's `get_secret`. `ctx` is as for `read`. Whether the
+    judge takes the key or has the model is not checked.
 
     Raises: Unusable (config.missing) when either is not set, is not text or is blank; what `read` raises
         of Hermes's own.

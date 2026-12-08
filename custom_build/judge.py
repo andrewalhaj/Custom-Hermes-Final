@@ -137,11 +137,11 @@ def supersede(
     model: str,
     timeout: float,
 ) -> tuple[float, float]:
-    """The judge's two probabilities about a stored fact and a new one: that they are about the same subject,
-    and that the new one replaces what the stored one says.
+    """The judge's two probabilities about a stored fact and a new one.
 
-    One request, as for `relevance`: the two texts are the state, as `stored` and `new`, redacted first, and
-    the questions are asked as worded. Raises what `relevance` raises.
+    They are that the two are about the same subject, and that the new one replaces what the stored one
+    says. One request, as for `relevance`: the two texts are the state, as `stored` and `new`, redacted
+    first, and the questions are asked as worded. Raises what `relevance` raises.
     """
     questions: dict[str, object] = {
         name: {
@@ -171,8 +171,7 @@ def keep(
     model: str,
     timeout: float,
 ) -> Verdict:
-    """The judge's verdict on a fact proposed from one turn: whether it is worth keeping, and whether a part
-    of the turn states it.
+    """The judge's verdict on whether a fact proposed from one turn is worth keeping and a part of the turn states it.
 
     `worth_keeping` is asked first, as worded, with the fact alone as the state. No part is asked about when
     1 minus the fact's worth is at `drop_score` or higher. Otherwise `supports` is asked once for each part,
