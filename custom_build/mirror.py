@@ -40,7 +40,7 @@ def mirror(
     Records: what `fact_store.attempt` and `failures.connect` record. A fact the judge could not decide on
         waits in `store_queue`.
     Raises: ValueError for any other action, before anything is read; settings.Unusable; what psycopg raises
-        while the fact that holds `previous` is looked for or retired.
+        while the fact that holds `previous` is looked for or retired; what `fact_store.attempt` raises.
     """
     if action not in ("add", "replace", "remove"):
         raise ValueError(f"custom_build mirrors no built-in memory action named {action!r}")

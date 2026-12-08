@@ -94,6 +94,7 @@ def propose(message: str, tool_results: list[str]) -> list[str]:
         Failed (extract.error): the call failed in another way, by a type Hermes or a provider raises;
             Hermes answered from another provider at all, whose answer is discarded; or the answer is not
             a JSON array of texts that each say something.
+        The message of either holds nothing that was sent and nothing the provider answered.
     """
     turn = {"user": failures.redact(message), "tool_results": [failures.redact(result) for result in tool_results]}
     messages = [{"role": "system", "content": PROMPT}, {"role": "user", "content": json.dumps(turn)}]
@@ -318,7 +319,8 @@ def remember(
         the request as over its context; what `fact_store.attempt` records. Also what `failures.connect`
         records.
     Raises: settings.Unusable; what `project.current` raises; what `store_queue` raises for a queue that
-        cannot be written; what psycopg raises for a connection lost between two facts.
+        cannot be written; what psycopg raises for a connection lost between two facts; what `fact_store.attempt`
+        raises.
     """
     started = time.monotonic()
     machine_name, database_url = read_settings()
@@ -404,7 +406,8 @@ def retry_turns(
     Records: store.gate_error (degraded), with the turn's tries in its detail, for each fact that leaves
         decided or held; store.gate_error (failed), with the judge's code and QUEUED as its reason, when the
         judge is down; what `remember` records for each fact put to the judge; what `failures.connect` records.
-    Raises: settings.Unusable; what `store_queue` raises for a queue that cannot be read or written.
+    Raises: settings.Unusable; what `store_queue` raises for a queue that cannot be read or written; what
+        `fact_store.attempt` raises.
     """
     queued = store_queue.waiting_turns()
     if not queued:

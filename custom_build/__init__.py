@@ -89,7 +89,7 @@ class CustomBuildProvider(MemoryProvider):
         The facts that wait go first, as `fact_store.retry_queued` does, then the turns, as `extraction.retry_turns`
         does, unless the store could not be opened for the first.
 
-        Raises: what they raise.
+        Raises: what `fact_store.retry_queued` and `extraction.retry_turns` raise.
         """
         self._session_id = session_id or None
         # Hermes names what kind of session starts, and asks that only a primary one writes: a subagent,

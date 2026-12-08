@@ -94,7 +94,8 @@ def retry_queued(
         otherwise, also when a fact's own failure ended the pass early.
     Records: store.gate_error (degraded), with its tries in the detail, for each fact that leaves stored or
         held; what `attempt` and `failures.connect` record.
-    Raises: settings.Unusable; what `store_queue` raises for a queue that cannot be read or written.
+    Raises: settings.Unusable; what `store_queue` raises for a queue that cannot be read or written; what
+        `attempt` raises.
     """
     queued = store_queue.waiting()
     if not queued:
