@@ -19,7 +19,7 @@ import psycopg
 from agent.memory_provider import MemoryProvider
 from psycopg.rows import TupleRow
 
-from . import extraction, failures, judge, recall, settings, tool
+from . import extraction, fact_store, failures, judge, mirror, recall, settings, tool
 
 # Supabase API key formats (ARCHITECTURE.md section 7; rule L4).
 REDACTION_PATTERNS: Final = (r"sb_secret_[A-Za-z0-9_-]{20,}", r"sb_publishable_[A-Za-z0-9_-]{20,}")
@@ -88,13 +88,15 @@ class CustomBuildProvider(MemoryProvider):
     @failures.boundary(_read_settings)
     def initialize(self, session_id: str, **kwargs: object) -> None:
         """Keep the session's name and, in a primary session, retry the facts the judge left undecided,
-        as `tool.retry_queued` does. Raises what it raises."""
+        as `fact_store.retry_queued` does. Raises what it raises."""
         self._session_id = session_id or None
         # Hermes names what kind of session starts, and asks that only a primary one writes: a subagent,
         # a cron run or a flush would each retry the same queue beside the session that owns it.
         self._primary = kwargs.get("agent_context", "primary") == "primary"
         if self._primary:
-            tool.retry_queued(read_settings=_read_settings, read_ollama_url=_read_ollama_url, read_judge=_read_judge)
+            fact_store.retry_queued(
+                read_settings=_read_settings, read_ollama_url=_read_ollama_url, read_judge=_read_judge
+            )
 
     @failures.boundary(_read_settings)
     def on_session_switch(
@@ -164,10 +166,10 @@ class CustomBuildProvider(MemoryProvider):
         self, action: str, target: str, content: str, metadata: dict[str, object] | None = None
     ) -> None:
         """Mirror a write Hermes committed to `MEMORY.md` or `USER.md`, whichever `target` names, as
-        `tool.mirror` does, with the entry as it was from `metadata["previous_content"]`. Raises what it
+        `mirror.mirror` does, with the entry as it was from `metadata["previous_content"]`. Raises what it
         raises."""
         previous = (metadata or {}).get("previous_content")
-        tool.mirror(
+        mirror.mirror(
             action,
             content,
             # Hermes's metadata is untyped: only a text can be the entry as it was.

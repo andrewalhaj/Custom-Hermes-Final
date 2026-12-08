@@ -72,7 +72,7 @@ def test_recall_over_the_guide_set(db, tmp_path, monkeypatch):
             stored[answer["stored"]] = fact["id"]
         found = {}
         for question in SET["questions"]:
-            results = tool.find(
+            results = search.find(
                 question["question"],
                 session_id="eval",
                 read_settings=read_settings,

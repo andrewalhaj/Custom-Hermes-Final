@@ -16,7 +16,7 @@ from typing import ClassVar, Final, Protocol, cast
 import agent.auxiliary_client
 import openai
 
-from . import failures, judge, project, store_queue, tool, write_path
+from . import fact_store, failures, judge, project, store_queue, write_path
 
 
 class _Ask(Protocol):
@@ -186,7 +186,7 @@ def remember(
       not asked about it;
     - the judge is asked, as `judge.keep` does, with `judge.DEADLINE` seconds for each request. One the
       gate drops is counted as dropped, one no part of the turn states as unsupported;
-    - a kept one goes to `tool.store_extracted`, with the basis `user_stated` when the user's message
+    - a kept one goes to `fact_store.store_extracted`, with the basis `user_stated` when the user's message
       states it and `tool_observed` when a tool result does. It is counted as stored, as undecided when
       the store function answers `store.gate_error`, or as failed for any other error, each of which
       the store function has recorded.
@@ -207,7 +207,7 @@ def remember(
     `seconds`, from the call to the event. The connection is closed before returning.
 
     Not caught: settings.Unusable from the three readers, what `project.current` raises, an ImportError
-    when Hermes's redactor cannot be imported, what `propose` and `tool.store_extracted` do not catch,
+    when Hermes's redactor cannot be imported, what `propose` and `fact_store.store_extracted` do not catch,
     and what psycopg raises for a connection lost between two facts. A turn that crashes records no
     `extract.turn`.
     """
@@ -242,7 +242,7 @@ def remember(
         counts = dict.fromkeys(("stored", "held", "dropped", "unsupported", "undecided", "failed", "judge_requests"), 0)
         for place, text in enumerate(proposed):
             body = failures.redact(text).strip()
-            if tool.holder(conn, body, key) is not None:
+            if fact_store.holder(conn, body, key) is not None:
                 counts["held"] += 1
                 continue
             verdict: judge.Verdict | None = None
@@ -290,7 +290,7 @@ def remember(
                 fact = store_queue.Waiting(
                     body, basis, key, machine_name, session_id, store_queue.EXTRACTED, source_turn=turn
                 )
-                answer = tool.store_extracted(conn, fact, url, at)
+                answer = fact_store.store_extracted(conn, fact, url, at)
                 if "stored" in answer:
                     counts["stored"] += 1
                 else:
