@@ -119,7 +119,7 @@ def test_the_gate_and_the_support_check_on_made_up_cases():
     rows = []
     for expected, fact, message, results in CASES:
         started = time.monotonic()
-        worth, supported = judge.keep(
+        worth, supported, *_ = judge.keep(
             fact,
             message,
             results,

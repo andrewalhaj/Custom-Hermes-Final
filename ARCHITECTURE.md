@@ -151,7 +151,7 @@ There are no references at first, as there are no skills: the store is added whe
    | Very close in meaning, long text, or somewhat close in meaning | The judge decides whether it is the same subject and whether the new fact supersedes the old |
 
 5. **Origin protects deliberate facts.** A fact stored on purpose can supersede an extracted one. The reverse is never allowed: an extracted fact that is close to one stored on purpose is stored beside it, and the judge is not asked about the pair. A fact stored on purpose whose text an extracted fact already holds supersedes that fact, so that the sentence is then one stored on purpose, and protected (this repository's #260).
-6. **Every fact records its basis and source.** `basis` is `user_stated`, `tool_observed` or `assistant_inferred`; `source_turn` points to the turn it came from: the session's user-turn number, as Hermes counts it for `on_turn_start`, since a provider tool is not given a message position (#113). A digest takes the weakest basis of its inputs, so a summary never turns an inferred claim into a stated one. Recalled notes show the basis.
+6. **Every fact records its basis and source.** `basis` is `user_stated`, `tool_observed` or `assistant_inferred`; `source_turn` points to the turn it came from: the session's user-turn number, as Hermes counts it for `on_turn_start`, since a provider tool is not given a message position (#113). An extracted fact's basis comes from the support check and not from the model: `user_stated` when the user's message is the part that states it, `tool_observed` when a tool result is, the message being asked about first. `sync_turn` is given no turn number and can run after the next turn has started, so the provider keeps the message each turn started with, and an extracted fact gets the number of the oldest kept turn that started with the message `sync_turn` is handed, and no turn when none did (this repository's #265). A digest takes the weakest basis of its inputs, so a summary never turns an inferred claim into a stated one. Recalled notes show the basis.
 7. **Nothing is silently lost.** A superseded or retired fact stays in the table, marked, with a pointer to its replacement or the reason it was retired.
 
 ### 3.4 Retrieval
@@ -568,6 +568,7 @@ Initial codes:
 | `store.gate_error` | The judge failed during a write; the fact is queued, or dropped when the judge refuses the request |
 | `extract.error` | The extraction model failed or answered something other than a list of facts |
 | `extract.refused` | The extraction model's provider refused the account: logged out, billing, or forbidden |
+| `extract.turn` | Not a failure: a turn went through extraction. Its `detail` holds counts and sizes, never content: the characters and the tool results of the turn, the facts proposed and what became of each, the judge's requests and the seconds taken (this repository's #265) |
 | `digest.error` | The digest model failed or answered something other than a digest |
 | `digest.refused` | The digest model's provider refused the account: logged out, billing, or forbidden |
 | `digest.dropped` | Not a failure: a session's digest was not stored, because the judge did not keep it or a later or concurrent digest of the session is live (#156) |
