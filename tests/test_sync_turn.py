@@ -601,6 +601,20 @@ def test_a_waiting_fact_the_judge_cannot_compare_with_a_stored_one_waits_on_its_
     ]
 
 
+def test_a_turn_whose_last_fact_must_wait_on_its_own_leaves_the_queue(host, ollama, monkeypatch):
+    from custom_build import judge as client
+
+    def down(*args, **kwargs):
+        raise client.Timeout("no answer")
+
+    older(host, "The staging database runs Postgres 16.", origin="extracted")
+    ollama.vectors[POSTGRES] = point({0: 1, 1: 0.6})
+    monkeypatch.setattr(client, "supersede", down)
+    queue.add_turn(waiting_turn())
+    primary()
+    assert [fact.body for _, fact, _ in queue.waiting()] == [POSTGRES] and queue.waiting_turns() == []
+
+
 def test_a_store_that_cannot_be_opened_leaves_the_waiting_turns_as_they_were(host, judge, monkeypatch, caplog):
     caplog.set_level(logging.DEBUG, logger=failures.__name__)
     queue.add_turn(waiting_turn())
@@ -697,8 +711,9 @@ def test_a_key_in_a_turn_that_waits_is_not_in_the_queues_file(host, model, judge
     primary().sync_turn(said, REPLY, session_id="s1", messages=turn(said, (shown,)))
     file = pathlib.Path(os.environ["HERMES_HOME"]) / "plugin-data" / "custom_build" / "store_queue.db"
     ((waiting, _),) = waiting_turns()
-    kept = json.dumps(waiting._asdict())
-    assert FAKE.encode() not in file.read_bytes() and FAKE not in kept and "PostgreSQL 17.2" in kept
+    kept, written_to = json.dumps(waiting._asdict()), file.read_bytes()
+    assert FAKE.encode() not in written_to and b"PostgreSQL 17.2" in written_to
+    assert FAKE not in kept and "PostgreSQL 17.2" in kept
 
 
 # What is recorded, and what leaves the host

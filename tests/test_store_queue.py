@@ -174,6 +174,15 @@ def test_a_turn_that_is_done_leaves_and_the_others_stay():
     assert turns() == [(waiting_turn(session_id="s2"), 1)]
 
 
+def test_a_new_turn_never_takes_the_row_of_one_that_left():
+    queue.add_turn(waiting_turn())
+    left = queue.waiting_turns()[0][0]
+    queue.turn_done(left)
+    queue.add_turn(waiting_turn(session_id="s2"))
+    # A start that still holds the row that left must not find another turn under it.
+    assert queue.waiting_turns()[0][0] > left
+
+
 def test_a_turn_tried_again_has_one_more_try_counted():
     queue.add_turn(waiting_turn())
     queue.turn_again(queue.waiting_turns()[0][0])
