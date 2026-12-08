@@ -75,9 +75,10 @@ def _open() -> contextlib.closing[sqlite3.Connection]:
 
 
 def add(fact: Waiting) -> None:
-    """Put `fact` in the queue, with one try counted, the one that just failed, and the time it is now
-    as its `queued_at`."""
-    queued = fact._replace(queued_at=datetime.datetime.now(datetime.UTC).isoformat())
+    """Put `fact` in the queue, with one try counted, the one that just failed. Its `queued_at` is the
+    time it is now, unless it has one already, from the turn it waited with: that one is kept."""
+    # A fact replaces nothing stored since it first waited, so a second wait must not move that time.
+    queued = fact._replace(queued_at=fact.queued_at or datetime.datetime.now(datetime.UTC).isoformat())
     # The inner `db` commits, or rolls back when the insert raises.
     with _open() as db, db:
         db.execute("insert into queued (fact, attempts) values (?, 1)", (json.dumps(queued._asdict()),))

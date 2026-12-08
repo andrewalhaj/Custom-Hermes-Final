@@ -221,9 +221,10 @@ def _settle(
     judge is not asked; "dropped" when the gate drops it and "unsupported" when no part of the turn
     states it; "stored" when the store function stored it, with the basis `user_stated` when the user's
     message states it and `tool_observed` when a tool result does; "waits" when the store function
-    answers `store.gate_error`, and "failed" for any other error of its, each of which it has recorded.
-    It is "refused" when the judge refuses the request as over its context, after `judge.error` and
-    `store.gate_error` are recorded as failed: the fact is dropped. It is "down" when the judge fails
+    could not have the judge compare it with a stored fact and put it in the queue of single facts, and
+    "failed" for any other error of its, each of which it has recorded. It is "refused" when the judge
+    refuses a request about it as over its context, here or in the store function, after `judge.error`
+    and `store.gate_error` are recorded as failed: the fact is dropped. It is "down" when the judge fails
     or does not answer in time, after its code, `judge.error` or `judge.timeout`, is recorded as
     failed: nothing is stored, and what becomes of the fact is the caller's.
 
@@ -281,7 +282,10 @@ def _settle(
     answer = fact_store.attempt(conn, fact, url, at, timeout=timeout)
     if "stored" in answer:
         return _Settled("stored", verdict.requests)
-    return _Settled("waits" if answer.get("error") == "store.gate_error" else "failed", verdict.requests)
+    if answer.get("error") != "store.gate_error":
+        return _Settled("failed", verdict.requests)
+    # Queued unless the judge refused that request too, as over its context: the fact is dropped then.
+    return _Settled("refused" if answer.get("queued") is False else "waits", verdict.requests)
 
 
 def remember(
@@ -398,16 +402,16 @@ def retry_turns(
     Each fact goes through `_settle`, with `embedding.EMBED_SECONDS` for each request to the Ollama. A
     fact the judge decides on, kept or not, or that a current fact already holds, leaves its turn, and
     `store.gate_error` is recorded as degraded with the tries its turn took in its detail. One the
-    judge refuses as over its context leaves too, recorded as `_settle` records it, and so does one the
-    store function could not compare with a stored fact, which that function has recorded and, unless
-    the judge refused that request, put in the queue of single facts. A turn with no fact left leaves
-    the queue.
+    judge refuses as over its context leaves too, recorded as `_settle` records it. A turn with no fact
+    left leaves the queue.
 
     When the judge fails or does not answer in time, the turn stays with that fact and the ones after
     it, `store.gate_error` is recorded as failed with the judge's code and QUEUED as its reason, and
-    the pass ends: a judge that is down is asked once a start, however many turns wait. When the store
-    function fails for a kept fact in any other way, which it has recorded, the turn stays with that
-    fact and the ones after it and the pass ends too. A try is counted for a turn before it is made, so
+    the pass ends: a judge that is down is asked once a start, however many turns wait. When the judge
+    fails on whether a kept fact replaces a stored one, the store function has recorded it and put the
+    fact in the queue of single facts, with the time its turn was queued: the turn stays with the facts
+    after it, and the pass ends. When the store function fails for a kept fact in any other way, which
+    it has recorded, the turn stays with that fact and the ones after it and the pass ends too. A try is counted for a turn before it is made, so
     one whose try raises is counted.
 
     Nothing is read and nothing is opened for an empty queue. When the store cannot be opened,
@@ -431,12 +435,18 @@ def retry_turns(
             for place, body in enumerate(turn.facts):
                 # None: the start waits for this pass, so a fact keeps the wait of a store inside a turn.
                 settled = _settle(conn, body, turn, url, at, None)
-                if settled.outcome in ("down", "failed"):
-                    store_queue.turn_keeps(row, turn.facts[place:])
+                if settled.outcome in ("down", "failed", "waits"):
+                    # The judge, the Ollama or the store is down: asked once a start. A fact that
+                    # waits is in the queue of single facts now, so its turn keeps only what follows.
+                    left = turn.facts[place + (settled.outcome == "waits") :]
+                    if left:
+                        store_queue.turn_keeps(row, left)
+                    else:
+                        store_queue.turn_done(row)
                     if settled.down:
                         _note(conn, turn, "store.gate_error", f"{settled.down}; {QUEUED}")
                     return
-                if settled.outcome not in ("refused", "waits"):
+                if settled.outcome != "refused":
                     # Recorded before the turn leaves: a queue that cannot be written then crashes
                     # with the retry on record, and the next start finds the fact held or decides again.
                     failures.record(
