@@ -47,6 +47,12 @@ def test_a_fact_waits_with_the_time_it_was_queued():
     assert before <= datetime.datetime.fromisoformat(fact.queued_at) <= datetime.datetime.now(datetime.UTC)
 
 
+def test_a_fact_that_waited_before_keeps_the_time_it_was_first_queued():
+    first = "2026-12-01T09:00:00+00:00"
+    queue.add(FACT._replace(queued_at=first))
+    assert queue.waiting()[0][1].queued_at == first
+
+
 def test_a_fact_queued_before_the_queue_kept_a_time_waits_with_none():
     with queue._open() as db, db:
         db.execute("insert into queued (fact, attempts) values (?, 1)", (json.dumps(FACT._asdict()),))

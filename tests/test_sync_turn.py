@@ -23,7 +23,7 @@ from test_extraction import Model, route
 from test_store_fact import events, facts, older, replaced, written
 
 import custom_build
-from custom_build import embedding, fact_store, failures
+from custom_build import embedding, extraction, fact_store, failures
 from custom_build import store_queue as queue
 
 SAID = "From now on use tabs, not spaces, in my Python files."
@@ -571,6 +571,54 @@ def test_a_kept_waiting_fact_the_store_cannot_take_stays_and_ends_the_pass(host,
     primary()
     assert facts(host) == [] and waiting_turns() == [(waiting_turn(facts=[POSTGRES, TABS]), 2)]
     assert [code for code, *_ in failed(host)] == ["embed.unavailable"]
+
+
+def test_a_waiting_fact_the_judge_cannot_compare_with_a_stored_one_waits_on_its_own_and_ends_the_pass(
+    host, judge, ollama, monkeypatch
+):
+    from custom_build import judge as client
+
+    def down(*args, **kwargs):
+        raise client.Timeout("no answer")
+
+    # The judge answers the gate and the support check, then fails on whether the fact replaces a close one.
+    older(host, "The staging database runs Postgres 16.", origin="extracted")
+    ollama.vectors[POSTGRES] = point({0: 1, 1: 0.6})
+    monkeypatch.setattr(client, "supersede", down)
+    queue.add_turn(waiting_turn(facts=[POSTGRES, TABS]))
+    ((_, queued, _),) = queue.waiting_turns()
+    primary()
+    # It waits among the single facts with the time its turn was queued, so that it replaces nothing
+    # stored since then, and it is not recorded as resolved.
+    ((_, kept, _),) = queue.waiting()
+    assert (kept.body, kept.origin, kept.source_turn) == (POSTGRES, "extracted", 3)
+    assert kept.queued_at == queued.queued_at
+    # The judge is down: the fact after it is not asked about, and stays with its turn.
+    assert len(judge.sent) == 3 and waiting_turns() == [(waiting_turn(facts=[TABS]), 2)]
+    assert failed(host) == [
+        ("judge.timeout", "failed", None),
+        ("store.gate_error", "failed", "judge.timeout; the fact is queued for retry"),
+    ]
+
+
+def test_a_store_that_cannot_be_opened_leaves_the_waiting_turns_as_they_were(host, judge, monkeypatch, caplog):
+    caplog.set_level(logging.DEBUG, logger=failures.__name__)
+    queue.add_turn(waiting_turn())
+    away = psycopg.conninfo.make_conninfo(host["agent"], host="127.0.0.1", port=1)
+    monkeypatch.setattr(custom_build, "_read_settings", lambda: (AGENT, away))
+    primary()
+    # No try is counted: the turn was not put to the judge.
+    assert judge.sent == [] and waiting_turns() == [(waiting_turn(), 1)]
+    codes = [json.loads(record.getMessage())["code"] for record in caplog.records if record.name == failures.__name__]
+    assert codes == ["db.unreachable", "events.write_failed"]
+
+
+def test_no_waiting_turn_reads_no_setting_and_opens_nothing(model, judge):
+    def unread():
+        raise AssertionError("an empty queue needs no setting")
+
+    extraction.retry_turns(read_settings=unread, read_ollama_url=unread, read_judge=unread)
+    assert model.sent == [] and judge.sent == []
 
 
 def test_a_waiting_turn_whose_retry_crashes_has_its_try_counted(host, monkeypatch):
