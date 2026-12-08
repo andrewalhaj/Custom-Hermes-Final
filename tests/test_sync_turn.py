@@ -625,6 +625,16 @@ def test_a_store_that_is_down_is_asked_once_a_start_though_a_fact_and_a_turn_bot
     assert codes == ["db.unreachable", "events.write_failed"] and waiting_turns() == [(waiting_turn(), 1)]
 
 
+def test_a_start_that_stores_the_fact_that_waits_goes_on_to_the_turns(host, ollama):
+    coffee = "Andrew takes his coffee without sugar."
+    ollama.vectors[POSTGRES] = point({1: 1})
+    queue.add(queue.Waiting(coffee, "user_stated", None, AGENT, "s1", "explicit"))
+    queue.add_turn(waiting_turn())
+    primary()
+    assert sorted(body for body, *_ in facts(host)) == sorted([coffee, POSTGRES])
+    assert queue.waiting() == [] and queue.waiting_turns() == []
+
+
 def test_a_fact_proposed_while_the_judge_is_down_is_stored_at_a_later_start_with_the_judge_up(host, manager, judge):
     judge.answer = "error"
     manager.on_turn_start(3, SAID)
