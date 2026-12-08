@@ -56,7 +56,7 @@ issue. Facts about Hermes are for v0.23.1; re-check before relying on them with 
 - C9 Code from elsewhere meets these rules in the same pull request.
 - C10 A migration must work with the plugin deployed before it.
 - C11 Comments say what the code can't: why, what breaks, what must change with it. No rule, section or issue
-  tags; a docstring is the caller's contract.
+  tags; a docstring is the caller's contract, in short named sections (`Returns:`, `Records:`, `Raises:`).
 - C12 Code in `custom_build/` is fully annotated and passes pyright strict. No `Any`; a `cast` gives its
   reason. No comment silences the checker.
 - F1 to F6: every failure has a code from the catalog; failed, empty and degraded differ; each is logged at
