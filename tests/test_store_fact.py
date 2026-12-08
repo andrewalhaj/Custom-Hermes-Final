@@ -23,7 +23,7 @@ from agent.runtime_cwd import reset_session_cwd, set_session_cwd
 from conftest import AGENT, DIGEST, judge_at, point
 
 import custom_build
-from custom_build import embedding, failures, judge, settings, tool, write_path
+from custom_build import embedding, fact_store, failures, judge, settings, tool, write_path
 from custom_build import store_queue as queue
 
 # Shaped like Supabase's documented keys. A fake value, put together at run time so that no key-shaped
@@ -179,7 +179,7 @@ def test_a_fact_is_stored_with_its_vector_and_the_build_that_made_it(db, model):
 
 def test_the_start_of_a_long_fact_is_embedded_and_all_of_it_is_stored(db, model):
     long = " ".join([FACT] * 200)
-    assert len(long) > tool.EMBED_CHARS == 4000
+    assert len(long) > fact_store.EMBED_CHARS == 4000
     assert set(store(db, {"fact": long, "basis": "tool_observed"})) == {"stored"}
     assert embedded(model) == [long[:4000]] and facts(db)[0][0] == long
 
@@ -564,7 +564,7 @@ def test_a_fact_that_waits_for_the_judge_keeps_its_turn_and_is_stored_with_it(db
     assert store(db, {"fact": NEWER, "basis": "tool_observed"}, turn=5) == {"error": "store.gate_error", "queued": True}
     assert [fact.source_turn for _, fact, _ in queue.waiting()] == [5]
     judged.answer = "scores"
-    tool.retry_queued(
+    fact_store.retry_queued(
         read_settings=lambda: (AGENT, db["agent"]),
         read_ollama_url=lambda: OLLAMA["url"],
         read_judge=lambda: JUDGE["at"],
@@ -669,7 +669,7 @@ def test_nothing_is_written_over_an_extracted_fact_that_is_no_longer_current(db)
         owner.execute("update memory.facts set superseded_by = %s where id = %s", (other, old))
     row = (FACT, "user_stated", None, AGENT, "s1", "explicit", None, str(point({0: 1})), BUILD)
     with psycopg.connect(db["agent"], autocommit=True) as conn:
-        assert conn.execute(tool._OVER_EXTRACTED, (old, "extracted", *row)).fetchone() is None
+        assert conn.execute(fact_store._OVER_EXTRACTED, (old, "extracted", *row)).fetchone() is None
     assert replaced(db) == {old: other} and len(facts(db)) == 2
 
 
@@ -897,14 +897,14 @@ def test_an_ollama_that_cannot_embed_refuses_the_fact(db, lines, caplog, model, 
 
 
 def test_an_ollama_slower_than_the_limit_refuses_the_fact(db, monkeypatch, model):
-    monkeypatch.setattr(tool, "EMBED_SECONDS", 0.5)
+    monkeypatch.setattr(embedding, "EMBED_SECONDS", 0.5)
     model.answer = "slow"
     assert store(db) == {"error": "embed.unavailable"}
     assert events(db) == [(AGENT, "embed.unavailable", "failed", "s1")] and facts(db) == []
 
 
 def test_a_fact_waits_five_seconds_for_each_request_to_the_ollama():
-    assert tool.EMBED_SECONDS == 5
+    assert embedding.EMBED_SECONDS == 5
 
 
 def test_a_store_that_refuses_the_login_is_answered_and_recorded_as_db_auth(db, lines):
@@ -1025,7 +1025,7 @@ def test_a_refused_copy_of_a_text_no_live_fact_holds_is_raised_again(db, lines, 
     def refused(*args):
         raise psycopg.errors.UniqueViolation("duplicate key value")
 
-    monkeypatch.setattr(tool, "_write", refused)
+    monkeypatch.setattr(fact_store, "_write", refused)
     with pytest.raises(psycopg.errors.UniqueViolation):
         store(db)
     assert lines() == [] and facts(db) == []
@@ -1133,7 +1133,7 @@ LATER = WAITING._replace(body="The staging database is backed up at midnight.")
 
 
 def retry(db, *, url=None):
-    return tool.retry_queued(
+    return fact_store.retry_queued(
         read_settings=lambda: (AGENT, url or db["agent"]),
         read_ollama_url=lambda: OLLAMA["url"],
         read_judge=lambda: JUDGE["at"],
@@ -1228,7 +1228,7 @@ def test_a_queued_fact_the_judge_refuses_to_read_is_dropped_and_the_pass_goes_on
 
 @pytest.mark.parametrize("answer", ["error", "slow"])
 def test_a_queued_fact_that_cannot_be_embedded_stays_and_ends_the_pass(db, model, monkeypatch, answer):
-    monkeypatch.setattr(tool, "EMBED_SECONDS", 0.5)
+    monkeypatch.setattr(embedding, "EMBED_SECONDS", 0.5)
     model.answer = answer
     queue.add(WAITING)
     queue.add(LATER)
@@ -1249,7 +1249,7 @@ def test_an_empty_queue_reads_no_setting_and_opens_nothing(model, judged):
     def unread():
         raise AssertionError("an empty queue needs no setting")
 
-    tool.retry_queued(read_settings=unread, read_ollama_url=unread, read_judge=unread)
+    fact_store.retry_queued(read_settings=unread, read_ollama_url=unread, read_judge=unread)
     assert model.sent == [] and judged.sent == []
 
 
@@ -1267,14 +1267,14 @@ def test_a_retried_fact_whose_event_the_store_refuses_still_leaves_the_queue_and
 
 
 def test_a_queued_fact_whose_retry_crashes_moves_behind_the_others(db, monkeypatch):
-    write = tool._write
+    write = fact_store._write
 
     def crash(conn, fact, *rest):
         if fact.body == NEWER:
             raise RuntimeError("the supersede marked 0 facts")
         return write(conn, fact, *rest)
 
-    monkeypatch.setattr(tool, "_write", crash)
+    monkeypatch.setattr(fact_store, "_write", crash)
     queue.add(WAITING)
     queue.add(LATER)
     with pytest.raises(RuntimeError):
@@ -1579,7 +1579,7 @@ def test_a_retired_fact_is_not_marked_as_superseded(db):
     with psycopg.connect(db["agent"], autocommit=True) as conn:
         conn.execute("update memory.facts set retired_at = now(), retired_reason = %s where id = %s", (REMOVED, gone))
         with pytest.raises(RuntimeError, match="marked 0 facts"):
-            tool._mark(conn, gone, new)
+            fact_store._mark(conn, gone, new)
     assert replaced(db) == {}
 
 

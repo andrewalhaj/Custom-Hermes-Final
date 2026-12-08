@@ -22,7 +22,7 @@ from test_extraction import Model, route
 from test_store_fact import events, facts, older, replaced, written
 
 import custom_build
-from custom_build import embedding, failures, tool
+from custom_build import embedding, fact_store, failures
 from custom_build import store_queue as queue
 
 SAID = "From now on use tabs, not spaces, in my Python files."
@@ -182,7 +182,7 @@ def test_a_kept_fact_is_given_thirty_seconds_for_its_embedding(host, manager, mo
 
     monkeypatch.setattr(embedding, "for_store", timed)
     sync(manager)
-    assert waits == [30.0] and tool.EXTRACT_EMBED_SECONDS == 30.0
+    assert waits == [30.0] and fact_store.EXTRACT_EMBED_SECONDS == 30.0
 
 
 def test_an_extracted_fact_is_stored_beside_a_close_one_stored_on_purpose(host, manager, ollama):

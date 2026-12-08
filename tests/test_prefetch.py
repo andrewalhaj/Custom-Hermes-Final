@@ -23,7 +23,7 @@ from agent.runtime_cwd import reset_session_cwd, set_session_cwd
 from conftest import AGENT, judge_at, point
 
 import custom_build
-from custom_build import failures, recall, search, tool
+from custom_build import failures, recall, search
 
 STAGING = "The staging database runs Postgres 17."
 COFFEE = "Andrew takes his coffee without sugar."
@@ -155,7 +155,7 @@ def test_a_message_that_matches_nothing_gets_nothing(db, lines):
 
 @pytest.mark.parametrize("message", ["", "   \n "])
 def test_a_blank_message_is_not_searched_or_embedded(db, monkeypatch, model, message):
-    monkeypatch.setattr(tool, "find", lambda *args, **kwargs: pytest.fail("a blank message was searched"))
+    monkeypatch.setattr(search, "find", lambda *args, **kwargs: pytest.fail("a blank message was searched"))
     assert notes(db, message) == "" and model.sent == []
 
 
@@ -311,7 +311,7 @@ def test_a_crash_in_the_search_is_recorded_as_unhandled_and_told_to_the_turn(db,
     def crash(query, *, session_id, read_settings, read_ollama_url, read_judge):
         raise RuntimeError("what the user said")
 
-    monkeypatch.setattr(tool, "find", crash)
+    monkeypatch.setattr(search, "find", crash)
     assert notes(db) == recall.failed("unhandled")
     settle()
     ((level, event),) = lines()

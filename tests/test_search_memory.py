@@ -190,7 +190,7 @@ def test_the_search_by_meaning_reads_only_the_sessions_scope(db, model):
 def test_the_start_of_a_long_query_is_embedded_and_all_of_it_is_searched_by_words(db, model):
     keep(db, STAGING)
     long = "tell me " * 200 + "postgres"
-    assert len(long) > tool.QUERY_CHARS == 1200
+    assert len(long) > search.QUERY_CHARS == 1200
     assert found(db, long) == [STAGING]
     assert embedded(model) == [long[:1200]]
 
@@ -343,7 +343,7 @@ def test_a_query_vector_of_another_size_refuses_the_search(db, model):
 
 def test_an_ollama_slower_than_the_limit_fails_the_search(db, monkeypatch, model):
     keep(db, STAGING)
-    monkeypatch.setattr(tool, "EMBED_SECONDS", 0.5)
+    monkeypatch.setattr(embedding, "EMBED_SECONDS", 0.5)
     model.answer = "slow"
     assert find(db) == {"error": "embed.unavailable"}
 
@@ -555,7 +555,7 @@ def test_a_judge_that_fails_leaves_the_fused_order_and_is_recorded_as_degraded(
 
 
 def test_a_rerank_with_no_time_left_is_not_asked_for(db, judged, lines, monkeypatch):
-    monkeypatch.setattr(tool, "RERANK_MARGIN", search.DEADLINE_MS / 1000)
+    monkeypatch.setattr(search, "RERANK_MARGIN", search.DEADLINE_MS / 1000)
     keep(db, STAGING)
     assert found(db) == [STAGING] and judged.sent == []
     # The judge was not asked, which the event says: its reason alone would point at the judge.
