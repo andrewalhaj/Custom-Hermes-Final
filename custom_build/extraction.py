@@ -5,16 +5,19 @@ says which of them are kept.
 profile routes it with an `auxiliary.custom_build_extraction` block. Every failure is raised with its
 catalog code, and with a message that holds nothing that was sent and nothing the provider answered.
 `remember` is a whole turn: what the model proposes, the judge's verdict on each fact, and the store
-function for the ones it keeps, with one event that sums the turn up.
+function for the ones it keeps, with one event that sums the turn up. A turn the judge was down for
+waits in `store_queue` with the facts not yet decided on, and `retry_turns` puts those to the judge again.
 """
 
 import json
 import time
 from collections.abc import Callable
-from typing import ClassVar, Final, Protocol, cast
+from typing import ClassVar, Final, NamedTuple, Protocol, cast
 
 import agent.auxiliary_client
 import openai
+import psycopg
+from psycopg.rows import TupleRow
 
 from . import fact_store, failures, judge, project, store_queue, write_path
 
@@ -165,6 +168,122 @@ def results_of(messages: list[dict[str, object]] | None) -> list[str]:
     return results
 
 
+class _Settled(NamedTuple):
+    """What became of one proposed fact: `outcome`, one of the keys of _COUNTED or "down", the judge's
+    requests for it, and for "down" the judge's code."""
+
+    outcome: str
+    requests: int = 0
+    down: str = ""
+
+
+# Under which of a turn's counts each outcome goes. A fact the judge refused to read, and one the store
+# function could not compare with a stored fact, were not decided on either.
+_COUNTED: Final = {
+    "held": "held",
+    "dropped": "dropped",
+    "unsupported": "unsupported",
+    "stored": "stored",
+    "refused": "undecided",
+    "waits": "undecided",
+    "failed": "failed",
+}
+QUEUED: Final = "the turn's undecided facts are queued for retry"
+
+
+def _note(conn: psycopg.Connection[TupleRow], turn: store_queue.WaitingTurn, code: str, reason: str | None) -> None:
+    """Record `code` as failed for `turn`'s machine, project, session and turn."""
+    failures.record(
+        conn,
+        code,
+        "failed",
+        source=turn.machine_name,
+        reason=reason,
+        project=turn.project,
+        session_id=turn.session_id,
+        turn=turn.source_turn,
+    )
+
+
+def _settle(
+    conn: psycopg.Connection[TupleRow],
+    body: str,
+    turn: store_queue.WaitingTurn,
+    url: str,
+    at: judge.At,
+    timeout: float | None,
+) -> _Settled:
+    """Put one fact proposed from `turn`, its text `body` already redacted, to the judge, and store it
+    when the judge keeps it, with `timeout` seconds for each request to the Ollama, as
+    `fact_store.attempt` takes it.
+
+    The outcome is "held" when a current fact of the turn's project already holds the text, and the
+    judge is not asked; "dropped" when the gate drops it and "unsupported" when no part of the turn
+    states it; "stored" when the store function stored it, with the basis `user_stated` when the user's
+    message states it and `tool_observed` when a tool result does; "waits" when the store function
+    answers `store.gate_error`, and "failed" for any other error of its, each of which it has recorded.
+    It is "refused" when the judge refuses the request as over its context, after `judge.error` and
+    `store.gate_error` are recorded as failed: the fact is dropped. It is "down" when the judge fails
+    or does not answer in time, after its code, `judge.error` or `judge.timeout`, is recorded as
+    failed: nothing is stored, and what becomes of the fact is the caller's.
+
+    Not caught: what `fact_store.holder` and `fact_store.attempt` do not catch.
+    """
+    if fact_store.holder(conn, body, turn.project) is not None:
+        return _Settled("held")
+    verdict: judge.Verdict | None = None
+    down = ""
+    try:
+        verdict = judge.keep(
+            body,
+            turn.message,
+            turn.tool_results,
+            write_path.GATE_QUESTION,
+            write_path.SUPPORT_QUESTION,
+            drop_score=write_path.GATE_DROP_SCORE,
+            support_threshold=write_path.SUPPORT_THRESHOLD,
+            part_chars=write_path.PART_CHARS,
+            url=at.url,
+            key=at.key,
+            model=at.model,
+            timeout=judge.DEADLINE,
+        )
+    # The judge's own failures, each before the one it is a kind of. Their messages hold nothing sent.
+    except judge.Refused:
+        # The request is this fact's own, so the judge is still there for the next one.
+        _note(conn, turn, "judge.error", "the judge refused the request as over its context")
+        _note(conn, turn, "store.gate_error", "the judge refused the request; the fact is dropped")
+    except judge.Timeout:
+        down = "judge.timeout"
+    except judge.Failed:
+        down = "judge.error"
+    if down:
+        _note(conn, turn, down, None)
+        return _Settled("down", down=down)
+    if verdict is None:
+        return _Settled("refused")
+    if 1 - verdict.worth >= write_path.GATE_DROP_SCORE:
+        return _Settled("dropped", verdict.requests)
+    if not write_path.kept(verdict.worth, verdict.supported):
+        return _Settled("unsupported", verdict.requests)
+    basis = "user_stated" if verdict.stated_by == judge.MESSAGE_LABEL else "tool_observed"
+    fact = store_queue.Waiting(
+        body,
+        basis,
+        turn.project,
+        turn.machine_name,
+        turn.session_id,
+        store_queue.EXTRACTED,
+        # A fact that waited replaces nothing stored since its turn was queued.
+        queued_at=turn.queued_at,
+        source_turn=turn.source_turn,
+    )
+    answer = fact_store.attempt(conn, fact, url, at, timeout=timeout)
+    if "stored" in answer:
+        return _Settled("stored", verdict.requests)
+    return _Settled("waits" if answer.get("error") == "store.gate_error" else "failed", verdict.requests)
+
+
 def remember(
     message: str,
     messages: list[dict[str, object]] | None,
@@ -181,35 +300,26 @@ def remember(
 
     The store is opened first, and nothing is sent anywhere when it cannot be: `failures.connect`
     records why. A model that fails is recorded as failed, as `extract.refused` or `extract.error`,
-    with no reason, and nothing more happens. Otherwise each proposed fact, redacted, in its order:
-    - one whose text a current fact of the project already holds is counted as held, and the judge is
-      not asked about it;
-    - the judge is asked, as `judge.keep` does, with `judge.DEADLINE` seconds for each request. One the
-      gate drops is counted as dropped, one no part of the turn states as unsupported;
-    - a kept one goes to `fact_store.store_extracted`, with the basis `user_stated` when the user's message
-      states it and `tool_observed` when a tool result does. It is counted as stored, as undecided when
-      the store function answers `store.gate_error`, or as failed for any other error, each of which
-      the store function has recorded.
-    A fact the judge cannot decide on at the gate or the support check is never stored and not kept to
-    be tried again; the one the store function answers `store.gate_error` for, the judge having failed
-    on whether it replaces a stored fact, waits in `store_queue` unless the answer says otherwise, and
-    the facts after it are still asked about. When the judge refuses the request as over its context,
-    `judge.error` and `store.gate_error` are recorded as
-    failed, the fact is counted as undecided, and the next one is asked about. When the judge fails or
-    does not answer in time, `judge.error` or `judge.timeout` is recorded as failed, then
-    `store.gate_error` with that code as its reason, and that fact and every one after it is counted as
-    undecided without being asked about.
+    with no reason, and nothing more happens. Otherwise each proposed fact, redacted, in its order,
+    goes through `_settle`, with `fact_store.EXTRACT_EMBED_SECONDS` for each request to the Ollama.
+
+    A fact the judge cannot decide on is never stored. When the judge fails or does not answer in time,
+    that fact and every one proposed after it wait in `store_queue` with the turn, redacted, for
+    `retry_turns`, none of them asked about now, and `store.gate_error` is recorded as failed with the
+    judge's code and QUEUED as its reason. A fact whose request the judge refuses as over its context
+    is dropped, and the next one is asked about.
 
     Last, `extract.turn` is recorded, as ok, or as empty when the model proposed nothing. Its detail
     holds counts and sizes only: `chars`, the characters of the message and the results, and `results`,
     how many; `proposed` and what became of them, `stored`, `held`, `dropped`, `unsupported`,
-    `undecided` and `failed`; `judge_requests`, the requests of the facts the judge decided on; and
-    `seconds`, from the call to the event. The connection is closed before returning.
+    `undecided` and `failed`, with `queued`, how many of the undecided wait with the turn;
+    `judge_requests`, the requests of the facts the judge decided on; and `seconds`, from the call to
+    the event. The connection is closed before returning.
 
     Not caught: settings.Unusable from the three readers, what `project.current` raises, an ImportError
-    when Hermes's redactor cannot be imported, what `propose` and `fact_store.store_extracted` do not catch,
-    and what psycopg raises for a connection lost between two facts. A turn that crashes records no
-    `extract.turn`.
+    when Hermes's redactor cannot be imported, what `propose` and `_settle` do not catch, what
+    `store_queue` raises for a queue that cannot be written, and what psycopg raises for a connection
+    lost between two facts. A turn that crashes records no `extract.turn`.
     """
     started = time.monotonic()
     machine_name, database_url = read_settings()
@@ -220,14 +330,18 @@ def remember(
     if opened[0] is None:
         return
     conn = opened[0]
-
-    def note(code: str, reason: str | None) -> None:
-        failures.record(
-            conn, code, "failed", source=machine_name, reason=reason, project=key, session_id=session_id, turn=turn
-        )
-
     try:
         results = results_of(messages)
+        # The turn as it would wait: the judge and the queue's file both get it redacted.
+        waiting = store_queue.WaitingTurn(
+            failures.redact(message),
+            [failures.redact(result) for result in results],
+            [],
+            key,
+            machine_name,
+            session_id,
+            turn,
+        )
         proposed: list[str] = []
         failed_as = ""
         try:
@@ -237,64 +351,23 @@ def remember(
         except Failed:
             failed_as = "extract.error"
         if failed_as:
-            note(failed_as, None)
+            _note(conn, waiting, failed_as, None)
             return
-        counts = dict.fromkeys(("stored", "held", "dropped", "unsupported", "undecided", "failed", "judge_requests"), 0)
-        for place, text in enumerate(proposed):
-            body = failures.redact(text).strip()
-            if fact_store.holder(conn, body, key) is not None:
-                counts["held"] += 1
-                continue
-            verdict: judge.Verdict | None = None
-            down = ""
-            try:
-                verdict = judge.keep(
-                    body,
-                    message,
-                    results,
-                    write_path.GATE_QUESTION,
-                    write_path.SUPPORT_QUESTION,
-                    drop_score=write_path.GATE_DROP_SCORE,
-                    support_threshold=write_path.SUPPORT_THRESHOLD,
-                    part_chars=write_path.PART_CHARS,
-                    url=at.url,
-                    key=at.key,
-                    model=at.model,
-                    timeout=judge.DEADLINE,
-                )
-            # The judge's own failures, each before the one it is a kind of. Their messages hold nothing sent.
-            except judge.Refused:
-                # The request is this fact's own, so the judge is still there for the next one.
-                note("judge.error", "the judge refused the request as over its context")
-                note("store.gate_error", "the judge refused the request; the fact is dropped")
-            except judge.Timeout:
-                down = "judge.timeout"
-            except judge.Failed:
-                down = "judge.error"
-            if down:
-                note(down, None)
-                note("store.gate_error", f"{down}; the fact is dropped")
-                # A judge that is down is not asked about the rest of the turn, one failure after another.
-                counts["undecided"] += len(proposed) - place
+        bodies = [failures.redact(text).strip() for text in proposed]
+        counts = dict.fromkeys((*dict.fromkeys(_COUNTED.values()), "queued", "judge_requests"), 0)
+        for place, body in enumerate(bodies):
+            settled = _settle(conn, body, waiting, url, at, fact_store.EXTRACT_EMBED_SECONDS)
+            counts["judge_requests"] += settled.requests
+            if settled.outcome == "down":
+                # A judge that is down is not asked about the rest of the turn, one failure after
+                # another. Its code is on record before the queue is written, which can crash.
+                left = bodies[place:]
+                store_queue.add_turn(waiting._replace(facts=left))
+                _note(conn, waiting, "store.gate_error", f"{settled.down}; {QUEUED}")
+                counts["undecided"] += len(left)
+                counts["queued"] = len(left)
                 break
-            if verdict is None:
-                counts["undecided"] += 1
-                continue
-            counts["judge_requests"] += verdict.requests
-            if 1 - verdict.worth >= write_path.GATE_DROP_SCORE:
-                counts["dropped"] += 1
-            elif not write_path.kept(verdict.worth, verdict.supported):
-                counts["unsupported"] += 1
-            else:
-                basis = "user_stated" if verdict.stated_by == judge.MESSAGE_LABEL else "tool_observed"
-                fact = store_queue.Waiting(
-                    body, basis, key, machine_name, session_id, store_queue.EXTRACTED, source_turn=turn
-                )
-                answer = fact_store.store_extracted(conn, fact, url, at)
-                if "stored" in answer:
-                    counts["stored"] += 1
-                else:
-                    counts["undecided" if answer.get("error") == "store.gate_error" else "failed"] += 1
+            counts[_COUNTED[settled.outcome]] += 1
         failures.record(
             conn,
             "extract.turn",
@@ -311,5 +384,72 @@ def remember(
                 "seconds": round(time.monotonic() - started, 3),
             },
         )
+    finally:
+        conn.close()
+
+
+def retry_turns(
+    *, read_settings: failures.ReadSettings, read_ollama_url: Callable[[], str], read_judge: Callable[[], judge.At]
+) -> None:
+    """Put the facts of each turn that waits in `store_queue` to the judge again, the turns tried least
+    first, and store the ones it keeps, as the machine, the project, the session and the turn they were
+    queued with.
+
+    Each fact goes through `_settle`, with `embedding.EMBED_SECONDS` for each request to the Ollama. A
+    fact the judge decides on, kept or not, or that a current fact already holds, leaves its turn, and
+    `store.gate_error` is recorded as degraded with the tries its turn took in its detail. One the
+    judge refuses as over its context leaves too, recorded as `_settle` records it, and so does one the
+    store function could not compare with a stored fact, which that function has recorded and, unless
+    the judge refused that request, put in the queue of single facts. A turn with no fact left leaves
+    the queue.
+
+    When the judge fails or does not answer in time, the turn stays with that fact and the ones after
+    it, `store.gate_error` is recorded as failed with the judge's code and QUEUED as its reason, and
+    the pass ends: a judge that is down is asked once a start, however many turns wait. When the store
+    function fails for a kept fact in any other way, which it has recorded, the turn stays with that
+    fact and the ones after it and the pass ends too. A try is counted for a turn before it is made, so
+    one whose try raises is counted.
+
+    Nothing is read and nothing is opened for an empty queue. When the store cannot be opened,
+    `failures.connect` records why and the queue is left as it was. Not caught: settings.Unusable from
+    the three readers, what `_settle` does not catch, and what `store_queue` raises for a queue that
+    cannot be read or written.
+    """
+    queued = store_queue.waiting_turns()
+    if not queued:
+        return
+    machine_name, database_url = read_settings()
+    url = read_ollama_url()
+    at = read_judge()
+    conn = failures.connect(machine_name, database_url)[0]
+    if conn is None:
+        return
+    try:
+        for row, turn, attempts in queued:
+            # Counted before it is made: a try that crashes then still moves its turn behind the others.
+            store_queue.turn_again(row)
+            for place, body in enumerate(turn.facts):
+                # None: the start waits for this pass, so a fact keeps the wait of a store inside a turn.
+                settled = _settle(conn, body, turn, url, at, None)
+                if settled.outcome in ("down", "failed"):
+                    store_queue.turn_keeps(row, turn.facts[place:])
+                    if settled.down:
+                        _note(conn, turn, "store.gate_error", f"{settled.down}; {QUEUED}")
+                    return
+                if settled.outcome not in ("refused", "waits"):
+                    # Recorded before the turn leaves: a queue that cannot be written then crashes
+                    # with the retry on record, and the next start finds the fact held or decides again.
+                    failures.record(
+                        conn,
+                        "store.gate_error",
+                        "degraded",
+                        source=turn.machine_name,
+                        project=turn.project,
+                        session_id=turn.session_id,
+                        turn=turn.source_turn,
+                        reason="resolved on retry",
+                        detail={"attempts": attempts + 1},
+                    )
+            store_queue.turn_done(row)
     finally:
         conn.close()

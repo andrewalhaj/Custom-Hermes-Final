@@ -53,19 +53,6 @@ def attempt(
     return _store(conn, fact, str(vector), build, at, waiting=waiting, replaces=replaces)
 
 
-def store_extracted(
-    conn: psycopg.Connection[TupleRow], fact: store_queue.Waiting, url: str, at: judge.At
-) -> Mapping[str, object]:
-    """Store one fact the extraction model proposed and the judge kept, through `conn`, which stays open.
-
-    What `tool.store_fact` answers once a fact's text is accepted, with the same events recorded, but with
-    EXTRACT_EMBED_SECONDS for each request to the Ollama: `{"stored": id}`, with `"superseded": id`
-    beside it when it replaced a stored fact, or `{"error": code}`, with `"queued": true or false` beside
-    `store.gate_error`. Not caught: what `tool.store_fact` does not catch of the store's and the queue's errors.
-    """
-    return attempt(conn, fact, url, at, timeout=EXTRACT_EMBED_SECONDS)
-
-
 def retry_queued(
     *, read_settings: failures.ReadSettings, read_ollama_url: Callable[[], str], read_judge: Callable[[], judge.At]
 ) -> None:

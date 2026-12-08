@@ -2,8 +2,10 @@
 unchecked nor forgotten.
 
 It is a file of the plugin's own under the Hermes home of the machine, which a reinstall of the plugin
-leaves in place. A fact is redacted before it comes here. Nothing in this module is caught: a queue that
-cannot be opened or written is a crash.
+leaves in place. A fact the store function could not compare with a stored one waits on its own; a fact
+the extraction model proposed that the judge never got to waits with its turn, which the judge is to
+check it against, the turn kept once with all its facts still undecided. Everything is redacted before
+it comes here. Nothing in this module is caught: a queue that cannot be opened or written is a crash.
 """
 
 import contextlib
@@ -21,6 +23,11 @@ EXTRACTED: Final = "extracted"
 _FILE: Final = "store_queue.db"
 _TABLE: Final = (
     "create table if not exists queued (id integer primary key, fact text not null, attempts integer not null)"
+)
+# A table of its own: a build from before it reads `queued` alone, and a row there that it could not
+# read would stop its provider at every start.
+_TURNS: Final = (
+    "create table if not exists queued_turns (id integer primary key, turn text not null, attempts integer not null)"
 )
 
 
@@ -43,9 +50,27 @@ class Waiting(NamedTuple):
     source_turn: int | None = None
 
 
+class WaitingTurn(NamedTuple):
+    """A turn the judge has not decided on: the user's message and the turn's tool results, each already
+    redacted, the facts proposed from it that are still undecided, redacted and in the order they were
+    proposed, the project's key or None, the machine, the session or None, and the session's user turn,
+    as Hermes numbers it, or None when it is not known. `queued_at` is the time `add_turn` put it in the
+    queue, as ISO text with its zone, by this machine's clock: None for a turn that has not waited."""
+
+    message: str
+    tool_results: list[str]
+    facts: list[str]
+    project: str | None
+    machine_name: str
+    session_id: str | None
+    source_turn: int | None
+    queued_at: str | None = None
+
+
 def _open() -> contextlib.closing[sqlite3.Connection]:
     db = plugin_db("custom_build", _FILE)
     db.execute(_TABLE)
+    db.execute(_TURNS)
     return contextlib.closing(db)
 
 
@@ -87,3 +112,43 @@ def again(row: int) -> None:
     """Count one more try for the fact at `row`, which stays in the queue."""
     with _open() as db, db:
         db.execute("update queued set attempts = attempts + 1 where id = ?", (row,))
+
+
+def add_turn(turn: WaitingTurn) -> None:
+    """Put `turn` in the queue, with one try counted, the one that just failed, and the time it is now
+    as its `queued_at`."""
+    queued = turn._replace(queued_at=datetime.datetime.now(datetime.UTC).isoformat())
+    with _open() as db, db:
+        db.execute("insert into queued_turns (turn, attempts) values (?, 1)", (json.dumps(queued._asdict()),))
+
+
+def waiting_turns() -> list[tuple[int, WaitingTurn, int]]:
+    """Every turn in the queue as (its row, the turn, the tries counted so far): the turns tried least
+    first, and among those the oldest."""
+    with _open() as db:
+        # The cast: sqlite3 gives rows of anything, and these three columns are what the table declares.
+        rows = cast(
+            list[tuple[int, str, int]],
+            db.execute("select id, turn, attempts from queued_turns order by attempts, id").fetchall(),
+        )
+    return [(row, WaitingTurn(**json.loads(text)), attempts) for row, text, attempts in rows]
+
+
+def turn_done(row: int) -> None:
+    """Take the turn at `row` out of the queue: each of its facts was decided on, or never can be."""
+    with _open() as db, db:
+        db.execute("delete from queued_turns where id = ?", (row,))
+
+
+def turn_again(row: int) -> None:
+    """Count one more try for the turn at `row`, which stays in the queue."""
+    with _open() as db, db:
+        db.execute("update queued_turns set attempts = attempts + 1 where id = ?", (row,))
+
+
+def turn_keeps(row: int, facts: list[str]) -> None:
+    """Leave the turn at `row` with `facts` as the ones still undecided."""
+    with _open() as db, db:
+        db.execute(
+            "update queued_turns set turn = json_set(turn, '$.facts', json(?)) where id = ?", (json.dumps(facts), row)
+        )
