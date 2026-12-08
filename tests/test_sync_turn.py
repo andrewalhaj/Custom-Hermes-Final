@@ -613,6 +613,29 @@ def test_a_store_that_cannot_be_opened_leaves_the_waiting_turns_as_they_were(hos
     assert codes == ["db.unreachable", "events.write_failed"]
 
 
+def test_a_store_that_is_down_is_asked_once_a_start_though_a_fact_and_a_turn_both_wait(host, monkeypatch, caplog):
+    caplog.set_level(logging.DEBUG, logger=failures.__name__)
+    queue.add(queue.Waiting("Andrew takes his coffee without sugar.", "user_stated", None, AGENT, "s1", "explicit"))
+    queue.add_turn(waiting_turn())
+    away = psycopg.conninfo.make_conninfo(host["agent"], host="127.0.0.1", port=1)
+    monkeypatch.setattr(custom_build, "_read_settings", lambda: (AGENT, away))
+    primary()
+    # The facts that wait are tried first. Their pass did not run to its end, so the turns are left.
+    codes = [json.loads(record.getMessage())["code"] for record in caplog.records if record.name == failures.__name__]
+    assert codes == ["db.unreachable", "events.write_failed"] and waiting_turns() == [(waiting_turn(), 1)]
+
+
+def test_a_fact_proposed_while_the_judge_is_down_is_stored_at_a_later_start_with_the_judge_up(host, manager, judge):
+    judge.answer = "error"
+    manager.on_turn_start(3, SAID)
+    sync(manager)
+    assert facts(host) == [] and len(queue.waiting_turns()) == 1
+    judge.answer = "scores"
+    primary()
+    assert facts(host) == [(POSTGRES, "tool_observed", None, AGENT, "s1")]
+    assert written(host) == [("extracted", 3)] and queue.waiting_turns() == []
+
+
 def test_no_waiting_turn_reads_no_setting_and_opens_nothing(model, judge):
     def unread():
         raise AssertionError("an empty queue needs no setting")
@@ -650,7 +673,8 @@ def test_a_key_in_a_turn_that_waits_is_not_in_the_queues_file(host, model, judge
     primary().sync_turn(said, REPLY, session_id="s1", messages=turn(said, (shown,)))
     file = pathlib.Path(os.environ["HERMES_HOME"]) / "plugin-data" / "custom_build" / "store_queue.db"
     ((waiting, _),) = waiting_turns()
-    assert FAKE.encode() not in file.read_bytes() and "PostgreSQL 17.2" in json.dumps(waiting._asdict())
+    kept = json.dumps(waiting._asdict())
+    assert FAKE.encode() not in file.read_bytes() and FAKE not in kept and "PostgreSQL 17.2" in kept
 
 
 # What is recorded, and what leaves the host
