@@ -1,6 +1,6 @@
 """Prove the migrations in migrations/.
 
-Each refusal is the failing case of CONTRIBUTING.md section 8's "Separate database roles" row (C6): with a
+Each refusal is the failing case of CONTRIBUTING.md section 8's "Separate database roles" row: with a
 machine's role, deleting a row or altering a table is refused.
 """
 

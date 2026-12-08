@@ -3,7 +3,7 @@
 `failures.record` logs an event as one JSON line and writes the matching memory.events row. These tests
 run it against a throwaway Postgres (the `db` fixture) and Hermes v0.23.1's own redactor, with the build's
 key patterns registered the way `register()` registers them. Each handler in the helper has a test here
-that drives its failure and checks the code it emits (F6).
+that drives its failure and checks the code it emits.
 """
 
 import ast

@@ -1,6 +1,6 @@
 """Prove each guard step in .github/workflows/ci.yml against its failing and passing cases.
 
-Ported from the previous repository under rule C9 (issue #3). Each test takes a step's `run` script from the
+Ported from the previous repository. Each test takes a step's `run` script from the
 workflow and runs it the way GitHub runs `shell: bash` (`bash --noprofile --norc -eo pipefail`) inside a
 throwaway git repository built for the case. A failing case passes only if the step fails with the message
 that names its cause, so a step that breaks for some other reason cannot pass a test by accident.
@@ -1317,7 +1317,7 @@ def test_a_byte_that_is_not_utf8_shows_in_the_summary_and_is_not_dropped(tmp_pat
 
 
 def fills_the_cap(summary):
-    """A cut summary is as long as the step's limit of 900,000 bytes allows, and no longer (#44)."""
+    """A cut summary is as long as the step's limit of 900,000 bytes allows, and no longer."""
     return 899_000 < len(summary.encode()) <= 900_000
 
 

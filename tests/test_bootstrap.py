@@ -367,7 +367,7 @@ def test_the_agent_guide_points_to_the_status_file():
 
 
 def left_over(text):
-    """The words of the two sentences #77 removed that are still in the text."""
+    """The words of the two removed sentences that are still in the text."""
     return [word for word in ("readme.md", "milestone") if word in text.lower()]
 
 
