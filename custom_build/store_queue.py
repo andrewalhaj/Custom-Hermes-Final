@@ -3,7 +3,7 @@ unchecked nor forgotten.
 
 It is a file of the plugin's own under the Hermes home of the machine, which a reinstall of the plugin
 leaves in place. A fact the store function could not compare with a stored one waits on its own; a fact
-the extraction model proposed that the judge never got to waits with its turn, which the judge is to
+the extraction model proposed that the judge failed on, or never got to, waits with its turn, which the judge is to
 check it against, the turn kept once with all its facts still undecided. Everything is redacted before
 it comes here. Nothing in this module is caught: a queue that cannot be opened or written is a crash.
 """

@@ -56,8 +56,9 @@ def attempt(
 def retry_queued(
     *, read_settings: failures.ReadSettings, read_ollama_url: Callable[[], str], read_judge: Callable[[], judge.At]
 ) -> bool:
-    """Try again to store each fact that waits in `store_queue`, the facts tried least first. True when
-    the pass ran to its end, an empty queue's too; False when a service that is down ended it.
+    """Try again to store each fact that waits in `store_queue`, the facts tried least first. False
+    when the store could not be opened, so that a caller does not open it again; True otherwise, also
+    when a fact's failure ended the pass early, which can be that fact's own and not a service's.
 
     Each goes through what `tool.store_fact` does once its text is accepted, as the machine and the
     session that queued it and with the origin it was queued with, with `embedding.EMBED_SECONDS` for
@@ -102,7 +103,7 @@ def retry_queued(
                     detail={"attempts": attempts + 1},
                 )
             elif answer.get("queued") is not False:
-                return False
+                return True
             # Stored, or refused by a judge that is up and would refuse it again.
             store_queue.done(row)
     finally:
