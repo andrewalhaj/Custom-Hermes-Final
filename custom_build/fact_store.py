@@ -53,23 +53,12 @@ def attempt(
     return _store(conn, fact, str(vector), build, at, waiting=waiting, replaces=replaces)
 
 
-def store_extracted(
-    conn: psycopg.Connection[TupleRow], fact: store_queue.Waiting, url: str, at: judge.At
-) -> Mapping[str, object]:
-    """Store one fact the extraction model proposed and the judge kept, through `conn`, which stays open.
-
-    What `tool.store_fact` answers once a fact's text is accepted, with the same events recorded, but with
-    EXTRACT_EMBED_SECONDS for each request to the Ollama: `{"stored": id}`, with `"superseded": id`
-    beside it when it replaced a stored fact, or `{"error": code}`, with `"queued": true or false` beside
-    `store.gate_error`. Not caught: what `tool.store_fact` does not catch of the store's and the queue's errors.
-    """
-    return attempt(conn, fact, url, at, timeout=EXTRACT_EMBED_SECONDS)
-
-
 def retry_queued(
     *, read_settings: failures.ReadSettings, read_ollama_url: Callable[[], str], read_judge: Callable[[], judge.At]
-) -> None:
-    """Try again to store each fact that waits in `store_queue`, the facts tried least first.
+) -> bool:
+    """Try again to store each fact that waits in `store_queue`, the facts tried least first. False
+    when the store could not be opened, so that a caller does not open it again; True otherwise, also
+    when a fact's failure ended the pass early, which can be that fact's own and not a service's.
 
     Each goes through what `tool.store_fact` does once its text is accepted, as the machine and the
     session that queued it and with the origin it was queued with, with `embedding.EMBED_SECONDS` for
@@ -87,13 +76,13 @@ def retry_queued(
     """
     queued = store_queue.waiting()
     if not queued:
-        return
+        return True
     machine_name, database_url = read_settings()
     url = read_ollama_url()
     at = read_judge()
     conn = failures.connect(machine_name, database_url)[0]
     if conn is None:
-        return
+        return False
     try:
         for row, fact, attempts in queued:
             # Counted before it is made: a try that crashes then still moves its fact behind the others,
@@ -114,11 +103,12 @@ def retry_queued(
                     detail={"attempts": attempts + 1},
                 )
             elif answer.get("queued") is not False:
-                return
+                return True
             # Stored, or refused by a judge that is up and would refuse it again.
             store_queue.done(row)
     finally:
         conn.close()
+    return True
 
 
 def failed(
