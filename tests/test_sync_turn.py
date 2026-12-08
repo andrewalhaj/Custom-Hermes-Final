@@ -438,6 +438,10 @@ def waiting_turn(**changes):
     return queue.WaitingTurn(**{**kept, **changes})
 
 
+# A turn with no key in it, by the part of a waiting turn each text becomes.
+PLAIN = {"message": SAID, "tool_results": SHOWN, "facts": POSTGRES}
+
+
 def waiting_turns():
     """Each waiting turn without the time it was queued, and its tries."""
     return [(turn._replace(queued_at=None), tries) for _, turn, tries in queue.waiting_turns()]
@@ -524,18 +528,37 @@ def test_a_waiting_fact_the_judge_refuses_to_read_is_dropped_and_the_next_one_is
     assert [code for code, *_ in failed(host)] == ["judge.error", "store.gate_error"] * 2
 
 
-def test_a_turn_the_judge_fails_on_part_way_keeps_only_the_facts_still_undecided(host, judge, monkeypatch):
+def down_from_the_second_fact(monkeypatch):
+    """Have the judge answer for the first fact it is asked about and time out from the second on, which
+    the stand-in server cannot do: it answers every request alike. The facts asked about."""
     from custom_build import judge as client
 
     keep, asked = client.keep, []
 
     def flaky(*args, **kwargs):
         asked.append(args[0])
-        if len(asked) == 2:
+        if len(asked) > 1:
             raise client.Timeout("no answer")
         return keep(*args, **kwargs)
 
     monkeypatch.setattr(client, "keep", flaky)
+    return asked
+
+
+def test_a_turn_the_judge_fails_on_after_its_first_fact_waits_with_the_rest_only(host, manager, model, monkeypatch):
+    asked = down_from_the_second_fact(monkeypatch)
+    model.content = json.dumps([POSTGRES, TABS, "The user's laptop runs macOS."])
+    manager.on_turn_start(3, SAID)
+    sync(manager)
+    # The first fact was decided and stored. The second and the third wait, the third never asked about.
+    assert [body for body, *_ in facts(host)] == [POSTGRES] and asked == [POSTGRES, TABS]
+    assert waiting_turns() == [(waiting_turn(facts=[TABS, "The user's laptop runs macOS."]), 1)]
+    detail = turns(host)[0][1]
+    assert (detail["stored"], detail["undecided"], detail["queued"]) == (1, 2, 2)
+
+
+def test_a_turn_the_judge_fails_on_part_way_keeps_only_the_facts_still_undecided(host, monkeypatch):
+    asked = down_from_the_second_fact(monkeypatch)
     queue.add_turn(waiting_turn(facts=[POSTGRES, TABS]))
     primary()
     assert [body for body, *_ in facts(host)] == [POSTGRES] and asked == [POSTGRES, TABS]
@@ -568,13 +591,18 @@ def test_a_session_that_is_not_primary_retries_no_waiting_turn(host, judge, cont
     assert judge.sent == [] and waiting_turns() == [(waiting_turn(), 1)]
 
 
-def test_a_key_in_a_turn_that_waits_is_not_in_the_queues_file(host, manager, model, judge):
+@pytest.mark.parametrize("where", ["message", "tool_results", "facts"])
+def test_a_key_in_a_turn_that_waits_is_not_in_the_queues_file(host, model, judge, where):
     judge.answer = "error"
-    model.content = json.dumps([f"The user's staging key is {FAKE} and it runs PostgreSQL 17.2."])
-    said, shown = f"Use {FAKE} on staging.", f"SUPABASE_KEY={FAKE}\n{SHOWN}"
-    sync(manager, turn(said, (shown,)), said=said)
+    keyed = f"The staging key is {FAKE} and it runs PostgreSQL 17.2."
+    said, shown, proposed = (keyed if part == where else plain for part, plain in PLAIN.items())
+    model.content = json.dumps([proposed])
+    # Handed to the provider itself: Hermes's memory manager redacts a turn before it hands it over, and
+    # the build's own redaction is what is held here.
+    primary().sync_turn(said, REPLY, session_id="s1", messages=turn(said, (shown,)))
     file = pathlib.Path(os.environ["HERMES_HOME"]) / "plugin-data" / "custom_build" / "store_queue.db"
-    assert queue.waiting_turns() and FAKE.encode() not in file.read_bytes()
+    ((waiting, _),) = waiting_turns()
+    assert FAKE.encode() not in file.read_bytes() and "PostgreSQL 17.2" in json.dumps(waiting._asdict())
 
 
 # What is recorded, and what leaves the host
