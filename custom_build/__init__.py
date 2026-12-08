@@ -1,12 +1,9 @@
-"""custom_build: one Hermes plugin, which Hermes loads twice (ARCHITECTURE.md section 1).
+"""custom_build: one Hermes plugin, which Hermes loads twice.
 
 `register()` runs under both loads: the ordinary one, from `plugins.enabled`, and the memory-provider
 one, from `memory.provider`. Both hand Hermes the key formats its redactor does not cover, so the
-provider never writes without them; only the provider load registers the provider. The package also
-holds the failure module (`failures`), the settings (`settings`), the project key (`project`), the
-two tools (`tool`), the filter on a stored fact (`write_path`), the model that embeds one
-(`embedding`), the search (`search`) and automatic recall (`recall`). The ordinary load also registers the `hermes custom-build` command, which scheduled
-jobs run under.
+provider never writes without them, and the build's auxiliary task. Only the provider load registers the
+provider, and only the ordinary load the `hermes custom-build` command, which scheduled jobs run under.
 """
 
 import argparse
@@ -55,11 +52,11 @@ def _read_judge() -> judge.At:
 class CustomBuildProvider(MemoryProvider):
     """The memory provider Hermes selects with `memory.provider`.
 
-    It recalls by meaning and by words before each turn, offers two tools, `store_fact` and
-    `search_memory`, keeps the turn Hermes starts, mirrors the writes Hermes reports to built-in
-    memory, and hands each finished turn of a primary session to extraction; every method not defined here is Hermes's default. Each method Hermes calls goes through
-    the boundary wrapper, so an unexpected exception is recorded as `unhandled`; prefetch() then returns
-    RECALL_CRASHED, and any other method raises it again.
+    It recalls by meaning and by words before each turn, offers two tools, `store_fact` and `search_memory`,
+    keeps the turn Hermes starts, mirrors the writes Hermes reports to built-in memory, and hands each
+    finished turn of a primary session to extraction. Every method not defined here is Hermes's default.
+    Each method Hermes calls goes through the boundary wrapper, so an unexpected exception is recorded as
+    `unhandled`; `prefetch()` then returns RECALL_CRASHED, and any other method raises it again.
     """
 
     def __init__(self) -> None:

@@ -50,20 +50,16 @@ def notes(
     read_ollama_url: Callable[[], str],
     read_judge: Callable[[], judge.At],
 ) -> str:
-    """What `prefetch()` gives the coming turn for the user's `message`.
+    """What `prefetch()` gives the coming turn for the user's `message`, within DEADLINE_S seconds, give or
+    take the time to start a thread.
 
-    The facts `search.find` finds, one to a line under HEADER; the empty string when it finds none or
-    `message` is blank, which is not searched; `failed(code)` when the search failed, with the code
-    `search.find` recorded, or `unhandled` when the search raised, which the boundary wrapper records.
-
-    Returns within DEADLINE_S seconds, give or take the time to start a thread. A search that has not
-    finished by then is left to end by itself, and the turn is given `failed("recall.timeout")`. That
-    code is recorded as failed, once, from another thread, so that recording it costs the turn nothing:
-    by the search itself when the store cancels it at its own limit, and otherwise by a thread that
-    waits for the search to end, or to have had every limit it runs under. A search that ends late with
-    another failure has that failure's code recorded as well.
-
-    Raises only what starting a thread raises.
+    Returns: the facts `search.find` finds, one to a line under HEADER; the empty string when it finds none
+        or `message` is blank, which is not searched; `failed(code)` with the code `search.find` recorded
+        when the search failed, with `unhandled` when it raised, which the boundary wrapper records, or with
+        `recall.timeout` when it has not finished in time and is left to end by itself.
+    Records: recall.timeout (failed), once and from another thread, so that recording it costs the turn
+        nothing. A search that ends late with another failure has that failure's code recorded as well.
+    Raises: only what starting a thread raises.
     """
     if not message.strip():
         return ""

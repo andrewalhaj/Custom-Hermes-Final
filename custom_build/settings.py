@@ -1,8 +1,9 @@
-"""The build's settings (ARCHITECTURE.md section 5.5; rule C3).
+"""The build's settings: the machine's name and the store's connection string, where the embedding model's
+Ollama is, and the judge's model and key. Each other setting arrives with the code that reads it.
 
-The machine's name and the store's connection string, where the embedding model's Ollama is, and the
-judge's model and key. Each other setting arrives with the code that reads it. This module reads and checks; it records nothing and
-opens no connection.
+This module reads and checks; it records nothing and opens no connection. A setting that is missing or
+unusable raises Unusable, with the code `config.missing` and the name of each setting at fault, never a
+value. An error from Hermes's own reading of its configuration is not caught.
 """
 
 import re
@@ -57,15 +58,13 @@ def _is_text(value: object) -> bool:
 def read(ctx: SettingsContext) -> tuple[str, str]:
     """The machine's name and the store's connection string, as Hermes v0.23.1 gives them to a plugin.
 
-    `ctx` is the context Hermes passes to `register()`. The name comes from its `get_config`; the
-    connection string from Hermes's `get_secret`, which reads the profile's `.env` as the `hermes`
-    command loaded it into the process, or a variable the service set.
+    `ctx` is the context Hermes passes to `register()`. The name comes from its `get_config`; the connection
+    string from Hermes's `get_secret`, which reads the profile's `.env` as the `hermes` command loaded it
+    into the process, or a variable the service set. Whether the string can reach a store is not checked.
 
-    Raises Unusable, with code `config.missing` and the name of each setting at fault, when the machine's
-    name or the connection string is not set, is not text or is blank, or when PostgreSQL's client
-    library cannot parse the connection string. Whether the string can reach a store is not checked.
-    Anything else is not caught: an error from Hermes's own reading of its configuration, or the
-    UnscopedSecretError `get_secret` raises in a gateway that serves several profiles.
+    Raises: Unusable (config.missing) when either is not set, is not text or is blank, or when PostgreSQL's
+        client library cannot parse the connection string; the UnscopedSecretError `get_secret` raises in a
+        gateway that serves several profiles.
     """
     machine_name, database_url = ctx.get_config(MACHINE_NAME), get_secret(DATABASE_URL)
     faults = [
@@ -91,13 +90,12 @@ def read(ctx: SettingsContext) -> tuple[str, str]:
 
 
 def ollama_url(ctx: SettingsContext) -> str:
-    """The address of the Ollama that embeds for this machine, with no trailing slash.
+    """The address of the Ollama that embeds for this machine, with no trailing slash: OLLAMA_HERE unless the
+    `ollama_url` setting names another. `ctx` is as for `read`. Whether an Ollama answers there is not checked.
 
-    `ctx` is as for `read`. OLLAMA_HERE unless the `ollama_url` setting names another, which has to be an
-    `http://` or `https://` address: a host name or an IPv4 address, a port from 1 to 65535 if any, and
-    no sign-in, query or fragment. Raises Unusable, with code `config.missing` and the name of each setting at
-    fault, when `embedding` is set to anything but `local`, or `ollama_url` is set and is not such an
-    address. Whether an Ollama answers there is not checked.
+    Raises: Unusable (config.missing) when `embedding` is set to anything but `local`, or `ollama_url` is
+        set and is not an `http://` or `https://` address: a host name or an IPv4 address, a port from 1 to
+        65535 if any, and no sign-in, query or fragment.
     """
     route, url = ctx.get_config(EMBEDDING), ctx.get_config(OLLAMA_URL)
     names: list[str] = []
@@ -114,12 +112,12 @@ def ollama_url(ctx: SettingsContext) -> str:
 
 
 def judge(ctx: SettingsContext) -> tuple[str, str]:
-    """The judge's model and its key, as Hermes v0.23.1 gives them to a plugin.
+    """The judge's model and its key, as Hermes v0.23.1 gives them to a plugin: the model from `get_config`,
+    the key from Hermes's `get_secret`. `ctx` is as for `read`. Whether the judge takes the key or has the
+    model is not checked.
 
-    `ctx` is as for `read`. The model comes from its `get_config`, the key from Hermes's `get_secret`.
-    Raises Unusable, with code `config.missing` and the name of each setting at fault, when either is
-    not set, is not text or is blank. Whether the judge takes the key or has the model is not checked.
-    Anything else is not caught, as for `read`.
+    Raises: Unusable (config.missing) when either is not set, is not text or is blank; what `read` raises
+        of Hermes's own.
     """
     model, key = ctx.get_config(JUDGE_MODEL), get_secret(JUDGE_KEY)
     names = [

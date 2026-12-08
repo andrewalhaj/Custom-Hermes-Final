@@ -1,5 +1,9 @@
 """The mirror of built-in memory: a write Hermes commits to `MEMORY.md` or `USER.md` becomes a fact
 stored on purpose, and a removed entry retires its fact.
+
+Hermes takes nothing back from a mirrored write, so nothing is returned and the caller is not told of a
+failure: the events are where one shows. An error no function here names is not caught, and reaches the
+boundary wrapper.
 """
 
 from collections.abc import Callable
@@ -22,26 +26,20 @@ def mirror(
     read_ollama_url: Callable[[], str],
     read_judge: Callable[[], judge.At],
 ) -> None:
-    """Mirror one write Hermes committed to built-in memory: `action` is `add`, `replace` or `remove`,
-    `content` the entry as it now is, `previous` the entry as it was, or None, and `turn` the session's
-    user turn the write was made in, as `tool.store_fact` takes it.
+    """Mirror one write Hermes committed to built-in memory. `action` is `add`, `replace` or `remove`,
+    `content` the entry as it now is, `previous` the entry as it was, or None, and `turn` the user turn of
+    the write.
 
-    An added or a replaced entry is stored as `tool.store_fact` stores a fact once its text is accepted,
-    redacted, with the basis `user_stated` and no project, whatever the session's workspace. The pattern
-    filter is not applied: a person approved the text. For a replaced entry, the current fact with no
-    project that holds `previous`, redacted, is marked as superseded by the stored fact, as `fact_store`'s `_write`
-    says for `replaces`, and the judge is not asked. When no current fact holds it, or `previous` is None
-    or empty, the entry is stored as an added one is.
+    add, replace: the entry is stored through `fact_store.attempt`, redacted, as `user_stated`, with no
+        project whatever the session's workspace, and without the pattern filter: a person approved the
+        text. A replace also marks the current fact with no project that holds `previous` as superseded,
+        without the judge; when none holds it, or `previous` is empty, the entry is stored as an added one.
+    remove: that fact is retired with the reason RETIRED_AS, with nothing embedded and the judge not asked.
+        When none holds `previous` nothing is retired, and when it is empty nothing is read or opened.
 
-    A removed entry retires the current fact with no project that holds `previous`, redacted, with the
-    reason RETIRED_AS: nothing is embedded and the judge is not asked. When no current fact holds it
-    nothing is retired, and when `previous` is None or empty nothing is read or opened.
-
-    Nothing is returned, because Hermes takes nothing back. A failure `tool.store_fact` answers with a code is
-    recorded under that code, as there, a fact the judge could not decide on waits in `store_queue`, and
-    the caller is not told: the events are where such a write shows. Raises ValueError for any other
-    action, before anything is read. Not caught: what `tool.store_fact` does not catch, and what psycopg
-    raises while the fact that holds `previous` is looked for or retired.
+    Records: what `fact_store.attempt` records. A fact the judge could not decide on waits in `store_queue`.
+    Raises: ValueError for any other action, before anything is read; settings.Unusable; what psycopg raises
+        while the fact that holds `previous` is looked for or retired.
     """
     if action not in ("add", "replace", "remove"):
         raise ValueError(f"custom_build mirrors no built-in memory action named {action!r}")
@@ -79,9 +77,8 @@ where superseded_by is null and retired_at is null and project is null
 
 def _retire(body: str, read_settings: failures.ReadSettings) -> None:
     """Retire the current fact with no project that holds `body`, case and spacing aside, with the reason
-    RETIRED_AS; none when no such fact holds it. When the store cannot be opened, `failures.connect`
-    records why and nothing is retired. Raises settings.Unusable from `read_settings`, and what psycopg
-    raises for the update."""
+    RETIRED_AS: none when no fact holds it, or when the store cannot be opened, which `failures.connect` records.
+    """
     machine_name, database_url = read_settings()
     conn = failures.connect(machine_name, database_url)[0]
     if conn is None:

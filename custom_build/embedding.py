@@ -49,10 +49,10 @@ class Mismatch(Exception):
 
 def build(url: str, *, timeout: float) -> str:
     """The build of the model that the Ollama at `url` serves, as it is stored with each of its vectors:
-    `<model>@sha256:<digest>`, from the Ollama's list of models.
+    `<model>@sha256:<digest>`, from the Ollama's list of models. `timeout` is as for `embed`.
 
-    Raises Unavailable when the Ollama cannot be asked or does not list the model, and ValueError when
-    `url` is not an `http://` or `https://` address. `timeout` is as for `embed`.
+    Raises: Unavailable (embed.unavailable) when the Ollama cannot be asked or does not list the model;
+        ValueError when `url` is not an `http://` or `https://` address.
     """
     answer = _ask(url, "/api/tags", None, timeout=timeout)
     # The casts in this module each follow an `isinstance` that proves a container and says nothing of
@@ -70,17 +70,16 @@ def build(url: str, *, timeout: float) -> str:
 def embed(url: str, texts: list[str], *, timeout: float) -> list[list[float]]:
     """One vector of DIMENSIONS numbers for each of `texts`, in their order, from the Ollama at `url`.
 
-    The texts go to wherever `url` is, which may be another machine, so each goes through the forced
-    redaction first, as `failures.redact` gives it: the vector is of the text with its secrets masked,
-    which is also how a fact is stored. Each connect and each read waits at most `timeout` seconds. Looking the host's
-    name up is not bounded, and neither is an answer that keeps arriving slowly, so a caller that
-    cannot wait bounds the whole call itself.
+    Each text is redacted first, since `url` may be another machine: the vector is of the text with its
+    secrets masked, which is also how a fact is stored. Each connect and each read waits at most `timeout`
+    seconds. Looking the host's name up is not bounded, and neither is an answer that keeps arriving slowly,
+    so a caller that cannot wait bounds the whole call itself.
 
-    Raises Unavailable when the Ollama cannot be asked, or does not answer with one vector of finite
-    numbers for each text, as when a text is longer than the model takes; Mismatch when a vector is not
-    DIMENSIONS numbers long, which is another model's answer; ValueError, before anything is sent, when
-    `url` is not an `http://` or `https://` address. An ImportError when Hermes's redactor cannot be
-    imported is not caught, and nothing is sent.
+    Raises:
+        Unavailable (embed.unavailable): the Ollama cannot be asked, or does not answer with one vector of
+            finite numbers for each text, as when a text is longer than the model takes.
+        Mismatch (embed.model_mismatch): a vector is not DIMENSIONS numbers long, another model's answer.
+        ValueError: `url` is not an `http://` or `https://` address. Raised before anything is sent.
     """
     # Without `truncate` off, Ollama embeds the start of a text longer than the model takes and answers
     # as if it had embedded all of it.
@@ -100,17 +99,17 @@ def embed(url: str, texts: list[str], *, timeout: float) -> list[list[float]]:
 
 
 def for_store(conn: psycopg.Connection[TupleRow], url: str, text: str, *, timeout: float) -> tuple[list[float], str]:
-    """The vector of `text` and the build that made it, for a fact about to be written through `conn`, or
-    for a query about to be searched through it.
+    """The vector of `text` and the build that made it, for a fact about to be written through `conn`, or for
+    a query about to be searched through it.
 
-    A store keeps one build's vectors, because another build's cannot be compared with them. The store's
-    build is the one its facts record: a store with no fact, or none that has a vector, holds no build
-    yet. The Ollama is asked for its build before the vector and after it, so each call makes three
-    requests, each bounded by `timeout` as `embed` says.
+    A store keeps one build's vectors, because another build's cannot be compared with them. Its build is
+    the one its facts record: a store with no fact that has a vector holds no build yet. The Ollama is asked
+    for its build before the vector and after it, so each call makes three requests, each bounded by
+    `timeout` as `embed` says.
 
-    Raises Mismatch when the store holds a vector from a build other than the Ollama's, before anything
-    is sent to be embedded, or when the Ollama's build is another one once the vector is made; and what
-    `build` and `embed` raise. Not caught: an error from the store.
+    Raises: Mismatch when the store holds a vector from a build other than the Ollama's, before anything is
+        sent to be embedded, or when the Ollama's build is another one once the vector is made; what `build`
+        and `embed` raise; any error from the store.
     """
     served = build(url, timeout=timeout)
     other = conn.execute(

@@ -1,10 +1,9 @@
-"""The one store function: every fact that is stored goes through it, whoever proposed it.
+"""The one store function: every fact that is stored goes through `attempt`, whoever proposed it.
 
-`attempt` embeds a fact and stores it beside what its project already holds: a text a current fact
-holds is not stored again, a fact that replaces the nearest one supersedes it, which may take the judge,
-and anything else is written beside them. A failure it expects is recorded under its code and answered
-as `{"error": code}`, never as a stored fact. `retry_queued` puts the facts that wait in `store_queue`
-through it again, and `holder` says which current fact holds a text.
+`retry_queued` puts the facts that wait in `store_queue` through it again, and `holder` says which
+current fact holds a text. A failure `attempt` expects is recorded under its code and answered as
+`{"error": code}`, never as a stored fact. An error no function here names is not caught, and reaches
+the boundary wrapper.
 """
 
 from collections.abc import Callable, Mapping
@@ -33,9 +32,33 @@ def attempt(
     replaces: str | None = None,
     timeout: float | None = None,
 ) -> Mapping[str, object]:
-    """Embed `fact` and store it: what `_store` answers, or `{"error": code}` after recording why the
-    fact could not be embedded, as `tool.store_fact` says. `waiting` and `replaces` are `_store`'s, and
-    `timeout` the seconds each request to the Ollama is given, `embedding.EMBED_SECONDS` when None."""
+    """Embed `fact` and store it beside what its project already holds.
+
+    Against the current facts of exactly `fact.project`, case and spacing aside:
+    - one holds the same text: nothing is written, unless the new fact was stored on purpose and that one is
+      the extraction model's, whose place it then takes;
+    - it replaces the nearest in meaning, as `_replaced` decides, which may ask the judge: the new row and
+      the mark on the nearest are written together or not at all;
+    - otherwise it is written beside them.
+    A fact that waited replaces nothing stored since `fact.queued_at`, and an extracted fact never replaces
+    one stored on purpose: the judge is not asked then.
+
+    `replaces` is a current fact the caller knows the new one replaces, so the nearest is not looked for.
+    `waiting` says the fact is in `store_queue` already. `timeout` is the seconds for each request to the
+    Ollama, `embedding.EMBED_SECONDS` when None.
+
+    Returns:
+        {"stored": id}: the new row, or the current fact that already holds the text, with "superseded": id
+            beside it when a fact was replaced.
+        {"error": code}: a failure, recorded first. Nothing is stored. `store.gate_error` has "queued"
+            beside it: True when the fact waits in `store_queue`, False when the judge refused the request
+            as over its context and the fact is dropped.
+    Records: embed.unavailable, embed.model_mismatch, db.unreachable, db.query, judge.error, judge.timeout,
+        store.gate_error (failed); db.query (degraded) when another call stored the same text first, which
+        is answered {"stored": id} with that call's fact.
+    Raises: any other psycopg error; RuntimeError when the fact to supersede is no longer current, with
+        nothing written; what `store_queue.add` raises for a queue that cannot be written.
+    """
     try:
         vector, build = embedding.for_store(
             conn, url, fact.body[:EMBED_CHARS], timeout=embedding.EMBED_SECONDS if timeout is None else timeout
@@ -56,23 +79,19 @@ def attempt(
 def retry_queued(
     *, read_settings: failures.ReadSettings, read_ollama_url: Callable[[], str], read_judge: Callable[[], judge.At]
 ) -> bool:
-    """Try again to store each fact that waits in `store_queue`, the facts tried least first. False
-    when the store could not be opened, so that a caller does not open it again; True otherwise, also
-    when a fact's failure ended the pass early, which can be that fact's own and not a service's.
+    """Try again to store each fact that waits in `store_queue`, the facts tried least first, each through
+    `attempt` as the machine, the session and the origin it was queued with.
 
-    Each goes through what `tool.store_fact` does once its text is accepted, as the machine and the
-    session that queued it and with the origin it was queued with, with `embedding.EMBED_SECONDS` for
-    each request to the Ollama. A fact that is stored, or that a current fact of its project already holds, leaves the
-    queue, and `store.gate_error` is recorded as degraded with the tries it took in its detail. One
-    whose request the judge refuses as over its context leaves the queue too, recorded as `tool.store_fact`
-    records it, and the pass goes on. Any other
-    failure is recorded under its code as `tool.store_fact` records it and ends the pass, the fact staying:
-    a judge, an Ollama or a store that is down is asked once a start, however many facts wait. A try
-    is counted for a fact before it is made, so one whose try raises is counted too.
+    A fact that is stored, already held, or refused by the judge as over its context leaves the queue. Any
+    other failure ends the pass, the fact staying: a service that is down is asked once a start. A try is
+    counted before it is made, so one whose try raises is counted too. Nothing is read or opened for an
+    empty queue.
 
-    Nothing is read and nothing is opened for an empty queue. When the store cannot be opened,
-    `failures.connect` records why and the queue is left as it was. Not caught: what `tool.store_fact` does
-    not catch, and what `store_queue` raises for a queue that cannot be read or written.
+    Returns: False when the store could not be opened, so that a caller does not open it again; True
+        otherwise, also when a fact's own failure ended the pass early.
+    Records: store.gate_error (degraded), with its tries in the detail, for each fact that leaves stored or
+        held; what `attempt` and `failures.connect` record.
+    Raises: settings.Unusable; what `store_queue` raises for a queue that cannot be read or written.
     """
     queued = store_queue.waiting()
     if not queued:
@@ -166,19 +185,8 @@ def _store(
     waiting: bool = False,
     replaces: str | None = None,
 ) -> Mapping[str, object]:
-    """What `_write` answers for `replaces`, or `{"error": code}` after recording why the store did not take the fact.
-
-    `vector` is the vector as text, which the column's type reads. When the store refuses the fact as a
-    second current copy of its text, which another call stored between this one's lookup and its insert, the
-    answer is `{"stored": id}` with that fact's id, and the refusal is recorded as `db.query`, degraded.
-    A refused copy of a text no current fact holds raises psycopg's UniqueViolation.
-
-    When the judge was asked about the fact and failed or did not answer in time, the judge's code is
-    recorded as failed, the fact is put in `store_queue` unless `waiting` says it is there already,
-    `store.gate_error` is recorded as failed with that code as its reason, and the answer is
-    `{"error": "store.gate_error", "queued": True}`. When the judge refused the request as over its
-    context, `judge.error` and `store.gate_error` are recorded as failed, the fact is not queued, and
-    the answer says `"queued": False`. Nothing is stored in either case.
+    """What `_write` answers, or `{"error": code}` after recording why the store did not take the fact, as
+    `attempt` says. `vector` is the vector as text, which the column's type reads.
     """
     why = ""
     try:
@@ -196,6 +204,8 @@ def _store(
         # login without the grant. psycopg's message can quote the row, so only the SQL state is kept.
         return failed(conn, "db.query", f"SQL state {exc.sqlstate}", fact.machine_name, fact.project, fact.session_id)
     except psycopg.errors.UniqueViolation as exc:
+        # Two calls at the same moment do not see each other's fact: the index over a project's current
+        # texts refused this one's copy of a text the other stored between its lookup and its insert.
         held = holder(conn, fact.body, fact.project)
         if held is None:
             raise
@@ -252,47 +262,15 @@ def _write(
     at: judge.At,
     replaces: str | None = None,
 ) -> dict[str, str]:
-    """Store one fact beside what its project already holds, and answer for it.
-
-    The project is exactly `fact.project`: the facts with no project when it is None. Against that
-    project's current facts:
-
-    - one holds the same text, case and spacing aside: nothing is written, and the answer is
-      `{"stored": id}` with that fact's id. But when the new fact was stored on purpose and the one that
-      holds the text is the extraction model's, the new fact is written and that one marked as
-      superseded by it, in one statement, so that what the agent stored on purpose is not left as a fact
-      a model read out of a turn: `{"stored": id, "superseded": id}`;
-    - the new fact replaces the nearest in meaning, as `_replaced` decides, which may ask the judge: the
-      new fact is written and the nearest is marked as superseded by it, both or neither, in one
-      transaction, and the answer is `{"stored": id, "superseded": id}`;
-    - otherwise the new fact is written beside them: `{"stored": id}`.
-
-    A fact that waited in the queue replaces nothing stored since `fact.queued_at`: the nearest fact is
-    then the later statement, the judge is not asked, and the new fact is written beside it. Nor does a
-    fact the extraction model proposed replace one stored on purpose, however close: the judge is not
-    asked about that pair either, and the new fact is written beside the stored one. A fact stored on
-    purpose replaces an extracted one as it replaces any other. Neither holds for the one case above
-    in which a text a fact already holds is written: a fact stored on purpose takes the place of the
-    extracted fact that holds its text whenever that one was stored, since the store has no place
-    beside it for a second current fact of the text.
-
-    `replaces` is the id of a current fact the caller knows the new one replaces. The nearest fact is then
-    not looked for and the judge is not asked: the new fact is written and that one marked, as above.
-    When a current fact already holds the text, that fact is the one `replaces` is marked as superseded
-    by, and the answer is `{"stored": id, "superseded": id}`, unless it is `replaces` itself. When the
-    new fact took an extracted one's place, as above, `replaces` is marked as superseded by the new row
-    too, in the same transaction, and the answer names the extracted fact.
-
-    The judge is asked before the transaction opens, so the store waits on nothing while it answers. Two
-    calls at the same moment do not see each other's fact; the store's unique index over a project's
-    current texts refuses the second copy of a text. Raises what psycopg raises, what `_replaced` raises,
-    and RuntimeError when the nearest fact could not be marked: it is no longer current, another call
-    having replaced it, or the store hid it. Nothing is written then.
+    """Store one fact beside what its project already holds and answer for it, as `attempt` says. Raises
+    what psycopg and `_replaced` raise, and RuntimeError when the fact to supersede could not be marked.
     """
     row = (fact.body, fact.basis, fact.project, fact.machine_name, fact.session_id, fact.origin, fact.source_turn)
     held = holder(conn, fact.body, fact.project)
     if held is not None:
         if fact.origin == store_queue.EXPLICIT:
+            # Whenever the extracted fact was stored: the store has no place beside it for a second
+            # current fact of the text, and what the agent stored on purpose is not left as that one.
             with conn.transaction():
                 over = conn.execute(_OVER_EXTRACTED, (held, store_queue.EXTRACTED, *row, vector, build)).fetchone()
                 if over is not None:
@@ -317,6 +295,7 @@ def _write(
             protected = fact.origin == store_queue.EXTRACTED and origin == store_queue.EXPLICIT
             if not protected and not _stored_since(conn, nearest_id, fact.queued_at):
                 old = _replaced(nearest_id, nearest_body, similarity, fact.body, at)
+    # The judge was asked above, before this opens, so the store waits on nothing while it answers.
     with conn.transaction():
         written = conn.execute(
             # The origin is the fact's own, not left to the column's default: the default is the most
@@ -360,13 +339,9 @@ def _stored_since(conn: psycopg.Connection[TupleRow], stored: str, queued_at: st
 
 
 def _replaced(old: str, old_body: str, similarity: float, body: str, at: judge.At) -> str | None:
-    """`old`, the id of the nearest stored fact, when a new fact with the text `body` replaces it, else None.
-
-    At `write_path.SUPERSEDE_SIMILARITY` or closer, with both texts `write_path.SHORT_CHARS` characters
-    or fewer, it does. Otherwise, from `write_path.ASK_JUDGE_FROM` up, the judge is asked, with
-    `judge.DEADLINE` seconds to answer, and it does when both of the judge's probabilities reach
-    `write_path.JUDGE_THRESHOLD`. Under that similarity nothing is asked and it does not. Raises what
-    `judge.supersede` raises.
+    """`old`, the id of the nearest stored fact, when a new fact with the text `body` replaces it, else None:
+    by the thresholds of `write_path` where they settle it, and otherwise by the judge's two answers. Raises
+    what `judge.supersede` raises.
     """
     # A similarity that is not a number, as for a vector of zeros, is not at or above anything.
     if not similarity >= write_path.ASK_JUDGE_FROM:

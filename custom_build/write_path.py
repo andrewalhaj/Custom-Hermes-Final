@@ -3,9 +3,8 @@ supersedes a stored one, how the judge is asked to rerank what a search found, a
 check on a fact the extraction model proposes.
 
 They are in `write_path.toml`, beside this module, read and checked once when the module is imported. A
-file that is missing, is not TOML, or holds a value that would switch the filter off, break it, or make
-every fact or no fact supersede its nearest, or leave the rerank without its question or its floor, or
-the gate or the support check without its question or a value, stops the plugin from loading.
+file that is missing, is not TOML, or holds a value `load` refuses stops the plugin from loading: such a
+value would switch a check off, break it, or leave the judge without a question.
 """
 
 import pathlib
@@ -55,24 +54,20 @@ def _question(table: object, name: str, *, holds: tuple[str, ...] = ()) -> judge
 
 
 def load(path: pathlib.Path) -> Values:
-    """The values in the file at `path`: the minimum length, the narration patterns, what `[supersede]`
-    holds for a pair of facts, the floor and the question of `[rerank]`, the drop score and the question
-    of `[gate]`, and the threshold, the size and the question of `[support]`.
+    """The values in the file at `path`, each checked.
 
-    Raises ValueError, with a message that begins "write_path.toml: " and says what is wrong, when
-    `min_length` is not a whole number above 0, `narration` is not a list of at least one pattern,
-    each of them text that is not empty, `supersede.similarity` is not a number above 0 and at most 1,
-    `supersede.short_chars` is not a whole number above 0, `supersede.ask_judge_from` is not a number
-    above 0 and at most `supersede.similarity`, `supersede.judge_threshold` is not a number above 0 and
-    at most 1, either question of `supersede.questions`, `same_subject` and `supersedes`, lacks its
-    instructions or the text of a criterion, `rerank.floor` is not a number above 0 and at most 1,
-    `rerank.question` lacks instructions with `{note}` in them or the text of either criterion,
-    `gate.drop_score` is not a number above 0 and under 1, `support.threshold` is not a number above 0
-    and at most 1, `gate.question` lacks
-    its instructions or the text of a criterion, `support.part_chars` is not a whole number above 0, or `support.question`
-    lacks instructions with `{label}` in them or the text of either criterion. Not caught:
-    the OSError of a file that cannot be read, tomllib's error for one that is not TOML, and `re.error`
-    for a pattern that does not compile.
+    Raises: ValueError, with a message that begins "write_path.toml: " and says what is wrong, when a value
+        is missing or is not:
+        `min_length`, `supersede.short_chars`, `support.part_chars`: a whole number above 0.
+        `narration`: a list of at least one pattern, each of them text that is not empty.
+        `supersede.similarity`, `supersede.judge_threshold`, `rerank.floor`, `support.threshold`: a number
+            above 0 and at most 1. `supersede.ask_judge_from`: above 0 and at most `supersede.similarity`.
+            `gate.drop_score`: above 0 and under 1.
+        Each question, `supersede.questions.same_subject` and `.supersedes`, `rerank.question`,
+            `gate.question` and `support.question`: its instructions and the text of each criterion, with
+            `{note}` in the rerank's instructions and `{label}` in the support check's.
+        Also the OSError of a file that cannot be read, tomllib's error for one that is not TOML, and
+        `re.error` for a pattern that does not compile.
     """
     config = tomllib.loads(path.read_text(encoding="utf-8"))
     min_length: object = config.get("min_length")

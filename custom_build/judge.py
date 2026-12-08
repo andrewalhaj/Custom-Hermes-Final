@@ -98,17 +98,18 @@ def relevance(
 ) -> list[float]:
     """The judge's probability that each of `notes` helps answer `message`, in the notes' order.
 
-    One request to the judge at `url`, as `model`, with `key`: the message is the state, and each note is
-    in a question of its own, `question` with the note's text in place of `{note}` in its instructions.
-    The message and each note go through the forced redaction first, as `failures.redact` gives it. No
-    request is made for no notes. The connect and each read wait at most `timeout` seconds; looking the
-    host's name up is not bounded, and neither is an answer that keeps arriving slowly.
+    One request to the judge at `url`, as `model`, with `key`: the message is the state, and each note is in
+    a question of its own, `question` with the note's text in place of `{note}` in its instructions. The
+    message and each note are redacted first. No request is made for no notes. The connect and each read
+    wait at most `timeout` seconds; looking the host's name up is not bounded, and neither is an answer that
+    keeps arriving slowly.
 
-    Raises Timeout when the judge does not answer in time; Failed when it cannot be reached, answers with
-    an error status or a redirect, or does not answer with one probability from 0 to 1 for each note,
-    and its Refused when the judge refuses the request as over its context;
-    ValueError, before anything is sent, when `url` is not an `http://` or `https://` address. An
-    ImportError when Hermes's redactor cannot be imported is not caught, and nothing is sent.
+    Raises:
+        Timeout (judge.timeout): the judge does not answer in time.
+        Failed (judge.error): it cannot be reached, answers with an error status or a redirect, or does not
+            answer with one probability from 0 to 1 for each note.
+        Refused, a Failed: it refuses the request as over its context.
+        ValueError: `url` is not an `http://` or `https://` address. Raised before anything is sent.
     """
     _check(url)
     if not notes:
@@ -136,12 +137,11 @@ def supersede(
     model: str,
     timeout: float,
 ) -> tuple[float, float]:
-    """The judge's two probabilities about a stored fact and a new one: that they are about the same
-    subject, and that the new one replaces what the stored one says.
+    """The judge's two probabilities about a stored fact and a new one: that they are about the same subject,
+    and that the new one replaces what the stored one says.
 
-    One request, as for `relevance`: the two texts are the state, as `stored` and `new`, redacted first,
-    and the questions are asked as worded. Raises what `relevance` raises, and Refused, which is a
-    Failed, when the judge refuses the request as over its context.
+    One request, as for `relevance`: the two texts are the state, as `stored` and `new`, redacted first, and
+    the questions are asked as worded. Raises what `relevance` raises.
     """
     questions: dict[str, object] = {
         name: {
@@ -171,23 +171,21 @@ def keep(
     model: str,
     timeout: float,
 ) -> Verdict:
-    """The judge's two probabilities about a fact proposed from one turn: that it is worth keeping, and
-    that one part of the turn supports it, which is the highest any part was given; with the kind of
-    part that reached `support_threshold`, the user's message or a tool result, and the requests made.
+    """The judge's verdict on a fact proposed from one turn: whether it is worth keeping, and whether a part
+    of the turn states it.
 
-    `worth_keeping` is asked first, as worded, in a request whose state is the fact alone, as `fact`.
-    `supports` is then asked once for each part of the turn, in a request of its own whose state is the
-    fact and that part, as `part`: `message`, then each of `tool_results`, an empty one left out. Its
-    instructions get MESSAGE_LABEL or RESULT_LABEL in place of `{label}`, and never a part's text: a
-    part is text from outside, which inside a question could pass for the question. A part longer than
-    `part_chars` characters is asked about in pieces of that size, each in its own request. The fact
-    and each part go through the forced redaction first, before a part is cut.
+    `worth_keeping` is asked first, as worded, with the fact alone as the state. No part is asked about when
+    1 minus the fact's worth is at `drop_score` or higher. Otherwise `supports` is asked once for each part,
+    `message` and then each of `tool_results`, an empty one left out, in a request of its own whose state is
+    the fact and that part, as `part`. A part longer than `part_chars` characters is asked about in pieces
+    of that size, and the asking stops with the first part that reaches `support_threshold`. The question's
+    instructions get MESSAGE_LABEL or RESULT_LABEL in place of `{label}`, and never a part's text: a part is
+    text from outside, which inside a question could pass for the question. The fact and each part are
+    redacted first, before a part is cut.
 
-    No part is asked about when 1 minus the fact's worth is at `drop_score` or higher: the support is
-    then 0.0, as it is for a turn with no part. The asking stops with the first part that reaches
-    `support_threshold`, so the support is then that of the parts asked about so far.
-
-    Raises what `relevance` raises, for any of the requests, and gives no probabilities then.
+    Returns: the Verdict. Its support is the highest of the parts asked about so far, and 0.0 when the gate
+        dropped the fact or the turn has no part.
+    Raises: what `relevance` raises, for any of the requests, and gives no verdict then.
     """
     state = {"fact": failures.redact(fact)}
     gate: dict[str, object] = {
