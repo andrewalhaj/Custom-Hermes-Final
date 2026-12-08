@@ -625,6 +625,20 @@ def test_a_store_that_is_down_is_asked_once_a_start_though_a_fact_and_a_turn_bot
     assert codes == ["db.unreachable", "events.write_failed"] and waiting_turns() == [(waiting_turn(), 1)]
 
 
+def test_a_fact_that_keeps_failing_for_its_own_reason_does_not_keep_the_turns_from_being_retried(host, ollama):
+    # Queued under a name the store's login does not have: the store refuses its row at every start, and
+    # it stays in the queue. The store, the judge and the Ollama are all up.
+    stuck = queue.Waiting(
+        "Andrew takes his coffee without sugar.", "user_stated", None, "another-host", "s1", "explicit"
+    )
+    ollama.vectors[POSTGRES] = point({1: 1})
+    queue.add(stuck)
+    queue.add_turn(waiting_turn())
+    primary()
+    assert [body for body, *_ in facts(host)] == [POSTGRES] and queue.waiting_turns() == []
+    assert [(fact.body, tries) for _, fact, tries in queue.waiting()] == [(stuck.body, 2)]
+
+
 def test_a_start_that_stores_the_fact_that_waits_goes_on_to_the_turns(host, ollama):
     coffee = "Andrew takes his coffee without sugar."
     ollama.vectors[POSTGRES] = point({1: 1})
