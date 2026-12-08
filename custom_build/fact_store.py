@@ -82,7 +82,7 @@ def retry_queued(
     is counted for a fact before it is made, so one whose try raises is counted too.
 
     Nothing is read and nothing is opened for an empty queue. When the store cannot be opened,
-    `failures.connect` records why and the queue is left as it was. Not caught: what `store_fact` does
+    `failures.connect` records why and the queue is left as it was. Not caught: what `tool.store_fact` does
     not catch, and what `store_queue` raises for a queue that cannot be read or written.
     """
     queued = store_queue.waiting()

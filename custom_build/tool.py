@@ -80,16 +80,15 @@ def store_fact(
     recorded, the store is not opened and nothing is sent to the Ollama. `{"error": code}`, after the
     code is recorded as failed under the machine's name: `db.auth` or `db.unreachable` when the store
     cannot be opened, `embed.unavailable` or `embed.model_mismatch` when `embedding.for_store` raises
-    it for the text's first
-    `fact_store.EMBED_CHARS` characters, each connect and each read given `embedding.EMBED_SECONDS`,
+    it for the text's first `fact_store.EMBED_CHARS` characters, each connect and each read given
+    `embedding.EMBED_SECONDS`,
     `db.unreachable` when the connection is lost during that or during the write, `db.query` when the
     store refuses the write, by its row policy or for want of a grant. `{"error": "store.gate_error",
     "queued": true or false}` when the judge had to decide whether the fact replaces a stored one and
     could not: nothing is stored, and `queued` says whether the fact waits in `store_queue` to be tried again,
     which it does unless the judge refused the request as over its context. Otherwise what
-    `fact_store`'s `_write` answers:
-    `{"stored": id}`, the id of the new row or of the current fact of this project that already holds the
-    text, and `"superseded": id` beside it when the new fact replaced a stored one. A fact the store
+    `fact_store`'s `_write` answers: `{"stored": id}`, the id of the new row or of the current fact of
+    this project that already holds the text, and `"superseded": id` beside it when the new fact replaced a stored one. A fact the store
     refuses as a second current copy of its text, which another call stored at the same moment, is answered
     `{"stored": id}` with that call's fact too, after `db.query` is recorded as degraded: that event
     goes with a stored fact, not a failure. The connection is closed before returning.
