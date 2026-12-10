@@ -106,7 +106,9 @@ def write(messages: list[dict[str, object]] | None) -> str:
         The message of either holds nothing that was sent and nothing the provider answered.
         ImportError when Hermes's redactor cannot be imported, before anything is sent.
     """
-    sent = [{"role": "system", "content": PROMPT}, {"role": "user", "content": json.dumps(transcript(messages))}]
+    # Not escaped to ASCII: MAX_CHARS counts the text's characters, and an escaped letter is six of them.
+    read = json.dumps(transcript(messages), ensure_ascii=False)
+    sent = [{"role": "system", "content": PROMPT}, {"role": "user", "content": read}]
     route: dict[str, str] = {}
     response: object = None
     failed = ""
