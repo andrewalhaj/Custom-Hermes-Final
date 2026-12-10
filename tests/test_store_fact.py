@@ -757,12 +757,13 @@ GATE = "[gate]\ndrop_score = 0.6\n" + WORTH
 PART = "[support.question]\ninstructions = 'Does {label} say it?'\ncriteria.true = 'Yes.'\ncriteria.false = 'No.'\n"
 SIZES = "part_chars = 100\n"
 SUPPORT = "[support]\nthreshold = 0.8\n" + SIZES + PART
+DIGEST = "[digest]\nlong_session = 12\n"
 # Everything before the gate, which a file must hold for its gate and its support check to be reached.
 BEFORE = FILTER + SUPERSEDE + RERANK
 
 
 def test_the_filters_file_is_read_as_written(tmp_path):
-    values = write_path.load(filter_file(tmp_path, BEFORE + GATE + SUPPORT))
+    values = write_path.load(filter_file(tmp_path, BEFORE + GATE + SUPPORT + DIGEST))
     assert values.min_length == 4 and [pattern.pattern for pattern in values.narration] == ["^let me"]
     assert (values.supersede_similarity, values.short_chars, values.rerank_floor) == (0.9, 200, 0.25)
     assert values.rerank_question == {"instructions": "Does {note} help?", "true": "It helps.", "false": "It does not."}
@@ -773,6 +774,7 @@ def test_the_filters_file_is_read_as_written(tmp_path):
     assert values.part_chars == 100
     assert values.gate_question == {"instructions": "Worth keeping?", "true": "Yes.", "false": "No."}
     assert values.support_question == {"instructions": "Does {label} say it?", "true": "Yes.", "false": "No."}
+    assert values.long_session == 12
 
 
 @pytest.mark.parametrize(
@@ -851,11 +853,21 @@ def test_the_filters_file_is_read_as_written(tmp_path):
         BEFORE + GATE + SUPPORT.replace("{label}", "it"),  # no place for what the part is
         BEFORE + GATE + SUPPORT.replace("criteria.false = 'No.'\n", ""),
         "support = 3\n" + BEFORE + GATE,
+        BEFORE + GATE + SUPPORT,  # no length for a long session
+        BEFORE + GATE + SUPPORT + "[digest]\nlong_session = 0\n",  # every session would get a digest
+        BEFORE + GATE + SUPPORT + "[digest]\nlong_session = 20.5\n",
+        BEFORE + GATE + SUPPORT + "[digest]\nlong_session = '20'\n",
+        BEFORE + GATE + SUPPORT + "[digest]\nlong_session = true\n",
+        "digest = 3\n" + BEFORE + GATE + SUPPORT,
     ],
 )
 def test_a_filters_file_that_would_switch_the_filter_off_or_break_it_does_not_load(tmp_path, text):
     with pytest.raises(ValueError, match="^write_path.toml: "):
         write_path.load(filter_file(tmp_path, text))
+
+
+def test_a_long_session_has_the_guides_length():
+    assert write_path.LONG_SESSION == 20
 
 
 def test_the_gate_and_the_support_check_have_the_guides_values():

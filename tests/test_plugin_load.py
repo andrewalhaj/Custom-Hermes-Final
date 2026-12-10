@@ -11,6 +11,9 @@ import shutil
 import subprocess
 import sys
 
+import pytest
+from test_extraction import Model
+
 import custom_build
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -58,9 +61,14 @@ print(json.dumps({
         "schemas": [schema["name"] for schema in provider.get_tool_schemas()],
     },
     "ordinary_provider_calls": ordinary_provider_calls,
-    # Where each registered task goes: Hermes fills in the other keys of a route with its own defaults.
+    # Where each registered task goes, or the task whose route it follows: Hermes fills in the other keys
+    # of a route with its own defaults, and gives a task that follows another no route of its own.
     "auxiliary_tasks": {
-        task["key"]: {name: task["defaults"][name] for name in ("provider", "model")}
+        task["key"]: {
+            "provider": task["defaults"].get("provider"),
+            "model": task["defaults"].get("model"),
+            "follows": task.get("inherit_from"),
+        }
         for task in get_plugin_auxiliary_tasks()
     },
     "redacted": redact_sensitive_text(" ".join(sys.argv[2:])),
@@ -267,22 +275,116 @@ def test_the_provider_load_alone_registers_the_supabase_key_patterns(tmp_path):
     assert not ordinary_load_ok(entry) and entry["provider"] and FAKE_BODY not in entry["redacted"]
 
 
-EXTRACTION = {"custom_build_extraction": {"provider": "claude-subscription-directsdk-experimental", "model": "haiku"}}
+TASKS = {
+    "custom_build_extraction": {
+        "provider": "claude-subscription-directsdk-experimental",
+        "model": "haiku",
+        "follows": None,
+    },
+    "custom_build_digest": {"provider": None, "model": None, "follows": "custom_build_extraction"},
+}
 
 
-def test_the_ordinary_load_registers_the_extraction_task_with_its_route(tmp_path):
-    assert load(tmp_path)["auxiliary_tasks"] == EXTRACTION
+def test_the_ordinary_load_registers_the_extraction_task_with_its_route_and_the_digest_task_to_follow_it(tmp_path):
+    assert load(tmp_path)["auxiliary_tasks"] == TASKS
 
 
-def test_the_provider_load_alone_registers_the_extraction_task(tmp_path):
-    # Without its task Hermes would route the turn by its own "auto", to whatever provider it finds.
+def test_the_provider_load_alone_registers_the_two_tasks(tmp_path):
+    # Without its task Hermes would route a request by its own "auto", to whatever provider it finds.
     entry = load(tmp_path, enabled=False, provider=True)
-    assert not ordinary_load_ok(entry) and entry["auxiliary_tasks"] == EXTRACTION
+    assert not ordinary_load_ok(entry) and entry["auxiliary_tasks"] == TASKS
 
 
 def test_without_the_plugin_hermes_has_no_such_task(tmp_path):
     # The failing case for the two tests above.
     assert load(tmp_path, enabled=False)["auxiliary_tasks"] == {}
+
+
+# Where a request for each task goes, through Hermes's own `call_llm` in a process that loaded the plugin
+ASK = r"""
+import sys
+import hermes_cli.main   # what the `hermes` command runs: importing it loads the profile's .env
+from agent.auxiliary_client import call_llm
+from hermes_cli.plugins import discover_plugins
+
+discover_plugins()
+call_llm(task=sys.argv[1], messages=[{"role": "user", "content": "hello"}])
+"""
+
+
+def asked(tmp_path, task, routes, *, enabled=True, main=None):
+    """Ask `task` once from a throwaway home whose `auxiliary` section routes each task in `routes` to its server.
+
+    `main` is the server the agent's own model is on. Returns the process that asked, once it has ended.
+    """
+    home = tmp_path / "home"
+    if not (home / "plugins").exists():
+        copy_plugin(home / "plugins" / "custom_build")
+    names = "\n    - custom_build\n" if enabled else " []\n"
+    lines = [f"plugins:\n  enabled:{names}auxiliary:", "  transient_retries: 0"]
+    for name, server in routes.items():
+        lines += [
+            f"  {name}:",
+            "    provider: custom",
+            f"    base_url: {server.url}",
+            "    model: stand-in",
+            "    api_key: not-a-key",
+            "    timeout: 5",
+        ]
+    if main:
+        lines += ["model:", "  provider: custom", f"  base_url: {main.url}", "  default: main", "  api_key: not-a-key"]
+    (home / "config.yaml").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return hermes(tmp_path, home, ASK, task)
+
+
+@pytest.fixture
+def servers():
+    first, second = Model(), Model()
+    yield first, second
+    first.close()
+    second.close()
+
+
+def test_a_digest_request_goes_where_the_extraction_task_is_routed(tmp_path, servers):
+    first, _ = servers
+    assert asked(tmp_path, "custom_build_digest", {"custom_build_extraction": first}).returncode == 0
+    ((path, body, _),) = first.sent
+    assert path == "/v1/chat/completions" and body["model"] == "stand-in"
+
+
+def test_a_route_of_its_own_moves_the_digest_task_alone(tmp_path, servers):
+    first, second = servers
+    routes = {"custom_build_extraction": first, "custom_build_digest": second}
+    assert asked(tmp_path, "custom_build_digest", routes).returncode == 0
+    assert first.sent == [] and len(second.sent) == 1
+    assert asked(tmp_path, "custom_build_extraction", routes).returncode == 0
+    assert len(first.sent) == 1 and len(second.sent) == 1
+
+
+def test_with_no_route_in_the_profile_a_digest_request_takes_the_extraction_tasks_default_route(tmp_path, servers):
+    # How the first deployment runs: no `auxiliary` block at all. The provider that route names is not
+    # installed where the tests run, so the request fails; what is held is that the transcript is not sent to
+    # the agent's own model instead, which is where Hermes takes a task that has no route.
+    main, _ = servers
+    refused = asked(tmp_path, "custom_build_digest", {}, main=main)
+    assert refused.returncode != 0 and "claude-subscription-directsdk-experimental" in refused.stderr, refused.stderr[
+        -600:
+    ]
+    assert main.sent == []
+
+
+def test_without_the_plugin_the_same_request_goes_to_the_agents_own_model(tmp_path, servers):
+    # The failing case for the test above.
+    main, _ = servers
+    assert asked(tmp_path, "custom_build_digest", {}, enabled=False, main=main).returncode == 0
+    assert len(main.sent) == 1
+
+
+def test_without_the_plugin_a_digest_request_does_not_follow_the_extraction_tasks_route(tmp_path, servers):
+    # The failing case for the two tests above: no task is registered, so nothing says whose route to follow.
+    first, _ = servers
+    assert asked(tmp_path, "custom_build_digest", {"custom_build_extraction": first}, enabled=False).returncode != 0
+    assert first.sent == []
 
 
 def test_without_the_plugin_hermes_leaves_those_keys_in_the_text(tmp_path):

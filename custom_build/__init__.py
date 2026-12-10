@@ -16,7 +16,7 @@ import psycopg
 from agent.memory_provider import MemoryProvider
 from psycopg.rows import TupleRow
 
-from . import extraction, fact_store, failures, judge, mirror, recall, settings, tool
+from . import digest, extraction, fact_store, failures, judge, mirror, recall, settings, tool
 
 # Supabase API key formats (ARCHITECTURE.md section 7; rule L4).
 REDACTION_PATTERNS: Final = (r"sb_secret_[A-Za-z0-9_-]{20,}", r"sb_publishable_[A-Za-z0-9_-]{20,}")
@@ -264,7 +264,13 @@ class RegisterContext(Protocol):
     def register_memory_provider(self, provider: MemoryProvider) -> None: ...
 
     def register_auxiliary_task(
-        self, key: str, *, display_name: str, description: str, defaults: dict[str, object] | None = None
+        self,
+        key: str,
+        *,
+        display_name: str,
+        description: str,
+        defaults: dict[str, object] | None = None,
+        inherit_from: str | None = None,
     ) -> object: ...
 
     def register_cli_command(
@@ -286,6 +292,11 @@ def register(ctx: RegisterContext) -> None:
         display_name=extraction.DISPLAY_NAME,
         description=extraction.DESCRIPTION,
         defaults=extraction.DEFAULTS,
+    )
+    # After the extraction task, whose route it follows: Hermes takes no task to follow that is not
+    # registered yet, and would register this one with no route at all.
+    ctx.register_auxiliary_task(
+        digest.TASK, display_name=digest.DISPLAY_NAME, description=digest.DESCRIPTION, inherit_from=extraction.TASK
     )
     # Only the provider load's context has no `state`. Looked for on the class: reading it from the
     # ordinary load's context would build the plugin's state store as a side effect.
