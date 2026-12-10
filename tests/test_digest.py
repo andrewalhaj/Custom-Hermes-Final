@@ -174,6 +174,11 @@ def test_a_message_is_bounded_only_over_six_thousand_characters(length, whole):
     assert (row["content"] == "x" * length) is whole and len(row["content"]) <= length
 
 
+def test_a_message_of_nothing_but_space_over_the_bound_is_still_left_out():
+    # Bounded before it is looked at, it would be sent as blank lines around a note that something was cut.
+    assert digest.transcript([ASKED, {"role": "tool", "content": "\n" * 7000}, SHOWN]) == [ASKED, SHOWN]
+
+
 def test_large_messages_near_a_sessions_end_do_not_push_out_what_came_before():
     # Unbounded, the cap over the whole has room for two of these three tool results, and everything before
     # the one that does not fit is left out with it: the model would read the session from its last lines.
