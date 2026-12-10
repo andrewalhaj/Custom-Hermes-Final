@@ -125,6 +125,10 @@ def test_the_transcript_leaves_out_system_prompts_and_messages_with_no_text():
     assert digest.transcript(None) == [] and digest.transcript([]) == []
 
 
+def test_a_message_of_nothing_but_space_has_no_text():
+    assert digest.transcript([ASKED, {"role": "assistant", "content": "  \n"}, SHOWN]) == [ASKED, SHOWN]
+
+
 def said(number):
     return {"role": "user", "content": f"message {number:02} of the session"}  # 25 characters
 
