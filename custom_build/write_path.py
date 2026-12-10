@@ -149,7 +149,8 @@ def load(path: pathlib.Path) -> Values:
     bound: dict[str, int] = {}
     for name in ("message_chars", "message_head", "message_tail"):
         size: object = digest.get(name)
-        # At 0 a bounded message would lose its start or its end, or every message would be bounded.
+        # At 0: every message would be bounded, one would lose its start, or, for the end, be sent whole
+        # again after its start and the note, since the last 0 characters of a text are all of it.
         if not isinstance(size, int) or isinstance(size, bool) or size < 1:
             raise ValueError(f"write_path.toml: digest.{name} must be a whole number above 0")
         bound[name] = size

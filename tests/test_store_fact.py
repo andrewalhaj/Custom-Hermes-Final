@@ -869,7 +869,7 @@ def test_the_filters_file_is_read_as_written(tmp_path):
         BEFORE + GATE + SUPPORT + LONG + BOUND.replace("= 90", "= 0"),
         BEFORE + GATE + SUPPORT + LONG + BOUND.replace("= 90", "= 90.5"),
         BEFORE + GATE + SUPPORT + LONG + BOUND.replace("= 50", "= 0"),  # a message would lose its start
-        BEFORE + GATE + SUPPORT + LONG + BOUND.replace("= 30", "= 0"),  # and here its end
+        BEFORE + GATE + SUPPORT + LONG + BOUND.replace("= 30", "= 0"),  # and here be sent whole again after its start
         BEFORE + GATE + SUPPORT + LONG + BOUND.replace("= 50", "= true"),
         BEFORE + GATE + SUPPORT + LONG + BOUND.replace("= 30", "= '30'"),
         BEFORE + GATE + SUPPORT + LONG + BOUND.replace("= 30", "= 40"),  # nothing left out, and a note added
