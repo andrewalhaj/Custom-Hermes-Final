@@ -86,6 +86,12 @@ def test_the_answer_is_read_as_a_summary_and_its_open_items(model, content, writ
     assert digest.write(SESSION) == written
 
 
+def test_an_open_item_is_written_on_one_line(model):
+    # Left with its line break, one item reads as two in the list, or as a line with no dash.
+    model.content = json.dumps({"summary": SUMMARY, "open_items": ["Move the replica\n- to Postgres 18.", OPEN[1]]})
+    assert digest.write(SESSION) == SUMMARY + "\n\nOpen items:\n- Move the replica - to Postgres 18.\n- " + OPEN[1]
+
+
 def test_a_message_is_sent_as_it_is_written_and_not_escaped(model):
     # Escaped to ASCII, each letter here would go out as six characters, and the cap would bound a sixth
     # of what is sent.
