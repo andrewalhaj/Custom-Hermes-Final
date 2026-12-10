@@ -13,7 +13,7 @@ from agent.redact import register_redaction_patterns
 from test_extraction import FAKE, Model, route
 
 import custom_build
-from custom_build import digest, write_path
+from custom_build import digest
 
 SUMMARY = "Staging was moved to Postgres 18, and the replica was left on 17."
 OPEN = ["Move the replica to Postgres 18.", "Drop the old cluster once the replica is moved."]
@@ -129,7 +129,6 @@ def test_a_message_is_redacted_before_it_is_cut(monkeypatch):
 @pytest.mark.parametrize(("count", "long"), [(19, False), (20, True), (21, True)])
 def test_a_session_is_long_at_twenty_messages_not_counting_system_prompts(count, long):
     system = {"role": "system", "content": "You are an agent with a terminal."}
-    assert write_path.LONG_SESSION == 20
     assert digest.is_long([system, *[said(number) for number in range(count)], system]) is long
 
 
