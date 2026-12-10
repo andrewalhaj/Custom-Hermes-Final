@@ -65,7 +65,8 @@ def is_long(messages: list[dict[str, object]] | None) -> bool:
 def transcript(messages: list[dict[str, object]] | None) -> list[dict[str, str]]:
     """A session as the digest model is to read it: each message's role and text, the oldest first.
 
-    Each text goes through `failures.redact` first. System prompts and messages with no text are left out.
+    Each text goes through `failures.redact` first, and a character no request can carry, half of a
+    surrogate pair, becomes a question mark. System prompts and messages with no text are left out.
     Over MAX_CHARS of text in all, the oldest messages are left out; a newest message that is over it alone
     is cut to it, so that a session with text is never read as an empty one.
 
@@ -75,8 +76,11 @@ def transcript(messages: list[dict[str, object]] | None) -> list[dict[str, str]]
     room = MAX_CHARS
     for row in reversed(_spoken(messages)):
         role = row.get("role")
+        # Half of a surrogate pair, as a bad paste or a tool's undecodable output leaves it, cannot be
+        # encoded for the request and would stop it: the encoder's own "replace" puts a question mark there.
+        said = extraction.content_text(row.get("content")).encode("utf-8", "replace").decode("utf-8")
         # Redacted before it is measured or cut: a key cut in two is no key to the redactor.
-        text = failures.redact(extraction.content_text(row.get("content")))
+        text = failures.redact(said)
         if not text:
             continue
         if len(text) > room:
