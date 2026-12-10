@@ -7,7 +7,9 @@
 -- Nothing here changes or takes away what a build deployed before it uses. That build names no kind in
 -- its insert: its rows get the default, `fact`, which is what they are, since it stores only the origins
 -- `explicit` and `extracted`. It goes on calling memory.nearest_current_fact, which is left as it is and
--- returns a digest when one is nearest; no build stores a digest before it calls the new lookup.
+-- returns a digest when one is nearest. The store does not keep such a build from marking a digest as
+-- superseded by a fact: once any host stores digests, no host may run a build from before the one that
+-- calls the new lookup.
 -- No index on session_id alone: the rule's own index, over current digests by session, is what a lookup
 -- of a session's current digest reads, when it repeats the rule's condition exactly.
 -- It needs pgvector 0.8.0 or later, for hnsw.iterative_scan.
