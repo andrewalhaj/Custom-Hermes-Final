@@ -91,9 +91,11 @@ def transcript(messages: list[dict[str, object]] | None) -> list[dict[str, str]]
         # encoded for the request and would stop it: the encoder's own "replace" puts a question mark there.
         said = extraction.content_text(row.get("content")).encode("utf-8", "replace").decode("utf-8")
         # Redacted before it is bounded, measured or cut: a key cut in two is no key to the redactor.
-        text = _bounded(failures.redact(said))
+        text = failures.redact(said)
+        # Looked at before it is bounded: the note a bounded message carries is text of its own.
         if not text.strip():
             continue
+        text = _bounded(text)
         if len(text) > room:
             if not kept:
                 kept.append({"role": role if isinstance(role, str) else "", "content": text[:room]})
