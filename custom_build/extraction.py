@@ -38,7 +38,7 @@ class _Text(Protocol):
 # The casts: Hermes gives neither function hints the checker can read in full, a bare `list` in one and
 # no hint on the answer in the other, and each is called here as its Protocol says. Read from the
 # module's own names, since an import of a partly typed name is itself an error to the checker.
-_call_llm: Final = cast(_Ask, vars(agent.auxiliary_client)["call_llm"])
+call_llm: Final = cast(_Ask, vars(agent.auxiliary_client)["call_llm"])
 _text_of: Final = cast(_Text, vars(agent.auxiliary_client)["extract_content_or_reasoning"])
 
 TASK: Final = "custom_build_extraction"
@@ -47,7 +47,7 @@ DESCRIPTION: Final = "Proposes facts to remember from a turn's user message and 
 # Where the task goes unless a profile's `auxiliary.custom_build_extraction` block says otherwise.
 DEFAULTS: Final[dict[str, object]] = {"provider": "claude-subscription-directsdk-experimental", "model": "haiku"}
 # The statuses with which a provider refuses the account itself: logged out, billing, forbidden.
-_REFUSED: Final = (401, 402, 403)
+REFUSED: Final = (401, 402, 403)
 
 PROMPT: Final = (
     "You read one turn of a conversation between a user and an assistant: the user's message and the "
@@ -80,6 +80,41 @@ class Refused(Failed):
     code: ClassVar[str] = "extract.refused"
 
 
+def discarded(route: dict[str, str]) -> str:
+    """Why an answer is thrown away, from the route Hermes reports for the call that gave it.
+
+    Returns: "" when the task's own provider answered. "refused" when Hermes answered from another provider
+        after what it calls an auth error or a payment error, and "failed" when it did so after any other.
+    """
+    if not route.get("fallback_label"):
+        return ""
+    # Hermes says why the task's own provider failed as "<reason>: <the error's text>". Only the
+    # reason is read: the rest can repeat the request.
+    return "refused" if route.get("failure", "").startswith(("auth error", "payment error")) else "failed"
+
+
+def answer_text(response: object) -> str:
+    """The text of a model's answer, without the Markdown code fence a model can put around it."""
+    text = _text_of(response).strip()
+    if text.startswith("```"):
+        text = text.strip("`").removeprefix("json")
+    return text
+
+
+def content_text(content: object) -> str:
+    """The text of one message's `content`, as Hermes hands it over.
+
+    Returns: the text. For a content given as parts, the text of its text parts, one to a line. "" when
+        it holds no text.
+    """
+    if isinstance(content, list):
+        # The casts: Hermes's rows are untyped, and `isinstance` says nothing of what a list or a
+        # part holds, which the lines below check.
+        parts = [cast(dict[str, object], part) for part in cast(list[object], content) if isinstance(part, dict)]
+        return "\n".join(text for part in parts if isinstance(text := part.get("text"), str))
+    return content if isinstance(content, str) else ""
+
+
 def propose(message: str, tool_results: list[str]) -> list[str]:
     """The facts the extraction model proposes from one turn, each as text, in its order.
 
@@ -102,7 +137,7 @@ def propose(message: str, tool_results: list[str]) -> list[str]:
     response: object = None
     failed = ""
     try:
-        response = _call_llm(task=TASK, messages=messages, route_info=route)
+        response = call_llm(task=TASK, messages=messages, route_info=route)
     # What the call is known to raise. A provider with an OpenAI-compatible endpoint: the SDK's errors,
     # and the JSON error of an answer that is not JSON. Hermes itself, and the provider the task goes
     # to by default: RuntimeError and its own kinds of it, with the provider's status as `status_code`
@@ -111,21 +146,17 @@ def propose(message: str, tool_results: list[str]) -> list[str]:
     # Each is noted here and raised below, outside the handler: the error quotes what was sent and
     # answered, and one raised in here would carry it as its context.
     except (openai.APIError, RuntimeError, TimeoutError, json.JSONDecodeError) as error:
-        failed = "extract.refused" if getattr(error, "status_code", None) in _REFUSED else "extract.error"
+        failed = "extract.refused" if getattr(error, "status_code", None) in REFUSED else "extract.error"
     if failed == "extract.refused":
         raise Refused("the provider refused the account")
     if failed:
         raise Failed("the extraction model did not answer the request")
-    if route.get("fallback_label"):
-        # Hermes says why the task's own provider failed as "<reason>: <the error's text>". Only the
-        # reason is read: the rest can repeat the request.
-        failure = route.get("failure", "")
-        if failure.startswith(("auth error", "payment error")):
-            raise Refused("the provider refused the account, and another provider's answer was discarded")
+    other = discarded(route)
+    if other == "refused":
+        raise Refused("the provider refused the account, and another provider's answer was discarded")
+    if other:
         raise Failed("the answer came from another provider and was discarded")
-    text = _text_of(response).strip()
-    if text.startswith("```"):
-        text = text.strip("`").removeprefix("json")
+    text = answer_text(response)
     proposed: object = None
     try:
         proposed = json.loads(text)
@@ -158,16 +189,8 @@ def results_of(messages: list[dict[str, object]] | None) -> list[str]:
         return []
     results: list[str] = []
     for row in rows[last + 1 :]:
-        content = row.get("content")
-        if row.get("role") != "tool":
-            continue
-        if isinstance(content, list):
-            # The casts: Hermes's rows are untyped, and `isinstance` says nothing of what a list or a
-            # part holds, which the loop checks.
-            parts = [cast(dict[str, object], part) for part in cast(list[object], content) if isinstance(part, dict)]
-            content = "\n".join(text for part in parts if isinstance(text := part.get("text"), str))
-        if isinstance(content, str) and content:
-            results.append(content)
+        if row.get("role") == "tool" and (text := content_text(row.get("content"))):
+            results.append(text)
     return results
 
 

@@ -76,8 +76,8 @@ class Model:
         self.server.server_close()
 
 
-def route(home, model, *, fallback=None, kind="custom", main=None):
-    """Write a Hermes home whose extraction task goes to `model`.
+def route(home, model, *, task=extraction.TASK, fallback=None, kind="custom", main=None):
+    """Write a Hermes home whose extraction task, or the auxiliary task `task`, goes to `model`.
 
     From there it falls back to `fallback`, a provider of `kind`. `main` is the server the agent's own model
     is on.
@@ -85,7 +85,7 @@ def route(home, model, *, fallback=None, kind="custom", main=None):
     lines = [
         "auxiliary:",
         "  transient_retries: 0",  # one request for each call, so that a failing case is not asked three times
-        f"  {extraction.TASK}:",
+        f"  {task}:",
         "    provider: custom",
         f"    base_url: {model.url}",
         "    model: stand-in",
