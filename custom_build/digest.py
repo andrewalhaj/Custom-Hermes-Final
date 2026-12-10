@@ -149,7 +149,7 @@ def write(messages: list[dict[str, object]] | None) -> str:
     for item in cast(list[object], items):
         if not isinstance(item, str) or not item.strip():
             raise Failed("the answer is not a digest")
-        left_open.append(item.strip())
+        left_open.append(" ".join(item.split()))
     if not left_open:
         return summary.strip()
     return summary.strip() + "\n\nOpen items:\n" + "\n".join(f"- {item}" for item in left_open)
