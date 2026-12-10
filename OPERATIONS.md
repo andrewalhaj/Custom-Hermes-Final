@@ -188,7 +188,7 @@ The same applies to every other direct dependency: read its release notes in its
 
 | Plugin | Pin | Access | Sends off the machine | When it fails |
 |---|---|---|---|---|
-| `claude-subscription-directsdk` (Nous's official plugins, catalog tier `official`) | `NousResearch/hermes-official-plugins` at `6313fad`, as Hermes v0.23.1's catalog lists it | The agent's, plus the Claude Code CLI's login on the host | What the build's extraction task sends it (ARCHITECTURE.md section 3.7), to Anthropic, billed to the subscription's Agent SDK allowance | It raises with an HTTP-like status; the build records 401, 402 or 403 as `extract.refused` and anything else as `extract.error`, and loses only that turn's extracted facts |
+| `claude-subscription-directsdk` (Nous's official plugins, catalog tier `official`) | `NousResearch/hermes-official-plugins` at `6313fad`, as Hermes v0.23.1's catalog lists it | The agent's, plus the Claude Code CLI's login on the host | What the build's extraction task and its digest task send it (ARCHITECTURE.md section 3.7), to Anthropic, billed to the subscription's Agent SDK allowance | It raises with an HTTP-like status; the build records 401, 402 or 403 as `extract.refused` or `digest.refused` and anything else as `extract.error` or `digest.error`, and loses only that turn's extracted facts or that session end's digest |
 
 **Plugins bundled with Hermes.** These ship with Hermes and are maintained by Nous. They are not part of the build. Bundled platforms and backends load without `hermes plugins enable` and work once they are configured; a standalone bundled plugin such as `security-guidance` has to be enabled.[3]
 
