@@ -312,10 +312,10 @@ call_llm(task=sys.argv[1], messages=[{"role": "user", "content": "hello"}])
 """
 
 
-def asked(tmp_path, task, routes, *, enabled=True):
+def asked(tmp_path, task, routes, *, enabled=True, main=None):
     """Ask `task` once from a throwaway home whose `auxiliary` section routes each task in `routes` to its server.
 
-    Returns the exit code of the process that asked.
+    `main` is the server the agent's own model is on. Returns the exit code of the process that asked.
     """
     home = tmp_path / "home"
     if not (home / "plugins").exists():
@@ -331,6 +331,8 @@ def asked(tmp_path, task, routes, *, enabled=True):
             "    api_key: not-a-key",
             "    timeout: 5",
         ]
+    if main:
+        lines += ["model:", "  provider: custom", f"  base_url: {main.url}", "  default: main", "  api_key: not-a-key"]
     (home / "config.yaml").write_text("\n".join(lines) + "\n", encoding="utf-8")
     return hermes(tmp_path, home, ASK, task).returncode
 
@@ -357,6 +359,22 @@ def test_a_route_of_its_own_moves_the_digest_task_alone(tmp_path, servers):
     assert first.sent == [] and len(second.sent) == 1
     assert asked(tmp_path, "custom_build_extraction", routes) == 0
     assert len(first.sent) == 1 and len(second.sent) == 1
+
+
+def test_with_no_route_in_the_profile_a_digest_request_takes_the_extraction_tasks_default_route(tmp_path, servers):
+    # How the first deployment runs: no `auxiliary` block at all. The provider that route names is not
+    # installed where the tests run, so the request fails; what is held is that the transcript is not sent to
+    # the agent's own model instead, which is where Hermes takes a task that has no route.
+    main, _ = servers
+    assert asked(tmp_path, "custom_build_digest", {}, main=main) != 0
+    assert main.sent == []
+
+
+def test_without_the_plugin_the_same_request_goes_to_the_agents_own_model(tmp_path, servers):
+    # The failing case for the test above.
+    main, _ = servers
+    assert asked(tmp_path, "custom_build_digest", {}, enabled=False, main=main) == 0
+    assert len(main.sent) == 1
 
 
 def test_without_the_plugin_a_digest_request_does_not_follow_the_extraction_tasks_route(tmp_path, servers):
