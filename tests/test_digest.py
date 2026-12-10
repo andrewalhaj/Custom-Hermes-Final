@@ -86,6 +86,16 @@ def test_the_answer_is_read_as_a_summary_and_its_open_items(model, content, writ
     assert digest.write(SESSION) == written
 
 
+def test_a_message_is_sent_as_it_is_written_and_not_escaped(model):
+    # Escaped to ASCII, each letter here would go out as six characters, and the cap would bound a sixth
+    # of what is sent.
+    said_in_arabic = {"role": "user", "content": "انقل قاعدة البيانات إلى الإصدار 18"}
+    digest.write([said_in_arabic])
+    ((_, body, _),) = model.sent
+    (_, user) = body["messages"]
+    assert said_in_arabic["content"] in user["content"] and json.loads(user["content"]) == [said_in_arabic]
+
+
 def test_a_key_in_a_message_does_not_leave_the_host(model):
     digest.write([{"role": "user", "content": f"Use {FAKE} for it."}, {"role": "tool", "content": f"KEY={FAKE}"}])
     sent = json.dumps([body for _, body, _ in model.sent])
