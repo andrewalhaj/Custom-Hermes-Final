@@ -757,13 +757,16 @@ GATE = "[gate]\ndrop_score = 0.6\n" + WORTH
 PART = "[support.question]\ninstructions = 'Does {label} say it?'\ncriteria.true = 'Yes.'\ncriteria.false = 'No.'\n"
 SIZES = "part_chars = 100\n"
 SUPPORT = "[support]\nthreshold = 0.8\n" + SIZES + PART
-DIGEST = "[digest]\nlong_session = 12\n"
+LONG = "[digest]\nlong_session = 12\n"
+BOUND = "message_chars = 90\nmessage_head = 50\nmessage_tail = 30\n"
+# Not DIGEST, which is the embedding build's digest here.
+DIGESTS = LONG + BOUND
 # Everything before the gate, which a file must hold for its gate and its support check to be reached.
 BEFORE = FILTER + SUPERSEDE + RERANK
 
 
 def test_the_filters_file_is_read_as_written(tmp_path):
-    values = write_path.load(filter_file(tmp_path, BEFORE + GATE + SUPPORT + DIGEST))
+    values = write_path.load(filter_file(tmp_path, BEFORE + GATE + SUPPORT + DIGESTS))
     assert values.min_length == 4 and [pattern.pattern for pattern in values.narration] == ["^let me"]
     assert (values.supersede_similarity, values.short_chars, values.rerank_floor) == (0.9, 200, 0.25)
     assert values.rerank_question == {"instructions": "Does {note} help?", "true": "It helps.", "false": "It does not."}
@@ -775,6 +778,7 @@ def test_the_filters_file_is_read_as_written(tmp_path):
     assert values.gate_question == {"instructions": "Worth keeping?", "true": "Yes.", "false": "No."}
     assert values.support_question == {"instructions": "Does {label} say it?", "true": "Yes.", "false": "No."}
     assert values.long_session == 12
+    assert (values.message_chars, values.message_head, values.message_tail) == (90, 50, 30)
 
 
 @pytest.mark.parametrize(
@@ -858,6 +862,17 @@ def test_the_filters_file_is_read_as_written(tmp_path):
         BEFORE + GATE + SUPPORT + "[digest]\nlong_session = 20.5\n",
         BEFORE + GATE + SUPPORT + "[digest]\nlong_session = '20'\n",
         BEFORE + GATE + SUPPORT + "[digest]\nlong_session = true\n",
+        BEFORE + GATE + SUPPORT + LONG,  # no bound for one message
+        BEFORE + GATE + SUPPORT + LONG + BOUND.replace("message_chars = 90\n", ""),
+        BEFORE + GATE + SUPPORT + LONG + BOUND.replace("message_head = 50\n", ""),
+        BEFORE + GATE + SUPPORT + LONG + BOUND.replace("message_tail = 30\n", ""),
+        BEFORE + GATE + SUPPORT + LONG + BOUND.replace("= 90", "= 0"),
+        BEFORE + GATE + SUPPORT + LONG + BOUND.replace("= 90", "= 90.5"),
+        BEFORE + GATE + SUPPORT + LONG + BOUND.replace("= 50", "= 0"),  # a message would lose its start
+        BEFORE + GATE + SUPPORT + LONG + BOUND.replace("= 30", "= 0"),  # and here its end
+        BEFORE + GATE + SUPPORT + LONG + BOUND.replace("= 50", "= true"),
+        BEFORE + GATE + SUPPORT + LONG + BOUND.replace("= 30", "= '30'"),
+        BEFORE + GATE + SUPPORT + LONG + BOUND.replace("= 30", "= 40"),  # nothing left out, and a note added
         "digest = 3\n" + BEFORE + GATE + SUPPORT,
     ],
 )
@@ -868,6 +883,10 @@ def test_a_filters_file_that_would_switch_the_filter_off_or_break_it_does_not_lo
 
 def test_a_long_session_has_the_guides_length():
     assert write_path.LONG_SESSION == 20
+
+
+def test_one_message_of_a_transcript_has_the_bound_that_was_decided():
+    assert (write_path.MESSAGE_CHARS, write_path.MESSAGE_HEAD, write_path.MESSAGE_TAIL) == (6000, 4000, 1500)
 
 
 def test_the_gate_and_the_support_check_have_the_guides_values():
