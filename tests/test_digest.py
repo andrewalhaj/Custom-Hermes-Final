@@ -13,7 +13,7 @@ from agent.redact import register_redaction_patterns
 from test_extraction import FAKE, Model, route
 
 import custom_build
-from custom_build import digest
+from custom_build import digest, extraction
 
 SUMMARY = "Staging was moved to Postgres 18, and the replica was left on 17."
 OPEN = ["Move the replica to Postgres 18.", "Drop the old cluster once the replica is moved."]
@@ -269,3 +269,21 @@ def test_an_answer_from_the_agents_own_model_is_discarded_too(models, tmp_path):
     with pytest.raises(digest.Failed) as error:
         digest.write(SESSION)
     assert refused_or_failed(error) == "digest.error" and len(first.sent) == 1 and len(second.sent) == 1
+
+
+def test_the_default_route_without_its_provider_is_a_failure_and_sends_the_transcript_nowhere(models, tmp_path):
+    # The route the task follows on a first deployment, where the subscription's provider plugin is not
+    # installed, which is how the tests run: the agent's own model is there to fall back on, and is not asked.
+    first, second = models
+    route(tmp_path / "hermes-home", first, task=digest.TASK, main=second)
+    config = tmp_path / "hermes-home" / "config.yaml"
+    text = config.read_text(encoding="utf-8")
+    custom = f"    provider: custom\n    base_url: {first.url}\n    model: stand-in\n    api_key: not-a-key\n"
+    assert custom in text
+    config.write_text(
+        text.replace(custom, "".join(f"    {name}: {value}\n" for name, value in extraction.DEFAULTS.items())),
+        encoding="utf-8",
+    )
+    with pytest.raises(digest.Failed) as error:
+        digest.write(SESSION)
+    assert refused_or_failed(error) == "digest.error" and first.sent == [] and second.sent == []
