@@ -315,7 +315,7 @@ call_llm(task=sys.argv[1], messages=[{"role": "user", "content": "hello"}])
 def asked(tmp_path, task, routes, *, enabled=True, main=None):
     """Ask `task` once from a throwaway home whose `auxiliary` section routes each task in `routes` to its server.
 
-    `main` is the server the agent's own model is on. Returns the exit code of the process that asked.
+    `main` is the server the agent's own model is on. Returns the process that asked, once it has ended.
     """
     home = tmp_path / "home"
     if not (home / "plugins").exists():
@@ -334,7 +334,7 @@ def asked(tmp_path, task, routes, *, enabled=True, main=None):
     if main:
         lines += ["model:", "  provider: custom", f"  base_url: {main.url}", "  default: main", "  api_key: not-a-key"]
     (home / "config.yaml").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return hermes(tmp_path, home, ASK, task).returncode
+    return hermes(tmp_path, home, ASK, task)
 
 
 @pytest.fixture
@@ -347,7 +347,7 @@ def servers():
 
 def test_a_digest_request_goes_where_the_extraction_task_is_routed(tmp_path, servers):
     first, _ = servers
-    assert asked(tmp_path, "custom_build_digest", {"custom_build_extraction": first}) == 0
+    assert asked(tmp_path, "custom_build_digest", {"custom_build_extraction": first}).returncode == 0
     ((path, body, _),) = first.sent
     assert path == "/v1/chat/completions" and body["model"] == "stand-in"
 
@@ -355,9 +355,9 @@ def test_a_digest_request_goes_where_the_extraction_task_is_routed(tmp_path, ser
 def test_a_route_of_its_own_moves_the_digest_task_alone(tmp_path, servers):
     first, second = servers
     routes = {"custom_build_extraction": first, "custom_build_digest": second}
-    assert asked(tmp_path, "custom_build_digest", routes) == 0
+    assert asked(tmp_path, "custom_build_digest", routes).returncode == 0
     assert first.sent == [] and len(second.sent) == 1
-    assert asked(tmp_path, "custom_build_extraction", routes) == 0
+    assert asked(tmp_path, "custom_build_extraction", routes).returncode == 0
     assert len(first.sent) == 1 and len(second.sent) == 1
 
 
@@ -366,21 +366,24 @@ def test_with_no_route_in_the_profile_a_digest_request_takes_the_extraction_task
     # installed where the tests run, so the request fails; what is held is that the transcript is not sent to
     # the agent's own model instead, which is where Hermes takes a task that has no route.
     main, _ = servers
-    assert asked(tmp_path, "custom_build_digest", {}, main=main) != 0
+    refused = asked(tmp_path, "custom_build_digest", {}, main=main)
+    assert refused.returncode != 0 and "claude-subscription-directsdk-experimental" in refused.stderr, refused.stderr[
+        -600:
+    ]
     assert main.sent == []
 
 
 def test_without_the_plugin_the_same_request_goes_to_the_agents_own_model(tmp_path, servers):
     # The failing case for the test above.
     main, _ = servers
-    assert asked(tmp_path, "custom_build_digest", {}, enabled=False, main=main) == 0
+    assert asked(tmp_path, "custom_build_digest", {}, enabled=False, main=main).returncode == 0
     assert len(main.sent) == 1
 
 
 def test_without_the_plugin_a_digest_request_does_not_follow_the_extraction_tasks_route(tmp_path, servers):
     # The failing case for the two tests above: no task is registered, so nothing says whose route to follow.
     first, _ = servers
-    assert asked(tmp_path, "custom_build_digest", {"custom_build_extraction": first}, enabled=False) != 0
+    assert asked(tmp_path, "custom_build_digest", {"custom_build_extraction": first}, enabled=False).returncode != 0
     assert first.sent == []
 
 
