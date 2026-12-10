@@ -28,8 +28,8 @@ alter table memory.facts
 
 -- One current digest for a session. Checked at commit and not at each statement: a session's new digest
 -- is written and the old one marked as superseded in one transaction, which holds two for a moment. Two
--- ends of a session at the same time each find no current digest and each write one; the second to
--- commit is refused here. A digest with no session is held to nothing.
+-- ends of a session at the same time each find no current digest and each write one; only one of the
+-- two commits. A digest with no session is held to nothing.
 alter table memory.facts
   add constraint facts_one_live_digest_per_session
     exclude using btree (session_id with =)
