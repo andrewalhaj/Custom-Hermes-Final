@@ -29,7 +29,7 @@ alter table memory.facts
 -- ends of a session at the same time each find no current digest and each write one; the second to
 -- commit is refused here. A digest with no session is held to nothing.
 alter table memory.facts
-  add constraint facts_one_current_digest_per_session
+  add constraint facts_one_live_digest_per_session
     exclude using btree (session_id with =)
     where (kind = 'digest' and superseded_by is null and retired_at is null)
     deferrable initially deferred;

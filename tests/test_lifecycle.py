@@ -158,7 +158,7 @@ def test_the_functions_and_the_indexes_over_live_facts_are_gone(db):
     assert indexes == [
         "facts_current_body_hash",
         "facts_current_embedding_idx",
-        "facts_one_current_digest_per_session",  # the rule's own index, and no index on the session alone
+        "facts_one_live_digest_per_session",  # the rule's own index, and no index on the session alone
         "facts_pkey",
         "facts_search_text_idx",
     ]
@@ -382,7 +382,7 @@ WITH_KIND = (
     "insert into memory.facts (body, basis, project, source, session_id, kind, origin, embedding, embedding_model)"
     " values (%s, 'assistant_inferred', %s, %s, %s, %s, %s, %s, %s) returning id::text"
 )
-ONE_DIGEST = "facts_one_current_digest_per_session"
+ONE_DIGEST = "facts_one_live_digest_per_session"
 
 
 def summed(conn, body, session="s1", *, kind="digest", origin="digest", project=None, angle=None):

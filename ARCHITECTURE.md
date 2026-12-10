@@ -329,9 +329,9 @@ create unique index facts_live_body_hash on memory.facts (project, body_hash) nu
 create index facts_live_embedding_idx on memory.facts using hnsw (embedding halfvec_cosine_ops)
   where superseded_by is null and retired_at is null;
 create index facts_search_text_idx on memory.facts using gin (search_text);
--- this repository's 0012: one current digest per session, checked at commit so the plugin's insert-then-supersede still passes (#156).
--- Its own index is what the lookup of a session's current digest reads, so there is no index on session_id alone
-alter table memory.facts add constraint facts_one_current_digest_per_session
+-- this repository's 0012: one live digest per session, checked at commit so the plugin's insert-then-supersede still passes (#156).
+-- Its own index is what the lookup of a session's live digest reads, so there is no index on session_id alone
+alter table memory.facts add constraint facts_one_live_digest_per_session
   exclude using btree (session_id with =)
   where (kind = 'digest' and superseded_by is null and retired_at is null)
   deferrable initially deferred;
