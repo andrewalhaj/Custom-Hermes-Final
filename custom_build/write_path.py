@@ -2,7 +2,8 @@
 
 They are the pattern filter on a fact the agent stores on purpose, when a new fact supersedes a stored
 one, how the judge is asked to rerank what a search found, its gate and support check on a fact the
-extraction model proposes, and how long a session is before it gets a digest. They are in
+extraction model proposes, how long a session is before it gets a digest, and how much of one message
+its digest's transcript holds. They are in
 `write_path.toml`, beside this module, read and checked once when the module is imported. A file that is
 missing, is not TOML, or holds a value `load` refuses stops the plugin from loading: such a value would
 switch a check off, break it, or leave the judge without a question.
@@ -35,6 +36,9 @@ class Values(NamedTuple):
     part_chars: int
     support_question: judge.Question
     long_session: int
+    message_chars: int
+    message_head: int
+    message_tail: int
 
 
 def _question(table: object, name: str, *, holds: tuple[str, ...] = ()) -> judge.Question:
@@ -62,8 +66,9 @@ def load(path: pathlib.Path) -> Values:
 
     Raises: ValueError, with a message that begins "write_path.toml: " and says what is wrong, when a value
         is missing or is not:
-        `min_length`, `supersede.short_chars`, `support.part_chars`, `digest.long_session`: a whole number
-            above 0.
+        `min_length`, `supersede.short_chars`, `support.part_chars`, `digest.long_session`,
+            `digest.message_chars`, `digest.message_head`, `digest.message_tail`: a whole number above 0,
+            the last two together under `digest.message_chars`.
         `narration`: a list of at least one pattern, each of them text that is not empty.
         `supersede.similarity`, `supersede.judge_threshold`, `rerank.floor`, `support.threshold`: a number
             above 0 and at most 1. `supersede.ask_judge_from`: above 0 and at most `supersede.similarity`.
@@ -141,6 +146,18 @@ def load(path: pathlib.Path) -> Values:
     # At 0 every session would get a digest, the ones with nothing in them too.
     if not isinstance(long_session, int) or isinstance(long_session, bool) or long_session < 1:
         raise ValueError("write_path.toml: digest.long_session must be a whole number above 0")
+    bound: dict[str, int] = {}
+    for name in ("message_chars", "message_head", "message_tail"):
+        size: object = digest.get(name)
+        # At 0 a bounded message would lose its start or its end, or every message would be bounded.
+        if not isinstance(size, int) or isinstance(size, bool) or size < 1:
+            raise ValueError(f"write_path.toml: digest.{name} must be a whole number above 0")
+        bound[name] = size
+    # Otherwise a message just over the bound would be sent whole and with a note that says it was cut.
+    if bound["message_head"] + bound["message_tail"] >= bound["message_chars"]:
+        raise ValueError(
+            "write_path.toml: digest.message_head and digest.message_tail must together be under digest.message_chars"
+        )
     return Values(
         min_length=min_length,
         narration=tuple(patterns),
@@ -158,6 +175,9 @@ def load(path: pathlib.Path) -> Values:
         part_chars=part_chars,
         support_question=_question(support.get("question"), "support.question", holds=("{label}",)),
         long_session=long_session,
+        message_chars=bound["message_chars"],
+        message_head=bound["message_head"],
+        message_tail=bound["message_tail"],
     )
 
 
@@ -188,6 +208,11 @@ PART_CHARS: Final = _LOADED.part_chars
 SUPPORT_QUESTION: Final = _LOADED.support_question
 # Messages, its system prompts not counted: a session of this many or more gets a digest at its end.
 LONG_SESSION: Final = _LOADED.long_session
+# Characters: a message of a digest's transcript over MESSAGE_CHARS is sent as its first MESSAGE_HEAD and its
+# last MESSAGE_TAIL.
+MESSAGE_CHARS: Final = _LOADED.message_chars
+MESSAGE_HEAD: Final = _LOADED.message_head
+MESSAGE_TAIL: Final = _LOADED.message_tail
 
 
 def refusal(text: str) -> str | None:

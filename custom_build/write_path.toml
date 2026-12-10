@@ -86,3 +86,10 @@ criteria.false = "It does not say it, only hints at it, or says something differ
 # system prompts not counted. Changing it changes which sessions are remembered as a whole: measure it first.
 [digest]
 long_session = 20
+# One message of the transcript the digest model reads. A message over message_chars characters is sent as
+# its first message_head and its last message_tail, around a note of how many were left out, so that one
+# large tool result cannot take the room of the session before it. The values are the ones Hermes v0.23.1
+# uses for the text its own summary model reads, and are not measured on this build's sessions.
+message_chars = 6000
+message_head = 4000
+message_tail = 1500

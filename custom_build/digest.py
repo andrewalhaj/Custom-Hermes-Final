@@ -62,13 +62,24 @@ def is_long(messages: list[dict[str, object]] | None) -> bool:
     return len(_spoken(messages)) >= write_path.LONG_SESSION
 
 
+def _bounded(text: str) -> str:
+    """`text`, or its start and its end around a note of what was left out, when it is over one message's bound."""
+    if len(text) <= write_path.MESSAGE_CHARS:
+        return text
+    left_out = len(text) - write_path.MESSAGE_HEAD - write_path.MESSAGE_TAIL
+    note = f"\n[{left_out:,} characters of this message left out]\n"
+    return text[: write_path.MESSAGE_HEAD] + note + text[-write_path.MESSAGE_TAIL :]
+
+
 def transcript(messages: list[dict[str, object]] | None) -> list[dict[str, str]]:
     """A session as the digest model is to read it: each message's role and text, the oldest first.
 
     Each text goes through `failures.redact` first, and a character no request can carry, half of a
     surrogate pair, becomes a question mark. System prompts and messages with no text are left out.
-    Over MAX_CHARS of text in all, the oldest messages are left out; a newest message that is over it alone
-    is cut to it, so that a session with text is never read as an empty one.
+    A message over `write_path.MESSAGE_CHARS` is then bounded to its start and its end, with a note between
+    them of how many characters were left out, so that one large message does not take the room of the
+    session before it. Over MAX_CHARS of text in all, the oldest messages are left out; a newest message
+    that is over it alone is cut to it, so that a session with text is never read as an empty one.
 
     Raises: ImportError when Hermes's redactor cannot be imported.
     """
@@ -79,8 +90,8 @@ def transcript(messages: list[dict[str, object]] | None) -> list[dict[str, str]]
         # Half of a surrogate pair, as a bad paste or a tool's undecodable output leaves it, cannot be
         # encoded for the request and would stop it: the encoder's own "replace" puts a question mark there.
         said = extraction.content_text(row.get("content")).encode("utf-8", "replace").decode("utf-8")
-        # Redacted before it is measured or cut: a key cut in two is no key to the redactor.
-        text = failures.redact(said)
+        # Redacted before it is bounded, measured or cut: a key cut in two is no key to the redactor.
+        text = _bounded(failures.redact(said))
         if not text.strip():
             continue
         if len(text) > room:
