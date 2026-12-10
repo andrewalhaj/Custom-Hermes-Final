@@ -13,7 +13,7 @@ from agent.redact import register_redaction_patterns
 from test_extraction import FAKE, Model, route
 
 import custom_build
-from custom_build import digest, extraction
+from custom_build import digest, extraction, write_path
 
 SUMMARY = "Staging was moved to Postgres 18, and the replica was left on 17."
 OPEN = ["Move the replica to Postgres 18.", "Drop the old cluster once the replica is moved."]
@@ -150,6 +150,50 @@ def test_a_message_is_redacted_before_it_is_cut(monkeypatch):
     monkeypatch.setattr(digest, "MAX_CHARS", 25)
     (row,) = digest.transcript([{"role": "tool", "content": FAKE}])
     assert row["content"] and FAKE[10:25] not in row["content"]
+
+
+# One message's bound
+
+
+def bound(monkeypatch, chars, head, tail):
+    monkeypatch.setattr(write_path, "MESSAGE_CHARS", chars)
+    monkeypatch.setattr(write_path, "MESSAGE_HEAD", head)
+    monkeypatch.setattr(write_path, "MESSAGE_TAIL", tail)
+
+
+def test_a_message_over_its_bound_keeps_its_start_and_its_end_and_says_what_was_left_out(monkeypatch):
+    bound(monkeypatch, 40, 10, 5)
+    printed = "pg_upgrade " + "." * 30 + " done"
+    (row,) = digest.transcript([{"role": "tool", "content": printed}])
+    assert row == {"role": "tool", "content": "pg_upgrade\n[31 characters of this message left out]\n done"}
+
+
+@pytest.mark.parametrize(("length", "whole"), [(5999, True), (6000, True), (6001, False)])
+def test_a_message_is_bounded_only_over_six_thousand_characters(length, whole):
+    (row,) = digest.transcript([{"role": "tool", "content": "x" * length}])
+    assert (row["content"] == "x" * length) is whole and len(row["content"]) <= length
+
+
+def test_a_message_of_nothing_but_space_over_the_bound_is_still_left_out():
+    # Bounded before it is looked at, it would be sent as blank lines around a note that something was cut.
+    assert digest.transcript([ASKED, {"role": "tool", "content": "\n" * 7000}, SHOWN]) == [ASKED, SHOWN]
+
+
+def test_large_messages_near_a_sessions_end_do_not_push_out_what_came_before():
+    # Unbounded, the cap over the whole has room for two of these three tool results, and everything before
+    # the one that does not fit is left out with it: the model would read the session from its last lines.
+    shown = [{"role": "tool", "content": f"result {number} " + "." * 90_000} for number in range(3)]
+    session = [ASKED, *shown, {"role": "user", "content": "Thanks, done."}]
+    read = digest.transcript(session)
+    assert len(read) == 5 and read[0] == ASKED and read[-1] == session[-1]
+
+
+def test_a_key_is_redacted_before_its_message_is_bounded(monkeypatch):
+    # Bounded first, the start would end inside the key, and half a key is no key to the redactor.
+    register_redaction_patterns(custom_build.REDACTION_PATTERNS, source="plugin:custom_build")
+    bound(monkeypatch, 30, 15, 5)
+    (row,) = digest.transcript([{"role": "tool", "content": FAKE + " is the key of the staging project"}])
+    assert row["content"] and FAKE[10:15] not in row["content"]
 
 
 # Which sessions get a digest
