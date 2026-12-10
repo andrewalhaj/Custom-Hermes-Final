@@ -138,7 +138,7 @@ def found(conn, function, vector=None):
 # What the functions and indexes over current facts replaced
 
 
-def test_the_functions_and_the_indexes_over_live_facts_are_gone(db):
+def test_the_store_has_these_functions_and_indexes_and_none_of_those_over_live_facts(db):
     with psycopg.connect(db["owner"]) as conn:
         functions = [
             name
@@ -405,11 +405,13 @@ def test_a_machines_login_stores_a_digest_with_its_kind_and_its_origin(db):
 
 
 @pytest.mark.parametrize(
-    ("kind", "refusal"), [("summary", psycopg.errors.CheckViolation), (None, psycopg.errors.NotNullViolation)]
+    ("kind", "refusal", "check"),
+    [("summary", psycopg.errors.CheckViolation, "facts_kind_known"), (None, psycopg.errors.NotNullViolation, None)],
 )
-def test_the_store_refuses_a_kind_that_is_not_one_of_the_two(db, kind, refusal):
-    with psycopg.connect(db["agent"]) as conn, pytest.raises(refusal):
+def test_the_store_refuses_a_kind_that_is_not_one_of_the_two(db, kind, refusal, check):
+    with psycopg.connect(db["agent"]) as conn, pytest.raises(refusal) as refused:
         summed(conn, STAGING, kind=kind, origin="explicit")
+    assert refused.value.diag.constraint_name == check
 
 
 @pytest.mark.parametrize(("kind", "origin"), [("digest", "explicit"), ("digest", "extracted"), ("fact", "digest")])
@@ -439,9 +441,12 @@ def test_a_session_holds_one_current_digest(db):
         with pytest.raises(psycopg.errors.ExclusionViolation) as refused:
             summed(conn, "The session moved staging to Postgres 18, and its replica too.")
         assert refused.value.diag.constraint_name == ONE_DIGEST
-        # Another session's digest, and a fact of the same session, are held to nothing by it.
+        # Another session's digest, a fact of the same session, and digests with no session are held to
+        # nothing by it.
         summed(conn, "Another session set the retention to 90 days.", "s2")
         summed(conn, "The replica runs Postgres 18.", kind="fact", origin="extracted")
+        summed(conn, "A session with no name set the pool to 15.", None)
+        summed(conn, "A session with no name set the floor to 0.30.", None)
         current = "select id::text from memory.facts where session_id = 's1' and kind = 'digest'"
         assert conn.execute(current).fetchall() == [(first,)]
 
