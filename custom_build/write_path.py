@@ -1,11 +1,11 @@
 """The write path's values, read from `write_path.toml` and checked.
 
 They are the pattern filter on a fact the agent stores on purpose, when a new fact supersedes a stored
-one, how the judge is asked to rerank what a search found, and its gate and support check on a fact the
-extraction model proposes. They are in `write_path.toml`, beside this module, read and checked once when
-the module is imported. A file that is missing, is not TOML, or holds a value `load` refuses stops the
-plugin from loading: such a value would switch a check off, break it, or leave the judge without a
-question.
+one, how the judge is asked to rerank what a search found, its gate and support check on a fact the
+extraction model proposes, and how long a session is before it gets a digest. They are in
+`write_path.toml`, beside this module, read and checked once when the module is imported. A file that is
+missing, is not TOML, or holds a value `load` refuses stops the plugin from loading: such a value would
+switch a check off, break it, or leave the judge without a question.
 """
 
 import pathlib
@@ -34,6 +34,7 @@ class Values(NamedTuple):
     support_threshold: float
     part_chars: int
     support_question: judge.Question
+    long_session: int
 
 
 def _question(table: object, name: str, *, holds: tuple[str, ...] = ()) -> judge.Question:
@@ -61,7 +62,8 @@ def load(path: pathlib.Path) -> Values:
 
     Raises: ValueError, with a message that begins "write_path.toml: " and says what is wrong, when a value
         is missing or is not:
-        `min_length`, `supersede.short_chars`, `support.part_chars`: a whole number above 0.
+        `min_length`, `supersede.short_chars`, `support.part_chars`, `digest.long_session`: a whole number
+            above 0.
         `narration`: a list of at least one pattern, each of them text that is not empty.
         `supersede.similarity`, `supersede.judge_threshold`, `rerank.floor`, `support.threshold`: a number
             above 0 and at most 1. `supersede.ask_judge_from`: above 0 and at most `supersede.similarity`.
@@ -133,6 +135,12 @@ def load(path: pathlib.Path) -> Values:
     part_chars: object = support.get("part_chars")
     if not isinstance(part_chars, int) or isinstance(part_chars, bool) or part_chars < 1:
         raise ValueError("write_path.toml: support.part_chars must be a whole number above 0")
+    table = config.get("digest")
+    digest = cast(dict[str, object], table) if isinstance(table, dict) else {}
+    long_session: object = digest.get("long_session")
+    # At 0 every session would get a digest, the ones with nothing in them too.
+    if not isinstance(long_session, int) or isinstance(long_session, bool) or long_session < 1:
+        raise ValueError("write_path.toml: digest.long_session must be a whole number above 0")
     return Values(
         min_length=min_length,
         narration=tuple(patterns),
@@ -149,6 +157,7 @@ def load(path: pathlib.Path) -> Values:
         support_threshold=float(supported),
         part_chars=part_chars,
         support_question=_question(support.get("question"), "support.question", holds=("{label}",)),
+        long_session=long_session,
     )
 
 
@@ -177,6 +186,8 @@ SUPPORT_THRESHOLD: Final = _LOADED.support_threshold
 # Characters: a part of a turn longer than PART_CHARS is asked about in pieces of that size.
 PART_CHARS: Final = _LOADED.part_chars
 SUPPORT_QUESTION: Final = _LOADED.support_question
+# Messages, its system prompts not counted: a session of this many or more gets a digest at its end.
+LONG_SESSION: Final = _LOADED.long_session
 
 
 def refusal(text: str) -> str | None:

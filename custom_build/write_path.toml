@@ -81,3 +81,8 @@ part_chars = 30000
 instructions = "`part` is {label} from the turn that `fact` was taken from. Does `part` state what `fact` says?"
 criteria.true = "It says it outright, or shows it directly, such as in a command's output or a file."
 criteria.false = "It does not say it, only hints at it, or says something different."
+
+# A session's digest. A session is long, and gets a digest at its end, at this many messages or more, its
+# system prompts not counted. Changing it changes which sessions are remembered as a whole: measure it first.
+[digest]
+long_session = 20
