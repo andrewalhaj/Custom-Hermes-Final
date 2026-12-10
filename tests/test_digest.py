@@ -1,0 +1,253 @@
+"""The digest model call: a session's transcript sent through Hermes's auxiliary client, and the digest it writes.
+
+Nothing is stood in for Hermes. Each case that asks the model goes through Hermes v0.23.1's own `call_llm`,
+routed by the `auxiliary.custom_build_digest` block of a throwaway Hermes home to a stand-in server on this
+machine. Needs Hermes importable.
+"""
+
+import json
+import os
+
+import pytest
+from agent.redact import register_redaction_patterns
+from test_extraction import FAKE, Model, route
+
+import custom_build
+from custom_build import digest, write_path
+
+SUMMARY = "Staging was moved to Postgres 18, and the replica was left on 17."
+OPEN = ["Move the replica to Postgres 18.", "Drop the old cluster once the replica is moved."]
+ANSWER = json.dumps({"summary": SUMMARY, "open_items": OPEN})
+DIGEST = SUMMARY + "\n\nOpen items:\n- " + OPEN[0] + "\n- " + OPEN[1]
+ASKED = {"role": "user", "content": "Move staging to Postgres 18."}
+SHOWN = {"role": "tool", "content": "pg_upgrade: the cluster is on 18"}
+SESSION = [
+    {"role": "system", "content": "You are an agent with a terminal."},
+    ASKED,
+    {"role": "assistant", "content": "", "tool_calls": [{"id": "c1"}]},  # a call, with nothing said
+    SHOWN,
+    {"role": "assistant", "content": [{"type": "text", "text": "Staging is on 18."}, {"type": "image_url"}]},
+    {"role": "user", "content": None},
+]
+# What the model is to read of SESSION: no system prompt, no message without text, a message in parts as its text.
+READ = [ASKED, SHOWN, {"role": "assistant", "content": "Staging is on 18."}]
+
+
+@pytest.fixture
+def models(tmp_path, monkeypatch):
+    """Two stand-in servers, the first of which the digest task is routed to."""
+    # A key or a proxy from the environment of whoever runs the tests must not come into a request, and
+    # Hermes must find no provider of theirs to fall back on with a test's transcript.
+    for name in list(os.environ):
+        if name.upper().endswith(("_API_KEY", "_TOKEN", "_PROXY")):
+            monkeypatch.delenv(name)
+    register_redaction_patterns(custom_build.REDACTION_PATTERNS, source="plugin:custom_build")
+    first, second = Model(), Model()
+    first.content = ANSWER
+    route(tmp_path / "hermes-home", first, task=digest.TASK)
+    yield first, second
+    first.close()
+    second.close()
+
+
+@pytest.fixture
+def model(models):
+    return models[0]
+
+
+# What is sent, and what comes back
+
+
+def test_the_transcript_goes_to_the_routed_model_and_its_digest_comes_back(model):
+    assert digest.write(SESSION) == DIGEST
+    ((path, body, authorization),) = model.sent
+    assert path == "/v1/chat/completions" and authorization == "Bearer not-a-key" and body["model"] == "stand-in"
+    system, user = body["messages"]
+    assert system == {"role": "system", "content": digest.PROMPT}
+    assert user["role"] == "user" and json.loads(user["content"]) == READ
+
+
+def test_the_task_is_the_digests_own():
+    assert digest.TASK == "custom_build_digest"
+
+
+@pytest.mark.parametrize(
+    ("content", "written"),
+    [
+        (json.dumps({"summary": SUMMARY, "open_items": []}), SUMMARY),
+        ("```json\n" + ANSWER + "\n```", DIGEST),
+        ("```\n" + ANSWER + "\n```", DIGEST),
+        (json.dumps({"summary": f"  {SUMMARY}\n", "open_items": [f"  {OPEN[0]} ", OPEN[1]]}) + "\n", DIGEST),
+    ],
+    ids=["nothing left open", "in a json fence", "in a bare fence", "with space around it"],
+)
+def test_the_answer_is_read_as_a_summary_and_its_open_items(model, content, written):
+    model.content = content
+    assert digest.write(SESSION) == written
+
+
+def test_a_key_in_a_message_does_not_leave_the_host(model):
+    digest.write([{"role": "user", "content": f"Use {FAKE} for it."}, {"role": "tool", "content": f"KEY={FAKE}"}])
+    sent = json.dumps([body for _, body, _ in model.sent])
+    assert FAKE not in sent and "Use " in sent and "KEY=" in sent
+
+
+# The transcript the model reads
+
+
+def test_the_transcript_leaves_out_system_prompts_and_messages_with_no_text():
+    assert digest.transcript(SESSION) == READ
+    assert digest.transcript(None) == [] and digest.transcript([]) == []
+
+
+def said(number):
+    return {"role": "user", "content": f"message {number:02} of the session"}  # 25 characters
+
+
+def test_a_transcript_over_the_cap_keeps_its_newest_messages_whole(monkeypatch):
+    # Room for two messages and part of a third, which is left out and not cut.
+    monkeypatch.setattr(digest, "MAX_CHARS", 60)
+    assert digest.transcript([said(number) for number in range(1, 6)]) == [said(4), said(5)]
+
+
+def test_a_newest_message_over_the_cap_alone_is_cut_and_not_left_out(monkeypatch):
+    monkeypatch.setattr(digest, "MAX_CHARS", 10)
+    assert digest.transcript([said(1), said(2)]) == [{"role": "user", "content": "message 02"}]
+
+
+def test_a_message_is_redacted_before_it_is_cut(monkeypatch):
+    # Cut first, the key's first half is no key to the redactor, and would be sent as it is.
+    register_redaction_patterns(custom_build.REDACTION_PATTERNS, source="plugin:custom_build")
+    monkeypatch.setattr(digest, "MAX_CHARS", 25)
+    (row,) = digest.transcript([{"role": "tool", "content": FAKE}])
+    assert row["content"] and FAKE[10:25] not in row["content"]
+
+
+# Which sessions get a digest
+
+
+@pytest.mark.parametrize(("count", "long"), [(19, False), (20, True), (21, True)])
+def test_a_session_is_long_at_twenty_messages_not_counting_system_prompts(count, long):
+    system = {"role": "system", "content": "You are an agent with a terminal."}
+    assert write_path.LONG_SESSION == 20
+    assert digest.is_long([system, *[said(number) for number in range(count)], system]) is long
+
+
+def test_a_session_with_no_messages_is_not_long():
+    assert digest.is_long(None) is False and digest.is_long([]) is False
+
+
+# The call's failures, each raised with its code and with nothing of the session in it
+
+
+def refused_or_failed(error):
+    """What the caller records: the error's code, with nothing of the transcript or the answer in its text."""
+    text = str(error.value)
+    assert "staging" not in text.lower() and "pg_upgrade" not in text and "127.0.0.1" not in text
+    assert "not-a-key" not in text
+    # Hermes's and the provider's own errors quote what was sent and answered, so none is carried along.
+    assert error.value.__cause__ is None and error.value.__context__ is None
+    return error.value.code
+
+
+@pytest.mark.parametrize("status", [401, 402, 403])
+def test_a_provider_that_refuses_the_account_is_told_apart(model, status):
+    model.status = status
+    with pytest.raises(digest.Refused) as error:
+        digest.write(SESSION)
+    assert refused_or_failed(error) == "digest.refused"
+    assert len(model.sent) == 1
+
+
+@pytest.mark.parametrize("status", [400, 429, 500])
+def test_any_other_refusal_of_the_request_is_a_failure(model, status):
+    model.status = status
+    with pytest.raises(digest.Failed) as error:
+        digest.write(SESSION)
+    assert refused_or_failed(error) == "digest.error" and not isinstance(error.value, digest.Refused)
+    assert len(model.sent) == 1
+
+
+@pytest.mark.parametrize("answer", ["not json", "no choices", "slow"])
+def test_a_provider_that_does_not_answer_with_a_chat_is_a_failure(model, answer):
+    model.answer = answer
+    with pytest.raises(digest.Failed) as error:
+        digest.write(SESSION)
+    assert refused_or_failed(error) == "digest.error"
+
+
+def test_a_provider_that_cannot_be_reached_is_a_failure(model):
+    model.close()
+    with pytest.raises(digest.Failed) as error:
+        digest.write(SESSION)
+    assert refused_or_failed(error) == "digest.error"
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "",
+        "Staging was moved to Postgres 18.",
+        json.dumps([SUMMARY]),
+        json.dumps({"open_items": OPEN}),
+        json.dumps({"summary": "  ", "open_items": OPEN}),
+        json.dumps({"summary": 18, "open_items": OPEN}),
+        json.dumps({"summary": SUMMARY}),
+        json.dumps({"summary": SUMMARY, "open_items": OPEN[0]}),
+        json.dumps({"summary": SUMMARY, "open_items": [OPEN[0], 7]}),
+        json.dumps({"summary": SUMMARY, "open_items": [OPEN[0], "  "]}),
+    ],
+    ids=[
+        "no text",
+        "prose",
+        "a list",
+        "no summary",
+        "a blank summary",
+        "a summary that is a number",
+        "no open items named",
+        "open items as one text",
+        "a number among them",
+        "a blank among them",
+    ],
+)
+def test_an_answer_that_is_not_a_digest_is_a_failure_and_not_an_empty_digest(model, content):
+    model.content = content
+    with pytest.raises(digest.Failed) as error:
+        digest.write(SESSION)
+    assert refused_or_failed(error) == "digest.error"
+    assert len(model.sent) == 1
+
+
+@pytest.mark.parametrize(
+    ("status", "error", "code"),
+    # Hermes v0.23.1 goes on to a task's next provider after a server error or a payment error, and after
+    # a 401 only to a provider of another kind: after one of the same kind it raises the refusal itself.
+    [
+        (500, digest.Failed, "digest.error"),
+        (402, digest.Refused, "digest.refused"),
+        (401, digest.Refused, "digest.refused"),
+        (403, digest.Refused, "digest.refused"),
+    ],
+    ids=["after a failure", "after a refused payment", "after a refused sign-in", "after a forbidden one"],
+)
+def test_an_answer_hermes_took_from_another_provider_is_discarded(models, tmp_path, status, error, code):
+    first, second = models
+    second.content = ANSWER
+    route(tmp_path / "hermes-home", first, task=digest.TASK, fallback=second, kind="ollama")
+    first.status = status
+    with pytest.raises(error) as raised:
+        digest.write(SESSION)
+    assert refused_or_failed(raised) == code
+    # The other provider did answer, with a digest: it is what is thrown away.
+    assert len(first.sent) == 1 and len(second.sent) == 1
+
+
+def test_an_answer_from_the_agents_own_model_is_discarded_too(models, tmp_path):
+    # With no next provider of the task's own, Hermes goes on to the provider the agent itself talks to.
+    first, second = models
+    second.content = ANSWER
+    route(tmp_path / "hermes-home", first, task=digest.TASK, main=second)
+    first.status = 500
+    with pytest.raises(digest.Failed) as error:
+        digest.write(SESSION)
+    assert refused_or_failed(error) == "digest.error" and len(first.sent) == 1 and len(second.sent) == 1
