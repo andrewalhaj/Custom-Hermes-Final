@@ -96,6 +96,15 @@ def test_a_message_is_sent_as_it_is_written_and_not_escaped(model):
     assert said_in_arabic["content"] in user["content"] and json.loads(user["content"]) == [said_in_arabic]
 
 
+def test_a_character_that_cannot_be_encoded_does_not_stop_the_digest(model):
+    # Half of a pair, as a bad paste or a tool's undecodable output leaves it: no request can carry it.
+    digest_of = digest.write([{"role": "tool", "content": "The build log ends in \ud83d and exit code 0."}])
+    assert digest_of == DIGEST
+    ((_, body, _),) = model.sent
+    (read,) = json.loads(body["messages"][1]["content"])
+    assert read["content"].startswith("The build log ends in ") and read["content"].endswith(" and exit code 0.")
+
+
 def test_a_key_in_a_message_does_not_leave_the_host(model):
     digest.write([{"role": "user", "content": f"Use {FAKE} for it."}, {"role": "tool", "content": f"KEY={FAKE}"}])
     sent = json.dumps([body for _, body, _ in model.sent])
