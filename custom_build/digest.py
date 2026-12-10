@@ -81,7 +81,7 @@ def transcript(messages: list[dict[str, object]] | None) -> list[dict[str, str]]
         said = extraction.content_text(row.get("content")).encode("utf-8", "replace").decode("utf-8")
         # Redacted before it is measured or cut: a key cut in two is no key to the redactor.
         text = failures.redact(said)
-        if not text:
+        if not text.strip():
             continue
         if len(text) > room:
             if not kept:
