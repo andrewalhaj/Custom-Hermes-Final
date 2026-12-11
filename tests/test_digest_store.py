@@ -112,6 +112,15 @@ def test_a_text_a_current_row_already_holds_is_not_stored_again(host, ollama, ju
     assert [body for body, *_ in facts(host)] == [FACT] and events(host) == []
 
 
+def test_a_digest_is_stored_in_its_project_and_a_text_another_project_holds_does_not_answer_for_it(host, ollama, judge):
+    elsewhere = older(host, WRITTEN, project="another-project")
+    answer = keep(host, ollama, judge, project="a" * 64)
+    assert answer["stored"] != elsewhere
+    with psycopg.connect(host["owner"], autocommit=True) as owner:
+        stored = owner.execute("select project from memory.facts where id = %s", (answer["stored"],)).fetchone()
+    assert stored == ("a" * 64,)
+
+
 def test_a_digest_with_no_session_is_refused_before_anything_is_sent(host, ollama, judge):
     with pytest.raises(ValueError, match="session"):
         keep(host, ollama, judge, session_id="")
