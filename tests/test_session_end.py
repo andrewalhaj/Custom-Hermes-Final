@@ -704,9 +704,25 @@ def test_a_providers_start_does_not_wait_for_the_digest_model(host, monkeypatch)
 def test_this_processs_own_transcript_is_left_without_asking_and_nothing_is_recorded(host, model):
     rows_sent = digest.transcript(session()).rows
     queue.add_pending(queue.PendingDigest(rows_sent, None, AGENT, "s1", READ.isoformat(), 20, 0))
+    # No thread is started for it: this process is writing it.
+    readers = {
+        "read_settings": custom_build._read_settings,
+        "read_ollama_url": custom_build._read_ollama_url,
+        "read_judge": custom_build._read_judge,
+    }
+    assert digest.start_orphans(**readers) is None
     started()
     assert model.sent == [] and len(pending()) == 1 and others(host) == []
-    assert not any(thread.name == "custom-build-pending-digests" for thread in threading.enumerate())
+
+
+def test_this_processs_own_transcript_is_left_while_a_stopped_processs_is_written(host, model):
+    rows_sent = digest.transcript(session()).rows
+    queue.add_pending(queue.PendingDigest(rows_sent, None, AGENT, "s7", READ.isoformat(), 20, 0))
+    left_by_a_stopped_process()
+    started()
+    # The stopped process's is written; this process's own stays, and is not recorded as left.
+    assert [session_id for *_, session_id, _ in rows(host)] == ["s1"] and others(host) == []
+    assert [queued.session_id for _, queued in pending()] == ["s7"]
 
 
 @pytest.mark.parametrize("context", ["subagent", "cron", "flush"])
