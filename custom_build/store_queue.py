@@ -113,7 +113,8 @@ class WaitingDigest(NamedTuple):
     written_at: str
 
 
-# A table of its own, as the two above: a build from before it starts no digest of what it holds.
+# A table of its own, as `queued_turns` and `queued_digests` are: a build from before it starts no digest
+# of what it holds.
 _PENDING: Final = (
     "create table if not exists pending_digests"
     " (id integer primary key autoincrement, owner text not null, pending text not null)"
