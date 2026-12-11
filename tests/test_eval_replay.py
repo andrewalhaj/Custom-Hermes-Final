@@ -112,12 +112,12 @@ COUNTED = ("proposed", "stored", "held", "dropped", "unsupported", "undecided", 
 def trace(question, delivered, *, read_settings, read_ollama_url, read_judge):
     """What the store says of one question's replay: its failures, and the stage a miss was lost at.
 
-    `delivered` is what `replay` gave for `question`. The store holds that replay and nothing else, and is
-    read as the machine's login. A question is missed when it is answerable and none of its first
-    `search.RESULTS` notes is from an evidence session. For a miss with a current row, recall's pool is
-    read again through `search.facts` with the question's own vector, and for a row in it the judge is
-    asked once more about that pool, unless the ask recorded that it was not; its answer can differ
-    slightly from the one the rerank got.
+    `delivered` is what `replay` gave for `question`, so at most `search.RESULTS` notes. The store holds
+    that replay and nothing else, and is read as the machine's login. A question is missed when it is
+    answerable and none of its notes is from an evidence session. For a miss with a current row, recall's
+    pool is read again through `search.facts` with the question's own vector, and for a row in it the
+    judge is asked once more about that pool, unless the store records that the search's rerank fell
+    back; its answer can differ slightly from the one the rerank got.
 
     Returns: `failed`, how many events were recorded as failed outside the session the question was
         asked in, by code; `extraction`, the counts COUNTED of the evidence sessions' `extract.turn`
@@ -157,7 +157,7 @@ def trace(question, delivered, *, read_settings, read_ollama_url, read_judge):
             return read_back
         if isinstance(delivered, str):
             return {**read_back, "stage": "recall_failed"}
-        if any(found["session"] in evidence for found in delivered[: search.RESULTS]):
+        if any(found["session"] in evidence for found in delivered):
             return read_back
         if not stored:
             if any(session in evidence for _, session in failed):
@@ -165,6 +165,7 @@ def trace(question, delivered, *, read_settings, read_ollama_url, read_judge):
             return {**read_back, "stage": "not_kept" if read_back["extraction"]["proposed"] else "not_proposed"}
         if not current:
             return {**read_back, "stage": "replaced"}
+        # Redacted and cut as `search.find` does, so that the pool is the one it had.
         query = failures.redact(question["question"])
         vector = embedding.for_store(
             conn, read_ollama_url(), query[: search.QUERY_CHARS], timeout=embedding.EMBED_SECONDS
@@ -175,7 +176,7 @@ def trace(question, delivered, *, read_settings, read_ollama_url, read_judge):
         raise RuntimeError(f"{question['id']}: a delivered note is not from the pool read again")
     if not any(fact["id"] in current for fact in pool):
         return {**read_back, "stage": "not_in_pool"}
-    if any(code == "rerank.fallback" and session == ASKING for code, _, session, _ in events):
+    if any(code == "rerank.fallback" for code, _, _, _ in events):
         return {**read_back, "stage": "rerank_fallback"}
     at = read_judge()
     scores = judge_client.relevance(
@@ -506,14 +507,10 @@ def test_a_failure_outside_the_evidence_sessions_is_counted_and_is_not_the_stage
     # A vector of the wrong size, which no build of the model gives: the fact of the session beside the
     # evidence is not stored.
     ollama.vectors[DOG] = [1.0, 0.0, 0.0]
-    (question,) = read([record(sessions={"s1": chat(SAID_CITY), "beside": chat(SAID_DOG)})])
+    (question,) = read([record(sessions={"s1": chat("What is a monad?"), "beside": chat(SAID_DOG)})])
     delivered, read_back = traced(question)
-    assert delivered == [note("s1", 1)]
-    assert read_back == {
-        "failed": {"embed.model_mismatch": 1},
-        "stage": None,
-        "extraction": {**NOTHING, "proposed": 1, "stored": 1},
-    }
+    assert delivered == []
+    assert read_back == {"failed": {"embed.model_mismatch": 1}, "stage": "not_proposed", "extraction": NOTHING}
 
 
 def test_an_evidence_session_no_fact_was_proposed_from_is_lost_at_the_proposal(traced):
@@ -574,12 +571,22 @@ def test_a_fact_at_the_floor_that_others_outranked_is_lost_at_the_rank(traced, j
     assert read_back["stage"] == "outranked"
 
 
-def test_the_stage_is_the_furthest_any_evidence_session_got(traced, judge):
-    judge.scores["has a dog"] = 0.1
-    sessions = {"s1": chat("What is a monad?"), "s2": chat(SAID_DOG), "s3": chat(SAID_CITY)}
-    delivered, read_back = traced(read([record(sessions=sessions, answers=("s1", "s2"))])[0])
-    assert delivered == [note("s3", 1)]
-    assert read_back == {"failed": {}, "stage": "under_floor", "extraction": {**NOTHING, "proposed": 1, "stored": 1}}
+def test_the_stage_is_the_furthest_any_evidence_session_got(traced, models, ollama, judge, monkeypatch):
+    monkeypatch.setattr(search, "RESULTS", 1)
+    reader, _ = models
+    reader.facts[SAID_PORTO] = [PORTO]
+    # A fact of its own, far from the others: the judge gives it the 0.5 it gives what it has no score for.
+    ollama.vectors[PORTO] = point({3: 1})
+    judge.scores |= {"moved to Porto": 0.9, "has a dog": 0.1}
+    sessions = {
+        "none": chat("What is a monad?"),
+        "floor": chat(SAID_DOG),
+        "rank": chat(SAID_PORTO),
+        "beside": chat(SAID_CITY),
+    }
+    delivered, read_back = traced(read([record(sessions=sessions, answers=("none", "floor", "rank"))])[0])
+    assert delivered == [note("beside", 1)]
+    assert read_back == {"failed": {}, "stage": "outranked", "extraction": {**NOTHING, "proposed": 2, "stored": 2}}
 
 
 def test_a_delivered_note_that_is_not_of_the_pool_read_again_raises_with_the_questions_id(ask, host):
