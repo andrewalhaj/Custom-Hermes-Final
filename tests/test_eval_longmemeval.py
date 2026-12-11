@@ -1,0 +1,283 @@
+"""A LongMemEval file as a run reads it, the questions a run takes, and how a run is scored.
+
+LongMemEval gives each question a history of chat sessions and says where its answer is: the sessions
+that hold it, and the turns that do. A run replays the history through the build's write path and asks
+the question through recall; a delivered note is evidence when the row behind it came from one of those
+sessions, or from one of those turns, whatever its text says. No model writes an answer and none grades
+one. Thirty of the 500 questions ask about something the history never held: for those the right recall
+is no note.
+
+The run itself needs the data file and real models and is not here. What is here runs with the suite,
+on made-up records, so that the reading and the scoring stay right.
+"""
+
+import pytest
+
+from custom_build import search
+
+TYPES = (
+    "single-session-user",
+    "single-session-assistant",
+    "single-session-preference",
+    "temporal-reasoning",
+    "knowledge-update",
+    "multi-session",
+)
+FIELDS = (
+    "question_id",
+    "question_type",
+    "question",
+    "answer",
+    "question_date",
+    "haystack_session_ids",
+    "haystack_dates",
+    "haystack_sessions",
+    "answer_session_ids",
+)
+
+
+def said(role, content, evidence=False):
+    """One message of a session, marked as the data file marks a turn that holds the answer."""
+    return {"role": role, "content": content, **({"has_answer": True} if evidence else {})}
+
+
+def record(question_id="q1", question_type="single-session-user", sessions=None, answers=("s1",), **changed):
+    """One made-up record of a file, whole unless `changed` says otherwise. A field changed to None is left out."""
+    sessions = sessions or {"s1": [said("user", "I moved to Lisbon.", True), said("assistant", "Noted.")]}
+    whole = {
+        "question_id": question_id,
+        "question_type": question_type,
+        "question": "Where do I live?",
+        "answer": "Lisbon",
+        "question_date": "2023/05/30 (Tue) 23:40",
+        "haystack_session_ids": list(sessions),
+        "haystack_dates": [f"2023/05/{day:02d} (Mon) 10:00" for day in range(1, len(sessions) + 1)],
+        "haystack_sessions": list(sessions.values()),
+        "answer_session_ids": list(answers),
+        **changed,
+    }
+    return {field: value for field, value in whole.items() if value is not None}
+
+
+def note(session, turn=None):
+    """A delivered note as the row behind it records where it came from. A digest's has no turn."""
+    return {"session": session, "turn": turn}
+
+
+# Reading
+
+
+def test_a_question_is_read_with_its_sessions_and_the_evidence_among_them():
+    sessions = {
+        "filler": [said("user", "What is a monad?"), said("assistant", "A monoid in a category.")],
+        "s1": [
+            said("user", "Hello."),
+            said("assistant", "Hi."),
+            said("user", "I moved to Lisbon.", True),
+            said("assistant", "Noted: Lisbon.", True),
+            said("user", "Thanks."),
+        ],
+    }
+    (question,) = read([record(sessions=sessions)])
+    assert question["id"] == "q1" and question["type"] == "single-session-user" and not question["abstention"]
+    assert (question["question"], question["answer"], question["date"]) == (
+        "Where do I live?",
+        "Lisbon",
+        "2023/05/30 (Tue) 23:40",
+    )
+    assert [(session["id"], session["date"]) for session in question["sessions"]] == [
+        ("filler", "2023/05/01 (Mon) 10:00"),
+        ("s1", "2023/05/02 (Mon) 10:00"),
+    ]
+    assert question["sessions"][1]["messages"] == sessions["s1"]
+    assert question["evidence_sessions"] == ["s1"]
+    # The user's second message and the reply to it are one user turn, the session's second.
+    assert question["evidence_turns"] == [["s1", 2]]
+
+
+def test_an_evidence_reply_belongs_to_the_user_turn_before_it():
+    sessions = {"s1": [said("user", "Suggest a city."), said("assistant", "Try Porto.", True)]}
+    (question,) = read([record(question_type="single-session-assistant", sessions=sessions)])
+    assert question["evidence_turns"] == [["s1", 1]]
+
+
+def test_a_question_whose_id_ends_in_abs_is_an_abstention_question_of_its_type():
+    asked, abstaining = read([record("q1"), record("q2_abs", "multi-session")])
+    assert (asked["abstention"], abstaining["abstention"], abstaining["type"]) == (False, True, "multi-session")
+
+
+@pytest.mark.parametrize(
+    ("changed", "wrong"),
+    [
+        ({"answer": None}, "answer"),
+        ({"haystack_dates": []}, "haystack"),
+        ({"haystack_sessions": [[], []]}, "haystack"),
+        ({"answer_session_ids": ["s9"]}, "s9"),
+        ({"answer_session_ids": []}, "evidence"),
+        ({"question_type": "two_hop"}, "two_hop"),
+    ],
+    ids=[
+        "a field missing",
+        "fewer dates than sessions",
+        "more sessions than ids",
+        "an evidence session not in the history",
+        "no evidence session",
+        "a type that is not one of the six",
+    ],
+)
+def test_a_record_that_is_not_whole_raises_and_names_its_question(changed, wrong):
+    with pytest.raises(ValueError, match="q7") as refused:
+        read([record("q1"), record("q7", **changed)])
+    assert wrong in str(refused.value)
+
+
+def test_an_abstention_question_may_have_no_evidence_session():
+    (question,) = read([record("q1_abs", answers=())])
+    assert question["evidence_sessions"] == [] and question["evidence_turns"] == []
+
+
+def test_a_record_with_no_id_raises_and_says_which_record():
+    with pytest.raises(ValueError, match="record 2"):
+        read([record("q1"), record(question_id=None)])
+
+
+def test_an_id_twice_raises():
+    with pytest.raises(ValueError, match="q1"):
+        read([record("q1"), record("q2"), record("q1")])
+
+
+# Choosing
+
+
+def file_of(each=3):
+    """Made-up records: `each` questions of every type, and `each` abstention questions."""
+    records = [record(f"{kind}-{number}", kind) for kind in TYPES for number in range(each)]
+    return read(records + [record(f"gone-{number}_abs", "multi-session") for number in range(each)])
+
+
+def group(question):
+    return "abstention" if question["abstention"] else question["type"]
+
+
+def test_the_same_seed_gives_the_same_questions_and_another_seed_others():
+    questions = file_of(each=20)
+    first = [question["id"] for question in choose(questions, 14, seed=1)]
+    assert first == [question["id"] for question in choose(questions, 14, seed=1)]
+    assert first != [question["id"] for question in choose(questions, 14, seed=2)]
+    assert len(set(first)) == 14
+
+
+def test_a_run_is_spread_across_the_types_and_the_abstention_questions():
+    questions = file_of()
+    assert sorted(group(question) for question in choose(questions, 7, seed=1)) == sorted([*TYPES, "abstention"])
+    groups = [group(question) for question in choose(questions, 10, seed=1)]
+    counts = {name: groups.count(name) for name in [*TYPES, "abstention"]}
+    assert sum(counts.values()) == 10 and max(counts.values()) - min(counts.values()) <= 1
+
+
+def test_a_group_that_runs_out_leaves_its_places_to_the_others():
+    questions = read([record("a"), record("b", "multi-session"), record("c", "multi-session")])
+    assert sorted(question["id"] for question in choose(questions, 3, seed=1)) == ["a", "b", "c"]
+
+
+def test_a_run_of_every_question_takes_each_once_and_one_more_raises():
+    questions = file_of()
+    assert sorted(question["id"] for question in choose(questions, 21, seed=3)) == sorted(q["id"] for q in questions)
+    with pytest.raises(ValueError, match="22"):
+        choose(questions, 22, seed=3)
+
+
+# Scoring
+
+
+def two_sessions(question_id, question_type="multi-session"):
+    """A question whose answer is in two sessions, at the second user turn of `s1` and the first of `s2`."""
+    sessions = {
+        "s1": [said("user", "Hello."), said("assistant", "Hi."), said("user", "I adopted a dog.", True)],
+        "s2": [said("user", "The dog is called Bolt.", True), said("assistant", "Good name.")],
+        "s3": [said("user", "What is a monad?"), said("assistant", "A monoid in a category.")],
+    }
+    return record(question_id, question_type, sessions, answers=("s1", "s2"))
+
+
+def test_a_note_is_evidence_by_its_session_and_by_its_turn():
+    questions = read([two_sessions("first"), two_sessions("second"), two_sessions("neither")])
+    delivered = {
+        # The evidence turn itself, in the first place.
+        "first": [note("s1", 2), note("s3", 1)],
+        # A note of an evidence session but of another turn, then the evidence turn of the other session.
+        "second": [note("s3", 1), note("s1", 1), note("s2", 1)],
+        "neither": [note("s3", 1)],
+    }
+    report = score(questions, delivered)
+    assert report["multi-session"] == report["all"]
+    assert report["all"] == {
+        "questions": 3,
+        "session": {
+            "recall_at_5": 2 / 3,
+            "mrr": (1 + 1 / 2) / 3,
+            "coverage_at_5": (1 / 2 + 2 / 2) / 3,
+            "missed": ["neither"],
+        },
+        "turn": {"questions": 3, "recall_at_5": 2 / 3, "mrr": (1 + 1 / 3) / 3, "missed": ["neither"]},
+        "failed": {},
+    }
+
+
+def test_a_digests_note_is_evidence_by_its_session_and_never_by_a_turn():
+    questions = read([two_sessions("q1")])
+    report = score(questions, {"q1": [note("s2")]})["all"]
+    assert report["session"]["recall_at_5"] == 1.0 and report["turn"]["recall_at_5"] == 0.0
+    assert (report["session"]["missed"], report["turn"]["missed"]) == ([], ["q1"])
+
+
+def test_a_note_after_the_delivered_count_is_not_counted():
+    assert search.RESULTS == 5
+    questions = read([two_sessions("q1")])
+    report = score(questions, {"q1": [note("s3", 1)] * 5 + [note("s1", 2)]})["all"]
+    assert report["session"] == {"recall_at_5": 0.0, "mrr": 0.0, "coverage_at_5": 0.0, "missed": ["q1"]}
+
+
+def test_the_turn_level_is_scored_over_the_questions_that_mark_a_turn():
+    unmarked = {"s1": [said("user", "I moved to Lisbon."), said("assistant", "Noted.")]}
+    questions = read([record("marked"), record("unmarked", sessions=unmarked)])
+    report = score(questions, {"marked": [note("s1", 1)], "unmarked": [note("s1", 1)]})["all"]
+    assert report["session"]["recall_at_5"] == 1.0
+    assert report["turn"] == {"questions": 1, "recall_at_5": 1.0, "mrr": 1.0, "missed": []}
+
+
+def test_each_type_asked_is_scored_on_its_own_and_one_not_asked_is_left_out():
+    questions = read([record("u1"), two_sessions("m1"), two_sessions("m2")])
+    report = score(questions, {"u1": [note("s1", 1)], "m1": [note("s3", 1)], "m2": [note("s2", 1)]})
+    assert set(report) == {"single-session-user", "multi-session", "all"}
+    assert report["single-session-user"]["session"]["recall_at_5"] == 1.0
+    assert report["multi-session"]["session"]["recall_at_5"] == 0.5
+    assert report["all"]["session"]["recall_at_5"] == 2 / 3
+
+
+def test_an_abstention_question_is_right_when_it_gets_no_note_and_is_left_out_of_recall():
+    questions = read([record("q1"), record("none_abs"), record("some_abs")])
+    report = score(questions, {"q1": [note("s1", 1)], "none_abs": [], "some_abs": [note("s1", 1)]})
+    assert report["abstention"] == {"questions": 2, "no_note": 0.5, "failed": {}}
+    assert report["all"]["questions"] == 1
+
+
+def test_a_recall_that_failed_is_a_miss_and_never_no_note_and_is_counted_with_its_code():
+    questions = read([record("q1"), record("q2"), record("q3"), record("down_abs"), record("none_abs")])
+    delivered = {
+        "q1": [note("s1", 1)],
+        "q2": "recall.timeout",
+        "q3": "embed.unavailable",
+        "down_abs": "recall.timeout",
+        "none_abs": [],
+    }
+    report = score(questions, delivered)
+    assert report["all"]["session"]["recall_at_5"] == 1 / 3 and report["all"]["session"]["missed"] == ["q2", "q3"]
+    assert report["all"]["turn"]["missed"] == ["q2", "q3"]
+    assert report["all"]["failed"] == {"recall.timeout": 1, "embed.unavailable": 1}
+    assert report["abstention"] == {"questions": 2, "no_note": 0.5, "failed": {"recall.timeout": 1}}
+
+
+def test_a_question_with_nothing_delivered_for_it_raises():
+    with pytest.raises(KeyError, match="q1"):
+        score(read([record("q1")]), {})
