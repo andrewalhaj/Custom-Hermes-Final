@@ -7,6 +7,7 @@ needs. `store` puts a written digest to the judge's gate and through the store f
 `at_session_end` is the whole of it for one session's end, which records what failed.
 """
 
+import datetime
 import functools
 import json
 import time
@@ -206,6 +207,7 @@ def store(
     project: str | None,
     machine_name: str,
     session_id: str,
+    written_at: datetime.datetime,
     url: str,
     at: judge.At,
     timeout: float,
@@ -214,13 +216,15 @@ def store(
 
     `text` is what `write` gave, and goes through `failures.redact` before it is sent or stored. The judge
     is asked `write_path.DIGEST_QUESTION` about the digest alone, with `judge.DEADLINE` for the request; a
-    digest has no support check, and is compared with no fact. `timeout` is the seconds for each request
+    digest has no support check, and is compared with no fact. `written_at` is when the digest was written,
+    by the store's clock, as `fact_store.attempt` takes it. `timeout` is the seconds for each request
     to the Ollama at `url`.
 
     Returns:
         {"stored": id}: the new row, or the current row that already holds the text, with "superseded": id
             beside it when it replaced the session's earlier digest.
         {"dropped": why}: nothing is stored, and it is not a failure: NOT_KEPT when the gate dropped it,
+            `fact_store.DIGEST_LATER` when the session's current digest was written after `written_at`,
             `fact_store.DIGEST_RACED` when another end of the session stored its digest first.
         {"error": code}: a failure `fact_store.attempt` answers for, recorded there. Nothing is stored.
     Records: digest.dropped (ok) with {"dropped": ...}; what `fact_store.attempt` records.
@@ -249,7 +253,7 @@ def store(
         )
         return {"dropped": NOT_KEPT}
     digest = store_queue.Waiting(body, "assistant_inferred", project, machine_name, session_id, store_queue.DIGEST)
-    return fact_store.attempt(conn, digest, url, at, timeout=timeout)
+    return fact_store.attempt(conn, digest, url, at, timeout=timeout, written_at=written_at)
 
 
 def at_session_end(
@@ -264,7 +268,8 @@ def at_session_end(
 
     A session is to have one when `is_long(messages)`, or when the store holds a current digest of it,
     though its transcript is short again after a compression. The store is opened first, and nothing is
-    sent anywhere when it cannot be. The transcript is built once, and one with no text is sent to no
+    sent anywhere when it cannot be. The digest's time of writing is the store's clock, read before the
+    transcript is built. The transcript is built once, and one with no text is sent to no
     model. A written digest goes through `store`, in the project of the session's workspace, with
     `fact_store.EXTRACT_EMBED_SECONDS` for each request to the Ollama. A digest the judge could not be
     asked about is not stored, and does not wait.
@@ -297,6 +302,9 @@ def at_session_end(
         if not session_id:
             raise ValueError("a digest needs the session it is of")
         record = functools.partial(failures.record, conn, source=machine_name, project=key, session_id=session_id)
+        # Read before the model is asked: of two ends of a session, the one that began later wrote later,
+        # whichever stores first.
+        written_at = fact_store.clock(conn)
         read = transcript(messages)
         written = ""
         if read.rows:
@@ -318,6 +326,7 @@ def at_session_end(
                     project=key,
                     machine_name=machine_name,
                     session_id=session_id,
+                    written_at=written_at,
                     url=url,
                     at=at,
                     timeout=fact_store.EXTRACT_EMBED_SECONDS,
