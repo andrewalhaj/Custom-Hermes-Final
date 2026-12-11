@@ -157,11 +157,11 @@ def models(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def ask(db, models, ollama, judge, tmp_path, monkeypatch):
-    """Replay a question on a host whose every outside service is stood in, and give what `replay` gives.
+def host(db, models, ollama, judge, tmp_path, monkeypatch):
+    """A host whose every outside service is stood in: the three settings a provider and a search read.
 
-    Hermes's own memory manager holds the provider, started in a primary session, in a workspace outside
-    any repository, so that what is stored and what is asked have no project.
+    The session's workspace is a directory outside any repository, so that what is stored and what is asked
+    have no project.
     """
     readers = {
         "read_settings": lambda: (AGENT, db["agent"]),
@@ -185,12 +185,24 @@ def ask(db, models, ollama, judge, tmp_path, monkeypatch):
         "has a dog": 0.4,
     }
     ollama.vectors = {CITY: point({0: 1}), DOG: point({1: 1}), DIGEST: point({2: 1}), ASKED: point({0: 1})}
-    manager = MemoryManager()
-    manager.add_provider(custom_build.CustomBuildProvider())
-    manager.initialize_all("eval", platform="cli")
-    yield lambda question: replay(question, manager, **readers)
-    manager.shutdown_all()
+    yield readers
     reset_session_cwd(token)
+
+
+def started(provider):
+    """Hermes's own memory manager with `provider` on it, started in a primary session."""
+    manager = MemoryManager()
+    manager.add_provider(provider)
+    manager.initialize_all("eval", platform="cli")
+    return manager
+
+
+@pytest.fixture
+def ask(host):
+    """Replay a question through the build's provider on that host, and give what `replay` gives."""
+    manager = started(custom_build.CustomBuildProvider())
+    yield lambda question: replay(question, manager, **host)
+    manager.shutdown_all()
 
 
 def chat(*told):
@@ -250,15 +262,65 @@ def test_a_long_sessions_digest_is_delivered_with_its_session_and_no_turn(db, as
     assert stored(db) == [(DIGEST, "long", None)]
 
 
-def test_only_a_messages_role_and_text_reach_the_models(ask, models):
-    told = [said("user", SAID_CITY, True), said("assistant", "Noted.", True)]
-    told += chat(*(f"Step {number}." for number in range(write_path.LONG_SESSION // 2)))
-    (question,) = read([record(sessions={"s1": told})])
-    ask(question)
-    reader, writer = models
-    assert reader.sent and writer.sent
-    for server in models:
-        assert "has_answer" not in json.dumps([body for _, body, _ in server.sent])
+class Handed(custom_build.CustomBuildProvider):
+    """The build's provider, keeping what Hermes hands it where it would act on it."""
+
+    def __init__(self):
+        super().__init__()
+        self.calls = []
+
+    def on_session_switch(self, new_session_id, *, reset=False, **kwargs):
+        self.calls.append(("switch", new_session_id, reset))
+
+    def on_turn_start(self, turn_number, message, **kwargs):
+        self.calls.append(("start", turn_number, message))
+
+    def sync_turn(self, user_content, assistant_content, *, session_id="", messages=None, **kwargs):
+        self.calls.append(("turn", user_content, assistant_content, session_id, messages))
+
+    def on_session_end(self, messages):
+        self.calls.append(("end", messages))
+
+
+def test_a_session_is_handed_over_turn_by_turn_as_hermes_hands_one_over(host):
+    first = [
+        said("assistant", "Welcome back."),
+        said("user", "Hello."),
+        said("assistant", "Hi."),
+        said("assistant", "What now?"),
+        said("user", SAID_CITY, True),
+        said("assistant", "Noted.", True),
+        said("user", "Bye."),
+    ]
+    (question,) = read([record(sessions={"s1": first, "s2": chat(SAID_DOG)})])
+    provider = Handed()
+    manager = started(provider)
+    try:
+        assert replay(question, manager, **host) == []
+    finally:
+        manager.shutdown_all()
+    # A message's role and text, and nothing else of the file's: no mark on the turn that holds the answer.
+    plain = [{"role": message["role"], "content": message["content"]} for message in first]
+    assert provider.calls == [
+        ("switch", "s1", True),
+        ("start", 1, "Hello."),
+        ("turn", "Hello.", "Hi.\nWhat now?", "s1", plain[:4]),
+        ("start", 2, SAID_CITY),
+        ("turn", SAID_CITY, "Noted.", "s1", plain[:6]),
+        ("start", 3, "Bye."),
+        ("turn", "Bye.", "", "s1", plain),
+        ("end", plain),
+        ("switch", "s2", True),
+        ("start", 1, SAID_DOG),
+        (
+            "turn",
+            SAID_DOG,
+            "Noted.",
+            "s2",
+            [{"role": "user", "content": SAID_DOG}, {"role": "assistant", "content": "Noted."}],
+        ),
+        ("end", [{"role": "user", "content": SAID_DOG}, {"role": "assistant", "content": "Noted."}]),
+    ]
 
 
 def test_a_search_that_finds_nothing_gives_an_empty_list(db, ask):
