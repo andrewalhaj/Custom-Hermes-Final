@@ -56,7 +56,7 @@ def replay(question, manager, *, read_settings, read_ollama_url, read_judge):
         search found nothing; or, as text, the code of the failure the search recorded.
     Raises: ValueError for a session's date that is not written as DATES, before anything is handed over,
         and TimeoutError for a turn not handed over in TURN_SECONDS, each naming the question; and what
-        `search.find` raises.
+        `search.find` and the read of the rows raise.
     """
     try:
         sessions = sorted(question["sessions"], key=lambda one: datetime.datetime.strptime(one["date"], DATES))
@@ -339,12 +339,19 @@ def test_a_search_that_fails_gives_its_code_and_never_an_empty_list(ask, ollama)
     assert score([question], {"q1": delivered})["all"]["failed"] == {"embed.unavailable": 1}
 
 
-def test_a_turn_not_handed_over_in_time_raises_with_the_questions_id(ask, models, monkeypatch):
+def test_a_turn_not_handed_over_in_time_raises_with_the_questions_id(host, models, monkeypatch):
     reader, _ = models
     reader.answer = "slow"
     monkeypatch.setattr(sys.modules[__name__], "TURN_SECONDS", 0.01)
-    with pytest.raises(TimeoutError, match="q1.*s1"):
-        ask(read([record(sessions={"s1": chat(SAID_CITY)})])[0])
+    manager = started(custom_build.CustomBuildProvider())
+    try:
+        with pytest.raises(TimeoutError, match="q1.*s1"):
+            replay(read([record(sessions={"s1": chat(SAID_CITY)})])[0], manager, **host)
+        # The turn is still with Hermes's worker, which gets a few seconds when the manager closes and no
+        # more: it is waited for here, so that it does not write to a store the case's end has dropped.
+        assert manager.flush_pending(timeout=30)
+    finally:
+        manager.shutdown_all()
 
 
 def test_a_date_that_cannot_be_read_raises_with_the_questions_id_before_anything_is_handed_over(ask, models):
