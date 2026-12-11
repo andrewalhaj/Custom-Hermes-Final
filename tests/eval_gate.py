@@ -398,7 +398,7 @@ def test_the_digests_question_on_made_up_digests():
         )
     print(
         f"lowest of those expected kept: {report['lowest_kept']}; highest of those expected dropped:"
-        f" {report['highest_dropped']}; kept from {round(1 - write_path.GATE_DROP_SCORE, 2)} up"
+        f" {report['highest_dropped']}; kept above {round(1 - write_path.GATE_DROP_SCORE, 2)}"
     )
     out = os.environ.get("EVAL_OUT")
     if out:
