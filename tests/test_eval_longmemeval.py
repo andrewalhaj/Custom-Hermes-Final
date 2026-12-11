@@ -311,7 +311,7 @@ def test_a_record_with_no_id_raises_and_says_which_record():
 
 
 def test_an_id_twice_raises():
-    with pytest.raises(ValueError, match="q1"):
+    with pytest.raises(ValueError, match="q1: the id of more than one record"):
         read([record("q1"), record("q2"), record("q1")])
 
 
@@ -394,6 +394,11 @@ def test_a_digests_note_is_evidence_by_its_session_and_never_by_a_turn():
     report = score(questions, {"q1": [note("s2")]})["all"]
     assert report["session"]["recall_at_5"] == 1.0 and report["turn"]["recall_at_5"] == 0.0
     assert (report["session"]["missed"], report["turn"]["missed"]) == ([], ["q1"])
+
+
+def test_an_evidence_session_named_twice_is_one_session_to_cover():
+    questions = read([record("q1", answers=("s1", "s1"))])
+    assert score(questions, {"q1": [note("s1", 1)]})["all"]["session"]["coverage_at_5"] == 1.0
 
 
 def test_a_note_after_the_delivered_count_is_not_counted():
