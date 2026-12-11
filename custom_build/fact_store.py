@@ -17,8 +17,9 @@ from . import embedding, failures, judge, store_queue, write_path
 # How much of a fact is embedded, from its start; all of it is stored. On an agent host with no GPU the
 # model takes about 3 seconds for 800 characters.
 EMBED_CHARS: Final = 4000
-# Seconds for a fact the extraction model proposed: it is stored after the reply is shown, where a slow
-# embedding holds up no turn.
+# Seconds for a fact the extraction model proposed, and for a session's digest. An extracted fact is stored
+# after the reply is shown, where a slow embedding holds up no turn. A digest is not always: at a
+# compression it is written inline, and the turn being compressed waits for each request this long.
 EXTRACT_EMBED_SECONDS: Final = 30.0
 # Why a session's digest was not stored when another end of the session stored one first.
 DIGEST_RACED: Final = "another digest of the session was stored at the same time"
@@ -295,6 +296,19 @@ def holder(conn: psycopg.Connection[TupleRow], body: str, key: str | None) -> st
         conn.execute(_HELD_IN_NO_PROJECT, (body,)) if key is None else conn.execute(_HELD_IN_PROJECT, (key, body))
     ).fetchone()
     return None if row is None else row[0]
+
+
+def has_digest(conn: psycopg.Connection[TupleRow], session_id: str | None) -> bool:
+    """Whether the store holds a current digest of the session.
+
+    Raises: what psycopg raises.
+    """
+    found = conn.execute(
+        "select 1 from memory.facts"
+        " where session_id = %s and kind = 'digest' and superseded_by is null and retired_at is null limit 1",
+        (session_id,),
+    ).fetchone()
+    return found is not None
 
 
 def fact_holder(conn: psycopg.Connection[TupleRow], body: str) -> str | None:

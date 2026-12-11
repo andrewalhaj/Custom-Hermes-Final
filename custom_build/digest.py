@@ -3,19 +3,21 @@
 `write` asks the model, through Hermes's auxiliary client as the build's own task, whose route follows
 the extraction task's unless a profile gives it an `auxiliary.custom_build_digest` block. `transcript` is
 what the model is given of a session, and `is_long` says whether a session has the messages a digest
-needs. `store` puts a written digest to the judge's gate and through the store function. Nothing here
-records a failure of the model's or the judge's: a caller does.
+needs. `store` puts a written digest to the judge's gate and through the store function, and
+`at_session_end` is the whole of it for one session's end, which records what failed.
 """
 
+import functools
 import json
-from collections.abc import Mapping
-from typing import ClassVar, Final, cast
+import time
+from collections.abc import Callable, Mapping
+from typing import ClassVar, Final, NamedTuple, cast
 
 import openai
 import psycopg
 from psycopg.rows import TupleRow
 
-from . import extraction, fact_store, failures, judge, store_queue, write_path
+from . import extraction, fact_store, failures, judge, project, store_queue, write_path
 
 TASK: Final = "custom_build_digest"
 DISPLAY_NAME: Final = "Custom build: session digest"
@@ -37,6 +39,8 @@ PROMPT: Final = (
 
 # Why a digest was not stored when the judge's gate dropped it.
 NOT_KEPT: Final = "the judge did not keep it"
+# What became of a digest the judge could not be asked about, after the judge's own code.
+NOT_STORED: Final = "the digest was not stored"
 
 
 class Failed(Exception):
@@ -79,7 +83,19 @@ def _bounded(text: str) -> str:
     return text[: write_path.MESSAGE_HEAD] + note + text[-write_path.MESSAGE_TAIL :]
 
 
-def transcript(messages: list[dict[str, object]] | None) -> list[dict[str, str]]:
+class Transcript(NamedTuple):
+    """What the model is given of a session.
+
+    Attributes:
+        rows: its messages, each a `role` and its `content`, the oldest first.
+        bounded: how many of them are sent as their start and their end.
+    """
+
+    rows: list[dict[str, str]]
+    bounded: int
+
+
+def transcript(messages: list[dict[str, object]] | None) -> Transcript:
     """A session as the digest model is to read it: each message's role and text, the oldest first.
 
     Each text goes through `failures.redact` first, and a character no request can carry, half of a
@@ -92,6 +108,7 @@ def transcript(messages: list[dict[str, object]] | None) -> list[dict[str, str]]
     Raises: ImportError when Hermes's redactor cannot be imported.
     """
     kept: list[dict[str, str]] = []
+    bounded = 0
     room = MAX_CHARS
     for row in reversed(_spoken(messages)):
         role = row.get("role")
@@ -103,22 +120,26 @@ def transcript(messages: list[dict[str, object]] | None) -> list[dict[str, str]]
         # Looked at before it is bounded: the note a bounded message carries is text of its own.
         if not text.strip():
             continue
+        over = len(text) > write_path.MESSAGE_CHARS
         text = _bounded(text)
         if len(text) > room:
             if not kept:
                 kept.append({"role": role if isinstance(role, str) else "", "content": text[:room]})
+                bounded += over
             break
         room -= len(text)
         kept.append({"role": role if isinstance(role, str) else "", "content": text})
+        bounded += over
     kept.reverse()
-    return kept
+    return Transcript(kept, bounded)
 
 
-def write(messages: list[dict[str, object]] | None) -> str:
+def write(rows: list[dict[str, str]]) -> str:
     """The digest the model writes of one session: its summary, then the work it left open.
 
-    The model is sent `transcript(messages)`. One call to Hermes's auxiliary client, as the task TASK, with
-    the time its configuration gives.
+    The model is sent `rows`, a session's transcript as `transcript` gives it, and nothing here redacts or
+    bounds them. One call to Hermes's auxiliary client, as the task TASK, with the time its configuration
+    gives.
 
     Returns: the summary, then a blank line, "Open items:" and one line for each, every text through
         `extraction.storable`. The summary alone when the model names nothing left open. An object inside a
@@ -130,10 +151,9 @@ def write(messages: list[dict[str, object]] | None) -> str:
             Hermes answered from another provider at all, whose answer is discarded; or the answer is not
             a JSON object with a summary that says something and a list of open items that each do.
         The message of either holds nothing that was sent and nothing the provider answered.
-        ImportError when Hermes's redactor cannot be imported, before anything is sent.
     """
     # Not escaped to ASCII: MAX_CHARS counts the text's characters, and an escaped letter is six of them.
-    read = json.dumps(transcript(messages), ensure_ascii=False)
+    read = json.dumps(rows, ensure_ascii=False)
     sent = [{"role": "system", "content": PROMPT}, {"role": "user", "content": read}]
     route: dict[str, str] = {}
     response: object = None
@@ -230,3 +250,101 @@ def store(
         return {"dropped": NOT_KEPT}
     digest = store_queue.Waiting(body, "assistant_inferred", project, machine_name, session_id, store_queue.DIGEST)
     return fact_store.attempt(conn, digest, url, at, timeout=timeout)
+
+
+def at_session_end(
+    messages: list[dict[str, object]] | None,
+    *,
+    session_id: str | None,
+    read_settings: failures.ReadSettings,
+    read_ollama_url: Callable[[], str],
+    read_judge: Callable[[], judge.At],
+) -> None:
+    """Write the digest of a session that is to have one, and store it when the judge keeps it.
+
+    A session is to have one when `is_long(messages)`, or when the store holds a current digest of it,
+    though its transcript is short again after a compression. The store is opened first, and nothing is
+    sent anywhere when it cannot be. The transcript is built once, and one with no text is sent to no
+    model. A written digest goes through `store`, in the project of the session's workspace, with
+    `fact_store.EXTRACT_EMBED_SECONDS` for each request to the Ollama. A digest the judge could not be
+    asked about is not stored, and does not wait.
+
+    Records: digest.refused or digest.error (failed) when the model fails; judge.timeout or judge.error
+        (failed), then store.gate_error (failed) with that code and NOT_STORED as its reason, when the judge
+        is down; judge.error, then store.gate_error (failed), when it refuses the request as over its
+        context; what `store` records; and last, for an end that built a transcript, digest.session (ok, or
+        empty when the transcript has no text), whose detail holds counts and sizes only: messages (the
+        session's, system prompts not counted), sent, bounded, chars (of the transcript), digest_chars (0
+        when the model wrote none) and seconds. An end that crashes records none, and no event carries a
+        turn. Also what `failures.connect` records.
+    Raises: settings.Unusable; what `project.current` raises; ValueError for a session that is to have a
+        digest and names none, before anything is sent; what psycopg raises for the lookup of the session's
+        digest; what `store` raises, but for the judge's three; ImportError when Hermes's redactor cannot be
+        imported.
+    """
+    started = time.monotonic()
+    machine_name, database_url = read_settings()
+    url = read_ollama_url()
+    at = read_judge()
+    key = project.current()
+    opened = failures.connect(machine_name, database_url)
+    if opened[0] is None:
+        return
+    conn = opened[0]
+    try:
+        if not is_long(messages) and not fact_store.has_digest(conn, session_id):
+            return
+        if not session_id:
+            raise ValueError("a digest needs the session it is of")
+        record = functools.partial(failures.record, conn, source=machine_name, project=key, session_id=session_id)
+        read = transcript(messages)
+        written = ""
+        if read.rows:
+            model_failed = ""
+            try:
+                written = write(read.rows)
+            except Refused:
+                model_failed = "digest.refused"
+            except Failed:
+                model_failed = "digest.error"
+            if model_failed:
+                record(model_failed, "failed")
+        if written:
+            down = ""
+            try:
+                store(
+                    conn,
+                    written,
+                    project=key,
+                    machine_name=machine_name,
+                    session_id=session_id,
+                    url=url,
+                    at=at,
+                    timeout=fact_store.EXTRACT_EMBED_SECONDS,
+                )
+            except judge.Refused:
+                record("judge.error", "failed", reason="the judge refused the request as over its context")
+                record("store.gate_error", "failed", reason="the judge refused the request; the digest is dropped")
+            except judge.Timeout:
+                down = "judge.timeout"
+            except judge.Failed:
+                down = "judge.error"
+            if down:
+                # The judge's own code first, as for a fact: the daily report counts a judge that is down
+                # under it, whatever was being written.
+                record(down, "failed")
+                record("store.gate_error", "failed", reason=f"{down}; {NOT_STORED}")
+        record(
+            "digest.session",
+            "ok" if read.rows else "empty",
+            detail={
+                "messages": len(_spoken(messages)),
+                "sent": len(read.rows),
+                "bounded": read.bounded,
+                "chars": sum(len(row["content"]) for row in read.rows),
+                "digest_chars": len(written),
+                "seconds": round(time.monotonic() - started, 2),
+            },
+        )
+    finally:
+        conn.close()
