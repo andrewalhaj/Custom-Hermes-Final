@@ -114,11 +114,12 @@ def trace(question, delivered, *, read_settings, read_ollama_url, read_judge):
     """What the store says of one question's replay: its failures, and the stage a miss was lost at.
 
     `delivered` is what `replay` gave for `question`, so at most `search.RESULTS` notes. The store holds
-    that replay and nothing else, and is read as the machine's login. A question is missed when it is
-    answerable and none of its notes is from an evidence session. For a miss with a current row, recall's
-    pool is read again through `search.facts` with the question's own vector, and for a row in it the
-    judge is asked once more about that pool, unless the store records that the search's rerank fell
-    back; its answer can differ slightly from the one the rerank got.
+    that replay and nothing else, and is read as the machine's login, in the workspace the replay ran
+    in, which the caller has left set. A question is missed when it is answerable and none of its notes
+    is from an evidence session. For a miss with a current row, recall's pool is read again through
+    `search.facts` with the question's own vector, and for a row in it the judge is asked once more
+    about that pool, unless the store records that the search's rerank fell back; its answer can differ
+    slightly from the one the rerank got.
 
     Returns: `failed`, how many events were recorded as failed outside the session the question was
         asked in, by code; `extraction`, the counts COUNTED of the evidence sessions' `extract.turn`
@@ -130,7 +131,7 @@ def trace(question, delivered, *, read_settings, read_ollama_url, read_judge):
         not_kept         no row was ever stored, though facts were proposed; `extraction` says why
         replaced         rows were stored and none is current
         not_in_pool      a row is current and none is in recall's pool
-        rerank_fallback  a row is in the pool, and the ask kept the fused order with the judge not asked
+        rerank_fallback  a row is in the pool, and the ask kept the fused order, its rerank having fallen back
         under_floor      a row is in the pool, and the judge scores each under the rerank's floor
         outranked        a row is in the pool and scores at the floor or over it
     Raises: RuntimeError, naming the question, when a delivered note is not from a row of the pool read
