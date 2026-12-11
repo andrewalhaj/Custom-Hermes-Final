@@ -11,6 +11,7 @@ The run itself needs the data file and real models and is not here. What is here
 on made-up records, so that the reading and the scoring stay right.
 """
 
+import itertools
 import random
 
 import pytest
@@ -47,7 +48,9 @@ def read(records):
     session's user turns, a reply belonging to the user turn before it. A question whose id ends in `_abs`
     asks about something its history never held.
 
-    Raises: ValueError, naming the question, for a record that is not whole.
+    Raises: ValueError, naming the question, for a record with a field missing, haystack lists of different
+        lengths, an evidence session that is not in the haystack, no evidence session for an answerable
+        question, a type that is not one of the six, or the id of another record.
     """
     questions, seen = [], set()
     for number, record in enumerate(records, 1):
@@ -111,22 +114,18 @@ def choose(questions, count, *, seed):
     The groups are taken from in turn, each in an order the seed decides, so that their shares of a run
     differ by at most one question until a group runs out.
 
-    Raises: ValueError when there are fewer than `count` questions.
+    Raises: ValueError when the groups hold fewer than `count` questions.
     """
-    if count > len(questions):
-        raise ValueError(f"{count} questions asked for, of {len(questions)}")
     order = random.Random(seed)
     groups = []
     for name in (*TYPES, ABSTENTION):
         members = [question for question in questions if group(question) == name]
         order.shuffle(members)
         groups.append(members)
-    chosen = []
-    while len(chosen) < count:
-        for members in groups:
-            if members and len(chosen) < count:
-                chosen.append(members.pop())
-    return chosen
+    in_turn = [question for taken in itertools.zip_longest(*groups) for question in taken if question is not None]
+    if count > len(in_turn):
+        raise ValueError(f"{count} questions asked for, of {len(in_turn)}")
+    return in_turn[:count]
 
 
 def score(questions, delivered):
@@ -154,13 +153,15 @@ def score(questions, delivered):
     if abstaining := [question for question in questions if question["abstention"]]:
         report[ABSTENTION] = {
             "questions": len(abstaining),
-            "no_note": sum(delivered[question["id"]] == [] for question in abstaining) / len(abstaining),
+            # A failure's code is never empty, so nothing delivered is the one thing that reads as false.
+            "no_note": sum(not delivered[question["id"]] for question in abstaining) / len(abstaining),
             "failed": _failed(abstaining, delivered),
         }
     return report
 
 
 def _recall(asked, delivered):
+    """Recall over the answerable questions `asked`, at both levels, as `score` gives it for a type."""
     top = {
         question["id"]: []
         if isinstance(delivered[question["id"]], str)
@@ -201,6 +202,7 @@ def _level(asked, top, evidence, where):
 
 
 def _failed(asked, delivered):
+    """How many of `asked` had a recall that failed, by the code it reported."""
     codes = [delivered[question["id"]] for question in asked if isinstance(delivered[question["id"]], str)]
     return {code: codes.count(code) for code in dict.fromkeys(codes)}
 
