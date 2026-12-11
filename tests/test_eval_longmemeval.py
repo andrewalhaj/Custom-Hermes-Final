@@ -246,6 +246,12 @@ def test_the_turn_level_is_scored_over_the_questions_that_mark_a_turn():
     assert report["turn"] == {"questions": 1, "recall_at_5": 1.0, "mrr": 1.0, "missed": []}
 
 
+def test_a_group_in_which_no_question_marks_a_turn_has_no_turn_numbers():
+    unmarked = {"s1": [said("user", "I moved to Lisbon."), said("assistant", "Noted.")]}
+    report = score(read([record("q1", sessions=unmarked)]), {"q1": [note("s1", 1)]})["all"]
+    assert report["turn"] == {"questions": 0} and report["session"]["recall_at_5"] == 1.0
+
+
 def test_each_type_asked_is_scored_on_its_own_and_one_not_asked_is_left_out():
     questions = read([record("u1"), two_sessions("m1"), two_sessions("m2")])
     report = score(questions, {"u1": [note("s1", 1)], "m1": [note("s3", 1)], "m2": [note("s2", 1)]})
