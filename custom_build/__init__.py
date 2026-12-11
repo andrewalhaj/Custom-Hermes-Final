@@ -53,8 +53,9 @@ class CustomBuildProvider(MemoryProvider):
     """The memory provider Hermes selects with `memory.provider`.
 
     It recalls by meaning and by words before each turn, offers two tools, `store_fact` and `search_memory`,
-    keeps the turn Hermes starts, mirrors the writes Hermes reports to built-in memory, and hands each
-    finished turn of a primary session to extraction. Every method not defined here is Hermes's default.
+    keeps the turn Hermes starts, mirrors the writes Hermes reports to built-in memory, hands each
+    finished turn of a primary session to extraction, and writes a primary session's digest at its end.
+    Every method not defined here is Hermes's default.
     Each method Hermes calls goes through the boundary wrapper, so an unexpected exception is recorded as
     `unhandled`; `prefetch()` then returns RECALL_CRASHED, and any other method raises it again.
     """
@@ -156,6 +157,25 @@ class CustomBuildProvider(MemoryProvider):
             messages,
             session_id=session_id or self._session_id,
             turn=self._turn_of(user_content),
+            read_settings=_read_settings,
+            read_ollama_url=_read_ollama_url,
+            read_judge=_read_judge,
+        )
+
+    @failures.boundary(_read_settings)
+    def on_session_end(self, messages: list[dict[str, object]]) -> None:
+        """Write a primary session's digest at its end, as `digest.at_session_end` does.
+
+        Nothing happens in any other session. Hermes names no session with the call, at a compression or
+        an idle agent's eviction either, where the session goes on: it is the one last named.
+
+        Raises: what `digest.at_session_end` raises.
+        """
+        if not self._primary:
+            return
+        digest.at_session_end(
+            messages,
+            session_id=self._session_id,
             read_settings=_read_settings,
             read_ollama_url=_read_ollama_url,
             read_judge=_read_judge,
