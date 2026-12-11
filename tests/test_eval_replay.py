@@ -12,6 +12,7 @@ the first two reached through Hermes v0.23.1's real auxiliary client, and the st
 Postgres of the store tests.
 """
 
+import datetime
 import json
 import os
 import sys
@@ -27,7 +28,81 @@ from test_eval_longmemeval import note, read, record, said, score
 from test_extraction import Model
 
 import custom_build
-from custom_build import digest, extraction, write_path
+from custom_build import digest, extraction, search, write_path
+
+# How the data file writes a session's date, as in "2023/05/20 (Sat) 02:21".
+DATES = "%Y/%m/%d (%a) %H:%M"
+# Seconds the replay waits for a turn Hermes hands over on its background worker: the extraction model's
+# call, then for each fact it proposes the judge and three requests to the Ollama.
+TURN_SECONDS = 600.0
+# The session the question is asked in, which is none of the history's.
+ASKING = "asking"
+
+
+def replay(question, manager, *, read_settings, read_ollama_url, read_judge):
+    """Put one question's history through the provider, ask the question, and say where each note came from.
+
+    `question` is one of `test_eval_longmemeval.read`'s. `manager` is Hermes's memory manager with the
+    provider started in a primary session, whose workspace the caller has set. The sessions go in the
+    order of their dates: for each, a switch to it with the turns counted again from 1, each user
+    message as a turn that is started and then handed over with its reply and the session's messages so
+    far, each handing over waited for, and the session's end. Only a message's role and text are
+    handed over. The question is then asked through `search.find`, the search `prefetch()` uses, which
+    names each result's row; the 6 seconds `prefetch()` itself waits are not replayed. A failure inside the
+    provider is recorded by the provider and not raised here, as on a host.
+
+    Returns: what `test_eval_longmemeval.score` takes for the question: the notes delivered, best first,
+        each as the `session` and the `turn` its row records, a digest's turn being None, and `[]` when the
+        search found nothing; or, as text, the code of the failure the search recorded.
+    Raises: ValueError for a session's date that is not written as DATES, before anything is handed over,
+        and TimeoutError for a turn not handed over in TURN_SECONDS, each naming the question; and what
+        `search.find` raises.
+    """
+    try:
+        sessions = sorted(question["sessions"], key=lambda one: datetime.datetime.strptime(one["date"], DATES))
+    except ValueError as unread:
+        raise ValueError(f"{question['id']}: a session's date is not written as {DATES!r}") from unread
+    for session in sessions:
+        manager.on_session_switch(session["id"], reset=True)
+        messages = [{"role": message["role"], "content": message["content"]} for message in session["messages"]]
+        turn = 0
+        for place, message in enumerate(messages):
+            if message["role"] != "user":
+                continue
+            turn += 1
+            # The turn ends where the user speaks next, and what the assistant said until then is its reply.
+            ends = next((later for later in range(place + 1, len(messages)) if messages[later]["role"] == "user"), None)
+            reply = "\n".join(
+                spoken["content"] for spoken in messages[place + 1 : ends] if spoken["role"] == "assistant"
+            )
+            manager.on_turn_start(turn, message["content"])
+            manager.sync_all(message["content"], reply, session_id=session["id"], messages=messages[:ends])
+            if not manager.flush_pending(timeout=TURN_SECONDS):
+                raise TimeoutError(
+                    f"{question['id']}: turn {turn} of session {session['id']} was not handed over"
+                    f" in {TURN_SECONDS} seconds"
+                )
+        manager.on_session_end(messages)
+    found = search.find(
+        question["question"],
+        session_id=ASKING,
+        read_settings=read_settings,
+        read_ollama_url=read_ollama_url,
+        read_judge=read_judge,
+    )
+    if isinstance(found, str):
+        return found
+    _, database_url = read_settings()
+    with psycopg.connect(database_url, autocommit=True) as conn:
+        rows = {
+            row: {"session": its_session, "turn": its_turn}
+            for row, its_session, its_turn in conn.execute(
+                "select id::text, session_id, source_turn from memory.facts where id = any(%s::uuid[])",
+                ([fact["id"] for fact in found],),
+            )
+        }
+    return [rows[fact["id"]] for fact in found]
+
 
 # What a user says in a made-up session, and the fact the stand-in extraction model reads out of it.
 SAID_CITY, CITY = "I moved to Lisbon last month.", "The user lives in Lisbon."
