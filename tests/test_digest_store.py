@@ -38,14 +38,14 @@ def host(db, tmp_path, monkeypatch):
     return db
 
 
-def keep(db, ollama, judge, text=WRITTEN, *, session_id="s1", project=None):
+def keep(db, ollama, judge, text=WRITTEN, *, session_id="s1", project=None, machine_name=AGENT):
     """Put `text` through the gate and the store as the machine's login, as a session's end is to."""
     with psycopg.connect(db["agent"], autocommit=True) as conn:
         return digest.store(
             conn,
             text,
             project=project,
-            machine_name=AGENT,
+            machine_name=machine_name,
             session_id=session_id,
             turn=7,
             url=ollama.url,
@@ -183,6 +183,27 @@ def test_a_store_that_holds_another_builds_vectors_refuses_the_digest(host, olla
         )
     assert keep(host, ollama, judge) == {"error": "embed.model_mismatch"}
     assert [body for body, *_ in rows(host)] == ["An older fact."]
+
+
+def test_a_digest_the_store_refuses_to_write_is_recorded_as_db_query(host, ollama, judge, caplog):
+    # The store takes a row only under the login's own name, so a machine named otherwise is refused.
+    assert keep(host, ollama, judge, machine_name="host-b") == {"error": "db.query"}
+    assert rows(host) == [] and "Staging was moved" not in caplog.text
+
+
+def test_a_store_that_goes_away_once_the_vector_is_made_is_recorded_as_db_unreachable(
+    host, ollama, judge, monkeypatch, caplog
+):
+    for_store = embedding.for_store
+
+    def then_gone(conn, url, text, *, timeout):
+        made = for_store(conn, url, text, timeout=timeout)
+        conn.close()
+        return made
+
+    monkeypatch.setattr(embedding, "for_store", then_gone)
+    assert keep(host, ollama, judge) == {"error": "db.unreachable"}
+    assert rows(host) == [] and '"code": "db.unreachable"' in caplog.text
 
 
 # Two ends of one session at the same moment
