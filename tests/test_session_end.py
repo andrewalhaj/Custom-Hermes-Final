@@ -14,6 +14,7 @@ import pathlib
 import subprocess
 import sys
 import threading
+import time
 
 import psycopg
 import pytest
@@ -648,6 +649,48 @@ def test_a_transcript_whose_process_was_killed_is_written_at_the_next_primary_st
         "chars": sum(len(row["content"]) for row in session()[1:]),
         "digest_chars": len(DIGEST),
     }
+
+
+# A session's end in a process of its own, with the store and the workspace it is given: the transcript goes
+# to the digest model the Hermes home routes to, and nothing else is reached before that call returns.
+ENDS_A_SESSION = """
+import json, os, sys
+from agent.redact import register_redaction_patterns
+from agent.runtime_cwd import set_session_cwd
+import custom_build
+from custom_build import judge
+register_redaction_patterns(custom_build.REDACTION_PATTERNS, source="plugin:custom_build")
+custom_build._read_settings = lambda: (sys.argv[1], os.environ["ENDS_A_SESSION_STORE"])
+custom_build._read_ollama_url = lambda: "http://127.0.0.1:1"
+custom_build._read_judge = lambda: judge.At("http://127.0.0.1:1", "stand-in", "not-a-key")
+set_session_cwd(sys.argv[2])
+provider = custom_build.CustomBuildProvider()
+provider.initialize("s1")
+provider.on_session_end(json.loads(sys.argv[3]))
+"""
+
+
+def test_a_process_killed_while_its_sessions_end_asks_the_model_has_its_digest_written_at_the_next_start(
+    host, model, tmp_path
+):
+    # Nothing is planted: a real process runs a real session's end, and is killed in the middle of it.
+    model.answer = "slow"
+    ending = subprocess.Popen(
+        [sys.executable, "-c", ENDS_A_SESSION, AGENT, str(tmp_path / "plain"), json.dumps(session())],
+        env={**os.environ, "ENDS_A_SESSION_STORE": host["agent"]},
+        cwd=pathlib.Path(__file__).resolve().parent.parent,
+    )
+    deadline = time.monotonic() + 60
+    while not model.sent and ending.poll() is None and time.monotonic() < deadline:
+        time.sleep(0.02)
+    ending.kill()
+    ending.wait()
+    assert len(model.sent) == 1 and len(pending()) == 1 and rows(host) == []
+    # The stand-in is still answering the killed process's request, and takes one at a time.
+    time.sleep(3)
+    model.answer = "chat"
+    started()
+    assert rows(host) == [(DIGEST, "digest", "digest", "assistant_inferred", None, "s1", None)] and pending() == []
 
 
 def test_a_transcript_whose_owners_file_is_gone_is_written(host, model):
