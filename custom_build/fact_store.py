@@ -1,7 +1,7 @@
 """The one store function: every fact that is stored goes through `attempt`, whoever proposed it.
 
 `retry_queued` puts the facts that wait in `store_queue` through it again, and `holder` says which
-current fact holds a text. A failure `attempt` expects is recorded under its code and answered as
+current row holds a text. A failure `attempt` expects is recorded under its code and answered as
 `{"error": code}`, never as a stored fact. An error no function here names is not caught, and reaches
 the boundary wrapper.
 """
@@ -160,6 +160,8 @@ limit 1
 """
 _HELD_IN_PROJECT: Final = _HELD.format(project="project = %s")
 _HELD_IN_NO_PROJECT: Final = _HELD.format(project="project is null")
+# The same with no project, over single facts alone: a session's digest that holds the text is not found.
+_FACT_HELD_IN_NO_PROJECT: Final = _HELD.format(project="project is null and kind = 'fact'")
 # One statement: the fact that holds the text is marked, when it is a current extracted one, as superseded
 # by a row that the same statement then writes. The store has one current fact of a text, so the new row
 # cannot be written while the old one is current, and the old one cannot point at a row that is not
@@ -251,15 +253,27 @@ def _store(
 
 
 def holder(conn: psycopg.Connection[TupleRow], body: str, key: str | None) -> str | None:
-    """The id of the oldest current fact of exactly `key`'s project that holds `body`'s text, or None.
+    """The id of the oldest current row of exactly `key`'s project that holds `body`'s text, or None.
 
-    Case and spacing aside.
+    Case and spacing aside. A session's digest counts as a row, as it does to the store's index over one
+    project's current texts: a lookup that left it out would say no row holds a text the store then refuses.
 
     Raises: what psycopg raises.
     """
     row = (
         conn.execute(_HELD_IN_NO_PROJECT, (body,)) if key is None else conn.execute(_HELD_IN_PROJECT, (key, body))
     ).fetchone()
+    return None if row is None else row[0]
+
+
+def fact_holder(conn: psycopg.Connection[TupleRow], body: str) -> str | None:
+    """The id of the current single fact with no project that holds `body`'s text, or None.
+
+    Case and spacing aside. A session's digest that holds the text is not found.
+
+    Raises: what psycopg raises.
+    """
+    row = conn.execute(_FACT_HELD_IN_NO_PROJECT, (body,)).fetchone()
     return None if row is None else row[0]
 
 
@@ -294,9 +308,11 @@ def _write(
     old = replaces
     if old is None:
         # The nearest fact's origin is read in the statement that finds it, so no other write comes between.
+        # Over single facts alone: a session's digest is never compared with a fact, and one that is nearer
+        # than every fact must not hide the fact this one replaces.
         nearest = conn.execute(
             "select n.id::text, n.body, n.similarity, f.origin"
-            " from memory.nearest_current_fact(%s, %s) n join memory.facts f on f.id = n.id",
+            " from memory.nearest_current_fact_not_digest(%s, %s) n join memory.facts f on f.id = n.id",
             (vector, fact.project),
         ).fetchone()
         if nearest is not None:
@@ -375,5 +391,5 @@ def _replaced(old: str, old_body: str, similarity: float, body: str, at: judge.A
 
 
 def _nearest(row: TupleRow) -> tuple[str, str, float, str]:
-    """A row of `memory.nearest_current_fact` as its id, text and similarity, with the origin read beside them."""
+    """A row of `memory.nearest_current_fact_not_digest` as its id, text and similarity, with the origin beside them."""
     return row[0], row[1], row[2], row[3]

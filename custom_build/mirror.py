@@ -58,7 +58,8 @@ def mirror(
     try:
         replaces = None
         if action == "replace" and previous:
-            replaces = fact_store.holder(conn, failures.redact(previous).strip(), None)
+            # A single fact, never a session's digest: an entry of built-in memory was mirrored as a fact.
+            replaces = fact_store.fact_holder(conn, failures.redact(previous).strip())
         fact = store_queue.Waiting(
             body, "user_stated", None, machine_name, session_id, store_queue.EXPLICIT, source_turn=turn
         )
@@ -68,10 +69,10 @@ def mirror(
 
 
 # One statement, so that no other write comes between finding the fact and retiring it. The store holds
-# at most one current fact of a text with no project.
+# at most one current row of a text with no project; a session's digest that holds it is left as it is.
 _RETIRE: Final = r"""
 update memory.facts set retired_at = now(), retired_reason = %s
-where superseded_by is null and retired_at is null and project is null
+where superseded_by is null and retired_at is null and project is null and kind = 'fact'
   and body_hash = md5(lower(btrim(regexp_replace(%s, '\s+', ' ', 'g'))))
 """
 
