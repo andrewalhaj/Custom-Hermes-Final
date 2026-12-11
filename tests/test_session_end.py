@@ -449,6 +449,17 @@ def test_a_judge_still_down_leaves_the_digest_waiting_and_ends_the_pass(waits, j
     assert rows(waits) == []
 
 
+def test_the_digest_tried_least_is_asked_about_first(waits, judge):
+    ((row, _, _),) = queue.waiting_digests()
+    queue.digest_again(row)
+    queue.digest_again(row)
+    queue.add_digest(queue.WaitingDigest("Another session's record.", None, AGENT, "s9", READ.isoformat()))
+    judge.answer = "error"
+    start()
+    ((_, asked, _),) = judge.sent
+    assert asked["state"] == {"digest": "Another session's record."}
+
+
 def test_a_request_the_judge_refuses_at_a_start_drops_the_digest_and_the_pass_goes_on(waits, judge):
     queue.add_digest(queue.WaitingDigest("Another session's record.", None, AGENT, "s9", READ.isoformat()))
     judge.answer = "too big"
