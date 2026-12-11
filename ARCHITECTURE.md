@@ -215,7 +215,7 @@ These are configuration values. Change one through an issue, with eval-set numbe
 | Minimum fact length | 10 characters |
 | Supersede without the judge | Cosine similarity 0.92 or higher, short texts only |
 | Ask the judge | Cosine similarity from 0.80 up to 0.92, or 0.92 and higher for long texts. The judge returns two probabilities, "same subject" and "the new fact supersedes the old"; both must be 0.75 or higher. |
-| Judge gate | Drops at a drop score of 0.70 or higher: 1 minus the judge's probability that the fact is worth keeping (#152) |
+| Judge gate | Drops at a drop score of 0.70 or higher: 1 minus the judge's probability that the fact is worth keeping (#152). A digest is asked about with a question of its own, with the digest alone as the judge's state, and is dropped at the same score: the fact's question asks for something lasting and counts a step in progress against a text, which is what the record of one session is. The wording is in `write_path.toml` (this repository's #295). |
 | Support check (extracted facts) | Kept only when the judge's probability that one part of its source turn states it is 0.75 or higher. A part is the user's message or a tool result, cut into pieces of 30,000 characters, each piece in a request of its own (#251, measured against the judge's limits; this repository's #253). Starting values; the eval set confirms or changes them. |
 | Results per message | 5; 8 on a question about past work; 3 for the action query |
 | Digests per message | At most 1 among the search's notes; the rest are facts. A question about open work also carries open items from up to 3 digests, each item a note of its own (3.5 point 4). A starting value (decided on #158); the eval set confirms or changes it. |
