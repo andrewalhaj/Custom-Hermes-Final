@@ -12,20 +12,13 @@ import math
 
 import psycopg
 import pytest
-from conftest import AGENT, MIGRATIONS
+from conftest import AGENT
 from psycopg import sql
 
 BUILD = "a-model@sha256:" + "0" * 64
 STAGING = "The staging database runs Postgres 17."
 SEARCH = "(%s, 'postgres', null, 15, 20)"
-NEAREST = "select id::text, body, similarity from memory.nearest_current_fact(%s, %s)"
-NEAREST_NOT_DIGEST = "select id::text, body, similarity from memory.nearest_current_fact_not_digest(%s, %s)"
-
-
-@pytest.fixture(params=[NEAREST, NEAREST_NOT_DIGEST], ids=["any row", "not a digest"])
-def nearest(request):
-    """Each nearest-fact lookup in turn: the second is the first with one more condition, and keeps the rest."""
-    return request.param
+NEAREST = "select id::text, body, similarity from memory.nearest_current_fact_not_digest(%s, %s)"
 
 
 def at(angle):
@@ -154,7 +147,7 @@ def test_the_store_has_these_functions_and_indexes_and_none_of_those_over_live_f
                 "select indexname from pg_indexes where schemaname = 'memory' and tablename = 'facts' order by indexname"
             )
         ]
-    assert functions == ["nearest_current_fact", "nearest_current_fact_not_digest", "search_current_facts"]
+    assert functions == ["nearest_current_fact_not_digest", "search_current_facts"]
     assert indexes == [
         "facts_current_body_hash",
         "facts_current_embedding_idx",
@@ -167,7 +160,7 @@ def test_the_store_has_these_functions_and_indexes_and_none_of_those_over_live_f
 # The one nearest fact, for the write path
 
 
-def test_the_nearest_fact_is_the_nearest_live_one_of_exactly_the_project_asked_for(db, nearest):
+def test_the_nearest_fact_is_the_nearest_live_one_of_exactly_the_project_asked_for(db):
     with psycopg.connect(db["agent"], autocommit=True) as conn:
         keep(conn, "Nearer, and another project's.", project="another-project", angle=0.01)
         keep(conn, "Nearer, and no project's.", angle=0.02)
@@ -176,22 +169,22 @@ def test_the_nearest_fact_is_the_nearest_live_one_of_exactly_the_project_asked_f
         keep(conn, "Further, in this project.", project="this-project", angle=0.5)
         keep(conn, "No vector, in this project.", project="this-project")
         conn.execute("update memory.facts set superseded_by = %s where id = %s", (mine, replaced))
-        ((found_id, body, similarity),) = conn.execute(nearest, (at(0), "this-project")).fetchall()
+        ((found_id, body, similarity),) = conn.execute(NEAREST, (at(0), "this-project")).fetchall()
         assert (found_id, body) == (mine, "The nearest live fact of this project.")
         assert similarity == pytest.approx(math.cos(0.2), abs=1e-3)
         # A fact with no project is compared with the facts that have none, and with no others.
-        ((_, body, _),) = conn.execute(nearest, (at(0), None)).fetchall()
+        ((_, body, _),) = conn.execute(NEAREST, (at(0), None)).fetchall()
         assert body == "Nearer, and no project's."
 
 
-def test_a_project_with_no_fact_that_has_a_vector_has_no_nearest_fact(db, nearest):
+def test_a_project_with_no_fact_that_has_a_vector_has_no_nearest_fact(db):
     with psycopg.connect(db["agent"], autocommit=True) as conn:
         keep(conn, "No vector, in this project.", project="this-project")
         keep(conn, "Another project's.", project="another-project", angle=0.1)
-        assert conn.execute(nearest, (at(0), "this-project")).fetchall() == []
+        assert conn.execute(NEAREST, (at(0), "this-project")).fetchall() == []
 
 
-def test_the_nearest_fact_is_found_behind_many_nearer_ones_of_another_project(db, nearest):
+def test_the_nearest_fact_is_found_behind_many_nearer_ones_of_another_project(db):
     # Through the index, with the scan told to go on in the true order of distance: the write path acts
     # on the one row it is given, so it has to be the nearest.
     with psycopg.connect(db["owner"], autocommit=True) as conn:
@@ -201,7 +194,7 @@ def test_the_nearest_fact_is_found_behind_many_nearer_ones_of_another_project(db
         keep(conn, "The nearest of this project.", project="this-project", angle=0.8)
         conn.execute("analyze memory.facts")
         only_the_vector_index(conn)
-        ((_, body, _),) = conn.execute(nearest, (at(0), "this-project")).fetchall()
+        ((_, body, _),) = conn.execute(NEAREST, (at(0), "this-project")).fetchall()
     assert body == "The nearest of this project."
 
 
@@ -212,7 +205,6 @@ def test_the_nearest_fact_is_found_behind_many_nearer_ones_of_another_project(db
     ("function", "call"),
     [
         ("search_current_facts", "select count(*) from memory.search_current_facts" + SEARCH),
-        ("nearest_current_fact", "select count(*) from memory.nearest_current_fact(%s, null)"),
         (
             "nearest_current_fact_not_digest",
             "select count(*) from memory.nearest_current_fact_not_digest(%s, null)",
@@ -276,7 +268,7 @@ def test_the_search_over_current_facts_leaves_out_a_superseded_fact_and_a_retire
         assert found(conn, "search_current_facts") == [newer]
 
 
-def test_the_nearest_current_fact_is_neither_superseded_nor_retired(db, nearest):
+def test_the_nearest_current_fact_is_neither_superseded_nor_retired(db):
     with psycopg.connect(db["agent"], autocommit=True) as conn:
         keep(conn, "Nearer, and another project's.", project="another-project", angle=0.01)
         retired = keep(conn, "Nearer, and retired.", project="this-project", angle=0.02)
@@ -285,7 +277,7 @@ def test_the_nearest_current_fact_is_neither_superseded_nor_retired(db, nearest)
         keep(conn, "No vector, in this project.", project="this-project")
         conn.execute("update memory.facts set superseded_by = %s where id = %s", (mine, replaced))
         conn.execute(RETIRE, ("removed from built-in memory", retired))
-        ((found_id, body, similarity),) = conn.execute(nearest, (at(0), "this-project")).fetchall()
+        ((found_id, body, similarity),) = conn.execute(NEAREST, (at(0), "this-project")).fetchall()
         assert (found_id, body) == (mine, "The nearest current fact of this project.")
         assert similarity == pytest.approx(math.cos(0.2), abs=1e-3)
 
@@ -421,20 +413,6 @@ def test_a_row_is_a_digest_by_kind_exactly_when_it_is_one_by_origin(db, kind, or
     assert refused.value.diag.constraint_name == "facts_digest_by_kind_and_origin"
 
 
-def test_rows_stored_before_the_newest_migration_get_the_kind_their_origin_says(db_before_newest):
-    # 0011 let a row be stored with the origin `digest` before there was a kind to say so.
-    assert MIGRATIONS[-1].name == "0012_memory_facts_kind.sql", (
-        "this proves what 0012 does to stored rows only while 0012 is the newest file: remove it with the next"
-    )
-    db = db_before_newest
-    with psycopg.connect(db["agent"], autocommit=True) as conn:
-        keep(conn, STAGING)
-        conn.execute(WITH_ORIGIN, ("The session moved staging to Postgres 18.", AGENT, "digest", 7))
-    with psycopg.connect(db["owner"], autocommit=True) as owner:
-        owner.execute(MIGRATIONS[-1].read_text(encoding="utf-8"))
-        assert sorted(owner.execute(KINDS).fetchall()) == [("digest", "digest"), ("fact", "explicit")]
-
-
 def test_a_session_holds_one_current_digest(db):
     with psycopg.connect(db["agent"], autocommit=True) as conn:
         first = summed(conn, "The session moved staging to Postgres 18.")
@@ -482,12 +460,9 @@ def test_a_retired_digest_does_not_hold_its_session(db):
 
 def test_the_lookup_that_leaves_digests_out_passes_a_nearer_digest_by(db):
     with psycopg.connect(db["agent"], autocommit=True) as conn:
-        digest = summed(conn, "The session moved staging to Postgres 18.", project="this-project", angle=0.01)
+        summed(conn, "The session moved staging to Postgres 18.", project="this-project", angle=0.01)
         fact = keep(conn, "The nearest fact of this project.", project="this-project", angle=0.2)
-        # The lookup a build from before the column calls is left as it was.
-        ((found_id, _, _),) = conn.execute(NEAREST, (at(0), "this-project")).fetchall()
-        assert found_id == digest
-        ((found_id, body, similarity),) = conn.execute(NEAREST_NOT_DIGEST, (at(0), "this-project")).fetchall()
+        ((found_id, body, similarity),) = conn.execute(NEAREST, (at(0), "this-project")).fetchall()
         assert (found_id, body) == (fact, "The nearest fact of this project.")
         assert similarity == pytest.approx(math.cos(0.2), abs=1e-3)
 
@@ -502,5 +477,5 @@ def test_the_nearest_fact_is_found_behind_many_nearer_digests(db):
         keep(conn, "The nearest fact of this project.", project="this-project", angle=0.8)
         conn.execute("analyze memory.facts")
         only_the_vector_index(conn)
-        ((_, body, _),) = conn.execute(NEAREST_NOT_DIGEST, (at(0), "this-project")).fetchall()
+        ((_, body, _),) = conn.execute(NEAREST, (at(0), "this-project")).fetchall()
     assert body == "The nearest fact of this project."
