@@ -20,7 +20,7 @@ import psycopg
 import psycopg.conninfo
 import pytest
 from agent.runtime_cwd import reset_session_cwd, set_session_cwd
-from conftest import AGENT, DIGEST, judge_at, point
+from conftest import AGENT, DIGEST, MIGRATIONS, judge_at, point
 
 import custom_build
 from custom_build import embedding, fact_store, failures, judge, settings, tool, write_path
@@ -726,6 +726,24 @@ def test_an_extracted_fact_whose_text_is_already_held_is_not_stored_again(db, st
 def test_a_fact_stored_on_purpose_whose_text_one_stored_on_purpose_holds_is_still_not_stored_again(db):
     old = older(db)
     assert store(db) == {"stored": old} and replaced(db) == {} and written(db) == [("explicit", None)]
+
+
+# The newest migration, on a store the plugin already writes to
+
+
+def test_the_tools_store_and_find_across_the_newest_migration(db_before_newest):
+    # A migration reaches the store before any host's plugin is updated, so the plugin as it is has to
+    # go on working against the store on both sides of it, as a machine's login.
+    db = db_before_newest
+    before = store(db)
+    assert set(before) == {"stored"} and searched(db) == [before["stored"]]
+    with psycopg.connect(db["owner"], autocommit=True) as owner:
+        owner.execute(MIGRATIONS[-1].read_text(encoding="utf-8"))
+        (level,) = owner.execute("select level from memory.schema_level").fetchone()
+    assert level == len(MIGRATIONS)
+    after = store(db, {"fact": "The staging database was moved to Postgres 18.", "basis": "tool_observed"})
+    assert set(after) == {"stored"}
+    assert set(searched(db)) == {before["stored"], after["stored"]}
 
 
 # What is refused: the model's misuse, or a text not worth keeping. No code, and nothing recorded.
