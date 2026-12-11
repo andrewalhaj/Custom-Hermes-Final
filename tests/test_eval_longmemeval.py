@@ -11,6 +11,8 @@ The run itself needs the data file and real models and is not here. What is here
 on made-up records, so that the reading and the scoring stay right.
 """
 
+import random
+
 import pytest
 
 from custom_build import search
@@ -34,6 +36,172 @@ FIELDS = (
     "haystack_sessions",
     "answer_session_ids",
 )
+ABSTENTION = "abstention"
+
+
+def read(records):
+    """Each question of a LongMemEval file, with its sessions and where its answer is.
+
+    `evidence_sessions` are the sessions that hold the answer. `evidence_turns` are the turns that do, each
+    as its session and the number of the user turn it belongs to: counted from 1, as Hermes counts a
+    session's user turns, a reply belonging to the user turn before it. A question whose id ends in `_abs`
+    asks about something its history never held.
+
+    Raises: ValueError, naming the question, for a record that is not whole.
+    """
+    questions, seen = [], set()
+    for number, record in enumerate(records, 1):
+        name = record.get("question_id")
+        if not name:
+            raise ValueError(f"record {number}: no question_id")
+        missing = [field for field in FIELDS if field not in record]
+        if missing:
+            raise ValueError(f"{name}: missing {', '.join(missing)}")
+        if name in seen:
+            raise ValueError(f"{name}: the id of more than one record")
+        seen.add(name)
+        if record["question_type"] not in TYPES:
+            raise ValueError(f"{name}: the type {record['question_type']!r} is not one of {', '.join(TYPES)}")
+        ids, dates, sessions = record["haystack_session_ids"], record["haystack_dates"], record["haystack_sessions"]
+        if not len(ids) == len(dates) == len(sessions):
+            raise ValueError(
+                f"{name}: the haystack has {len(ids)} ids, {len(dates)} dates and {len(sessions)} sessions"
+            )
+        unknown = sorted(set(record["answer_session_ids"]) - set(ids))
+        if unknown:
+            raise ValueError(f"{name}: the evidence sessions {', '.join(unknown)} are not in the haystack")
+        abstention = name.endswith("_abs")
+        if not abstention and not record["answer_session_ids"]:
+            raise ValueError(f"{name}: an answerable question with no evidence session")
+        turns = []
+        for session, messages in zip(ids, sessions, strict=True):
+            users = 0
+            for message in messages:
+                users += message["role"] == "user"
+                if message.get("has_answer") and [session, users] not in turns:
+                    turns.append([session, users])
+        questions.append(
+            {
+                "id": name,
+                "type": record["question_type"],
+                "abstention": abstention,
+                "question": record["question"],
+                "answer": record["answer"],
+                "date": record["question_date"],
+                "sessions": [
+                    {"id": session, "date": date, "messages": messages}
+                    for session, date, messages in zip(ids, dates, sessions, strict=True)
+                ],
+                "evidence_sessions": list(record["answer_session_ids"]),
+                "evidence_turns": turns,
+            }
+        )
+    return questions
+
+
+def group(question):
+    """The group a run counts a question in: its type, or the abstention questions, whatever their type."""
+    return ABSTENTION if question["abstention"] else question["type"]
+
+
+def choose(questions, count, *, seed):
+    """`count` of the questions for a run: the same ones for the same seed, spread across the groups.
+
+    The groups are taken from in turn, each in an order the seed decides, so that their shares of a run
+    differ by at most one question until a group runs out.
+
+    Raises: ValueError when there are fewer than `count` questions.
+    """
+    if count > len(questions):
+        raise ValueError(f"{count} questions asked for, of {len(questions)}")
+    order = random.Random(seed)
+    groups = []
+    for name in (*TYPES, ABSTENTION):
+        members = [question for question in questions if group(question) == name]
+        order.shuffle(members)
+        groups.append(members)
+    chosen = []
+    while len(chosen) < count:
+        for members in groups:
+            if members and len(chosen) < count:
+                chosen.append(members.pop())
+    return chosen
+
+
+def score(questions, delivered):
+    """The report's numbers for `questions`, given what recall delivered for each.
+
+    `delivered` holds, for each question's id, its notes, best first, each as the `session` and the `turn` the
+    row behind it records, a digest's with no turn; or the failure code, when recall reported one. Only the
+    first `search.RESULTS` notes count.
+
+    Returns: for each type asked and for `all`, over the answerable questions: at the `session` level and at
+        the `turn` level, `recall_at_5`, the share with a note from the evidence, `mrr`, and the ids `missed`;
+        at the session level also `coverage_at_5`, the mean share of a question's evidence sessions that
+        have a note. The turn level is over the `questions` that mark an evidence turn, and has no share
+        when none does. `failed` counts the questions whose recall failed, by code, each of them a miss.
+        For `abstention`: `no_note`, the share that got no note, which a failed recall never counts as.
+    Raises: KeyError for a question `delivered` does not hold.
+    """
+    answerable = [question for question in questions if not question["abstention"]]
+    report = {}
+    for name in TYPES:
+        if asked := [question for question in answerable if question["type"] == name]:
+            report[name] = _recall(asked, delivered)
+    if answerable:
+        report["all"] = _recall(answerable, delivered)
+    if abstaining := [question for question in questions if question["abstention"]]:
+        report[ABSTENTION] = {
+            "questions": len(abstaining),
+            "no_note": sum(delivered[question["id"]] == [] for question in abstaining) / len(abstaining),
+            "failed": _failed(abstaining, delivered),
+        }
+    return report
+
+
+def _recall(asked, delivered):
+    top = {
+        question["id"]: []
+        if isinstance(delivered[question["id"]], str)
+        else delivered[question["id"]][: search.RESULTS]
+        for question in asked
+    }
+    marked = [question for question in asked if question["evidence_turns"]]
+    return {
+        "questions": len(asked),
+        "session": {
+            **_level(asked, top, "evidence_sessions", lambda note: note["session"]),
+            "coverage_at_5": sum(
+                len({note["session"] for note in top[question["id"]]} & set(question["evidence_sessions"]))
+                / len(question["evidence_sessions"])
+                for question in asked
+            )
+            / len(asked),
+        },
+        "turn": {
+            "questions": len(marked),
+            **(_level(marked, top, "evidence_turns", lambda note: [note["session"], note["turn"]]) if marked else {}),
+        },
+        "failed": _failed(asked, delivered),
+    }
+
+
+def _level(asked, top, evidence, where):
+    """Recall and MRR over `asked`, a note counting when `where` it came from is in the question's `evidence`."""
+    places = [
+        next((place for place, note in enumerate(top[question["id"]], 1) if where(note) in question[evidence]), None)
+        for question in asked
+    ]
+    return {
+        "recall_at_5": sum(place is not None for place in places) / len(asked),
+        "mrr": sum(1 / place for place in places if place) / len(asked),
+        "missed": [question["id"] for question, place in zip(asked, places, strict=True) if place is None],
+    }
+
+
+def _failed(asked, delivered):
+    codes = [delivered[question["id"]] for question in asked if isinstance(delivered[question["id"]], str)]
+    return {code: codes.count(code) for code in dict.fromkeys(codes)}
 
 
 def said(role, content, evidence=False):
@@ -132,7 +300,8 @@ def test_a_record_that_is_not_whole_raises_and_names_its_question(changed, wrong
 
 
 def test_an_abstention_question_may_have_no_evidence_session():
-    (question,) = read([record("q1_abs", answers=())])
+    sessions = {"s1": [said("user", "What is a monad?"), said("assistant", "A monoid in a category.")]}
+    (question,) = read([record("q1_abs", sessions=sessions, answers=())])
     assert question["evidence_sessions"] == [] and question["evidence_turns"] == []
 
 
@@ -153,10 +322,6 @@ def file_of(each=3):
     """Made-up records: `each` questions of every type, and `each` abstention questions."""
     records = [record(f"{kind}-{number}", kind) for kind in TYPES for number in range(each)]
     return read(records + [record(f"gone-{number}_abs", "multi-session") for number in range(each)])
-
-
-def group(question):
-    return "abstention" if question["abstention"] else question["type"]
 
 
 def test_the_same_seed_gives_the_same_questions_and_another_seed_others():
