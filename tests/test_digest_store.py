@@ -47,7 +47,6 @@ def keep(db, ollama, judge, text=WRITTEN, *, session_id="s1", project=None, mach
             project=project,
             machine_name=machine_name,
             session_id=session_id,
-            turn=7,
             url=ollama.url,
             at=judge_at(judge),
             timeout=5.0,
@@ -63,10 +62,10 @@ def rows(db):
 
 
 def dropped(db):
-    """(result, reason) of each `digest.dropped` event."""
+    """(result, reason, detail) of each `digest.dropped` event."""
     with psycopg.connect(db["owner"], autocommit=True) as owner:
         return owner.execute(
-            "select result, reason from memory.events where code = 'digest.dropped' order by id"
+            "select result, reason, detail from memory.events where code = 'digest.dropped' order by id"
         ).fetchall()
 
 
@@ -76,7 +75,8 @@ def dropped(db):
 def test_a_kept_digest_is_stored_as_the_sessions_digest(host, ollama, judge):
     answer = keep(host, ollama, judge)
     assert set(answer) == {"stored"}
-    assert rows(host) == [(WRITTEN, "digest", "digest", "assistant_inferred", "s1", 7)]
+    # No turn: a digest is of a whole session.
+    assert rows(host) == [(WRITTEN, "digest", "digest", "assistant_inferred", "s1", None)]
     assert events(host) == []
 
 
@@ -153,7 +153,7 @@ def test_a_digest_is_dropped_at_the_gates_drop_score(host, ollama, judge, worth,
 def test_a_digest_the_judge_does_not_keep_is_recorded_as_dropped_and_is_not_a_failure(host, ollama, judge, caplog):
     judge.scores = {WORTH: 0.1}
     assert keep(host, ollama, judge) == {"dropped": "the judge did not keep it"}
-    assert dropped(host) == [("ok", "the judge did not keep it")] and rows(host) == []
+    assert dropped(host) == [("ok", "the judge did not keep it", {"worth_keeping": 0.1})] and rows(host) == []
     # Nothing is embedded for a digest that is not stored, and its text is in no log line.
     assert ollama.sent == [] and "Staging was moved" not in caplog.text
 
@@ -165,7 +165,7 @@ def test_a_digest_the_judge_does_not_keep_is_recorded_as_dropped_and_is_not_a_fa
 def test_a_judge_that_fails_is_the_callers_to_handle_and_nothing_is_stored(
     host, ollama, judge, monkeypatch, answer, error
 ):
-    # The stand-in's slow answer takes about a second, which the judge's own deadline would wait for.
+    # The stand-in's slow answer takes a second and a half, which the judge's own deadline would wait for.
     monkeypatch.setattr(judge_client, "DEADLINE", 0.2)
     judge.answer = answer
     with pytest.raises(error):
@@ -250,7 +250,8 @@ def test_a_digest_another_end_of_the_session_stores_first_is_dropped(host, ollam
         other.commit()
         writing.join(15)
     assert answers == [{"dropped": RACED}]
-    assert dropped(host) == [("ok", RACED)]
+    # The event keeps which of the two the store answered with.
+    assert dropped(host) == [("ok", RACED, {"sqlstate": "23P01"})]
     assert [body for body, *_ in rows(host)] == [OTHER]
 
 
@@ -270,7 +271,7 @@ def test_two_ends_that_replace_the_sessions_digest_at_once_leave_one_and_the_oth
         other.commit()
         writing.join(15)
     assert answers == [{"dropped": RACED}]
-    assert dropped(host) == [("ok", RACED)]
+    assert dropped(host) == [("ok", RACED, {"sqlstate": "40P01"})]
     assert replaced(host) == {first: theirs} and [body for body, *_ in rows(host)][-1] == OTHER
 
 
