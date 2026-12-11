@@ -167,7 +167,9 @@ class CustomBuildProvider(MemoryProvider):
         """Write a primary session's digest at its end, as `digest.at_session_end` does.
 
         Nothing happens in any other session. Hermes names no session with the call, at a compression or
-        an idle agent's eviction either, where the session goes on: it is the one last named.
+        an idle agent's eviction either, where the session goes on: it is the one last named. At a `/new`
+        Hermes v0.23.1 runs this and the switch to the new session as one task, this first, so the name
+        is still the ended session's.
 
         Raises: what `digest.at_session_end` raises.
         """

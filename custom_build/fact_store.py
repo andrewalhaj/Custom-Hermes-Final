@@ -17,8 +17,9 @@ from . import embedding, failures, judge, store_queue, write_path
 # How much of a fact is embedded, from its start; all of it is stored. On an agent host with no GPU the
 # model takes about 3 seconds for 800 characters.
 EMBED_CHARS: Final = 4000
-# Seconds for a fact the extraction model proposed, and for a session's digest: an extracted fact is stored
-# after the reply is shown, where a slow embedding holds up no turn, and a digest at a session's end.
+# Seconds for a fact the extraction model proposed, and for a session's digest. An extracted fact is stored
+# after the reply is shown, where a slow embedding holds up no turn. A digest is not always: at a
+# compression it is written inline, and the turn being compressed waits for each request this long.
 EXTRACT_EMBED_SECONDS: Final = 30.0
 # Why a session's digest was not stored when another end of the session stored one first.
 DIGEST_RACED: Final = "another digest of the session was stored at the same time"
