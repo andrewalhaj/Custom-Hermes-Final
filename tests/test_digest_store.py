@@ -113,6 +113,14 @@ def created(db):
         return [at for (at,) in owner.execute("select created_at from memory.facts order by created_at").fetchall()]
 
 
+def test_the_clock_is_the_stores_and_not_this_machines(host):
+    # A store that is gone gives no time, where this machine's own clock always would.
+    conn = psycopg.connect(host["agent"], autocommit=True)
+    conn.close()
+    with pytest.raises(psycopg.OperationalError):
+        fact_store.clock(conn)
+
+
 def test_a_stored_digest_keeps_its_time_of_writing(host, ollama, judge):
     keep(host, ollama, judge, written_at=EARLY)
     assert created(host) == [EARLY]
