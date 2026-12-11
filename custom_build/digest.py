@@ -592,10 +592,14 @@ def start_orphans(
     mine = store_queue.mine()
     if all(owner == mine for _, owner, _ in store_queue.pending()):
         return None
-    run = failures.boundary(read_settings)(write_orphans)
-    thread = recall.spawn(
-        lambda: run(read_settings=read_settings, read_ollama_url=read_ollama_url, read_judge=read_judge),
-        name="custom-build-pending-digests",
-    )
+
+    # With a note, the wrapper answers after it has recorded a crash. Raised on a thread, the crash would
+    # be printed by Python with its message, outside Hermes's log and its redaction.
+    @failures.boundary(read_settings, note=False)
+    def run() -> bool:
+        write_orphans(read_settings=read_settings, read_ollama_url=read_ollama_url, read_judge=read_judge)
+        return True
+
+    thread = recall.spawn(run, name="custom-build-pending-digests")
     thread.start()
     return thread
