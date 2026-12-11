@@ -92,7 +92,8 @@ def read(records):
                     {"id": session, "date": date, "messages": messages}
                     for session, date, messages in zip(ids, dates, sessions, strict=True)
                 ],
-                "evidence_sessions": list(record["answer_session_ids"]),
+                # Each once: a session named twice would otherwise count as two to cover.
+                "evidence_sessions": list(dict.fromkeys(record["answer_session_ids"])),
                 "evidence_turns": turns,
             }
         )
