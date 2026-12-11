@@ -436,15 +436,17 @@ def test_a_waiting_digest_the_gate_drops_leaves_the_queue(waits, judge):
     assert rows(waits) == [] and waiting() == [] and others(waits)[-1] == ("digest.dropped", "ok", digest.NOT_KEPT)
 
 
-def test_a_judge_still_down_leaves_the_digest_waiting_and_ends_the_pass(waits, judge):
+@pytest.mark.parametrize(("answer", "code"), [("error", "judge.error"), ("slow", "judge.timeout")])
+def test_a_judge_still_down_leaves_the_digest_waiting_and_ends_the_pass(waits, judge, monkeypatch, answer, code):
+    monkeypatch.setattr(judge_client, "DEADLINE", 0.2)
     queue.add_digest(queue.WaitingDigest("Another session's record.", None, AGENT, "s9", READ.isoformat()))
-    judge.answer = "error"
+    judge.answer = answer
     start()
     # A try is counted for the one that was asked about, and the other was not asked about.
     assert len(judge.sent) == 1 and sorted(tries for _, tries in waiting()) == [1, 2]
     assert others(waits)[-2:] == [
-        ("judge.error", "failed", None),
-        ("store.gate_error", "failed", f"judge.error; {digest.QUEUED}"),
+        (code, "failed", None),
+        ("store.gate_error", "failed", f"{code}; {digest.QUEUED}"),
     ]
     assert rows(waits) == []
 
