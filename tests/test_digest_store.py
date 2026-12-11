@@ -6,6 +6,7 @@ importable.
 """
 
 import contextvars
+import datetime
 import json
 import threading
 import time
@@ -25,6 +26,9 @@ LATER = "The replica was moved to Postgres 18 too.\n\nOpen items:\n- Drop the ol
 # Words of the digest's question, which the stand-in judge knows it by.
 WORTH = "record of this session"
 RACED = "another digest of the session was stored at the same time"
+# Two times of writing, an hour apart.
+EARLY = datetime.datetime(2026, 12, 1, 9, 0, tzinfo=datetime.UTC)
+LATE = EARLY + datetime.timedelta(hours=1)
 # Shaped like a Supabase key. A fake value, put together at run time so that no key-shaped literal sits in
 # the repository for a secret scanner to flag.
 FAKE = "sb_" + "secret_" + "N7UNd0UgjKTV-Uodkm0Hg0_xSvQ7d3m"
@@ -38,8 +42,11 @@ def host(db, tmp_path, monkeypatch):
     return db
 
 
-def keep(db, ollama, judge, text=WRITTEN, *, session_id="s1", project=None, machine_name=AGENT):
-    """Put `text` through the gate and the store as the machine's login, as a session's end is to."""
+def keep(db, ollama, judge, text=WRITTEN, *, session_id="s1", project=None, machine_name=AGENT, written_at=None):
+    """Put `text` through the gate and the store as the machine's login, as a session's end is to.
+
+    Written now, by this machine's clock, unless `written_at` says when.
+    """
     with psycopg.connect(db["agent"], autocommit=True) as conn:
         return digest.store(
             conn,
@@ -47,6 +54,7 @@ def keep(db, ollama, judge, text=WRITTEN, *, session_id="s1", project=None, mach
             project=project,
             machine_name=machine_name,
             session_id=session_id,
+            written_at=written_at or datetime.datetime.now(datetime.UTC),
             url=ollama.url,
             at=judge_at(judge),
             timeout=5.0,
@@ -96,6 +104,56 @@ def test_a_later_digest_of_the_session_replaces_the_earlier_one(host, ollama, ju
     assert replaced(host) == {first: second["stored"]} and other["stored"] not in replaced(host)
 
 
+# The order of a session's digests
+
+
+def created(db):
+    """When each stored row says it was stored, the oldest first."""
+    with psycopg.connect(db["owner"], autocommit=True) as owner:
+        return [at for (at,) in owner.execute("select created_at from memory.facts order by created_at").fetchall()]
+
+
+def test_a_stored_digest_keeps_its_time_of_writing(host, ollama, judge):
+    keep(host, ollama, judge, written_at=EARLY)
+    assert created(host) == [EARLY]
+
+
+def test_a_digest_written_later_replaces_the_sessions_current_one(host, ollama, judge):
+    first = keep(host, ollama, judge, written_at=EARLY)["stored"]
+    second = keep(host, ollama, judge, LATER, written_at=LATE)
+    assert second == {"stored": second["stored"], "superseded": first} and created(host) == [EARLY, LATE]
+
+
+def test_a_digest_written_earlier_than_the_sessions_current_one_is_dropped(host, ollama, judge):
+    keep(host, ollama, judge, LATER, written_at=LATE)
+    assert keep(host, ollama, judge, written_at=EARLY) == {"dropped": fact_store.DIGEST_LATER}
+    assert dropped(host) == [("ok", fact_store.DIGEST_LATER, {})]
+    # Nothing is written, and the later one is still the session's digest.
+    assert [body for body, *_ in rows(host)] == [LATER] and replaced(host) == {}
+
+
+def test_another_sessions_later_digest_does_not_stand_in_the_way(host, ollama, judge):
+    keep(host, ollama, judge, LATER, session_id="s2", written_at=LATE)
+    assert set(keep(host, ollama, judge, written_at=EARLY)) == {"stored"} and replaced(host) == {}
+
+
+def test_a_later_digest_committed_after_the_check_is_not_marked_and_the_commit_is_refused(
+    host, ollama, judge, monkeypatch
+):
+    keep(host, ollama, judge, LATER, written_at=LATE)
+    # As if the later digest were committed just after this one looked for it.
+    monkeypatch.setattr(fact_store, "_later_digest", lambda conn, session_id, written_at: False)
+    assert keep(host, ollama, judge, written_at=EARLY) == {"dropped": RACED}
+    assert [body for body, *_ in rows(host)] == [LATER] and replaced(host) == {}
+
+
+def test_the_store_function_refuses_a_digest_with_no_time_of_writing_before_it_embeds_it(host, ollama, judge):
+    untimed = store_queue.Waiting(WRITTEN, "assistant_inferred", None, AGENT, "s1", store_queue.DIGEST)
+    with psycopg.connect(host["agent"], autocommit=True) as conn, pytest.raises(ValueError, match="written"):
+        fact_store.attempt(conn, untimed, ollama.url, judge_at(judge))
+    assert ollama.sent == [] and rows(host) == []
+
+
 def test_a_digest_is_never_compared_with_a_fact(host, ollama, judge):
     # As close to a stored fact as a fact that would supersede it outright.
     older(host)
@@ -138,7 +196,7 @@ def test_the_store_function_refuses_a_digest_with_no_session_before_it_embeds_it
     # The store keeps one current digest to a session, and cannot for a digest that names none.
     digest_of_none = store_queue.Waiting(WRITTEN, "assistant_inferred", None, AGENT, "", store_queue.DIGEST)
     with psycopg.connect(host["agent"], autocommit=True) as conn, pytest.raises(ValueError, match="session"):
-        fact_store.attempt(conn, digest_of_none, ollama.url, judge_at(judge))
+        fact_store.attempt(conn, digest_of_none, ollama.url, judge_at(judge), written_at=EARLY)
     assert ollama.sent == [] and rows(host) == []
 
 
