@@ -6,11 +6,14 @@ reached through Hermes's real auxiliary client, and the store is the throwaway P
 """
 
 import datetime
+import fcntl
 import json
 import logging
 import os
 import pathlib
 import subprocess
+import sys
+import threading
 
 import psycopg
 import pytest
@@ -18,6 +21,7 @@ from agent.memory_manager import MemoryManager
 from agent.redact import register_redaction_patterns
 from agent.runtime_cwd import reset_session_cwd, set_session_cwd
 from conftest import AGENT, judge_at
+from plugins.plugin_storage import plugin_data_dir, plugin_db
 from test_digest import ANSWER, DIGEST
 from test_extraction import Model, route
 from test_store_fact import replaced
@@ -515,6 +519,228 @@ def test_a_store_that_is_down_is_asked_once_a_start_though_a_fact_and_a_digest_b
 def test_a_session_that_is_not_primary_retries_no_waiting_digest(waits, judge, context):
     start(context)
     assert judge.sent == [] and [tries for _, tries in waiting()] == [1]
+
+
+# The transcript queued before the model is asked
+
+
+def pending():
+    """(the owner's lock file, the queued transcript) of each transcript a digest is being written of."""
+    return [(owner, queued) for _, owner, queued in queue.pending()]
+
+
+def test_the_transcript_is_queued_while_the_model_is_asked_and_gone_when_the_end_is_through(host, manager, monkeypatch):
+    monkeypatch.setattr(fact_store, "clock", lambda conn: READ)
+    seen = []
+    write, store = digest.write, digest.store
+
+    def asked(rows):
+        seen.append(pending())
+        return write(rows)
+
+    def stored(*args, **kwargs):
+        # Still there at the store: the row covers the whole of the work a stopped process would lose.
+        seen.append(pending())
+        return store(*args, **kwargs)
+
+    monkeypatch.setattr(digest, "write", asked)
+    monkeypatch.setattr(digest, "store", stored)
+    manager.on_session_end(session())
+    (((owner, queued),), at_the_store) = seen
+    assert queued == queue.PendingDigest(session()[1:], None, AGENT, "s1", READ.isoformat(), 20, 0)
+    assert at_the_store == [(owner, queued)] and pending() == []
+    # The owner is a file this process holds a lock on: another descriptor is refused it.
+    with (plugin_data_dir("custom_build") / owner).open("a") as other, pytest.raises(BlockingIOError):
+        fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+@pytest.mark.parametrize("failure", ["the model fails", "the end crashes"])
+def test_the_queued_transcript_is_taken_off_whatever_becomes_of_the_end(host, model, monkeypatch, failure):
+    provider = custom_build.CustomBuildProvider()
+    provider.initialize("s1")
+    if failure == "the model fails":
+        model.status = 500
+        provider.on_session_end(session())
+    else:
+        monkeypatch.setattr(digest, "write", lambda rows: 1 / 0)
+        with pytest.raises(ZeroDivisionError):
+            provider.on_session_end(session())
+    assert pending() == []
+
+
+def test_a_key_in_a_session_is_not_in_the_queues_file_while_its_transcript_waits_there(host, monkeypatch):
+    held = []
+    write = digest.write
+
+    def asked(rows):
+        file = pathlib.Path(os.environ["HERMES_HOME"]) / "plugin-data" / "custom_build" / "store_queue.db"
+        held.append(b"".join(path.read_bytes() for path in file.parent.glob("store_queue.db*")))
+        return write(rows)
+
+    monkeypatch.setattr(digest, "write", asked)
+    provider = custom_build.CustomBuildProvider()
+    provider.initialize("s1")
+    provider.on_session_end(session(said=f"Rotate the staging key {FAKE}, step {{number}}."))
+    assert FAKE.encode() not in held[0] and b"Rotate the staging key" in held[0]
+
+
+def test_a_session_with_no_text_queues_nothing(host, manager, monkeypatch):
+    monkeypatch.setattr(queue, "add_pending", lambda queued: 1 / 0)
+    manager.on_session_end([{"role": "assistant", "content": "", "tool_calls": [{"id": f"c{n}"}]} for n in range(20)])
+    assert [result for result, _ in ends(host)] == ["empty"]
+
+
+# A transcript whose process stopped, written at the next primary start
+
+
+def left_by_a_stopped_process(owner="owner-of-a-stopped-process.lock", *, session_id="s1"):
+    """A queued transcript of `session_id`, written at READ, under the lock file `owner`; its row."""
+    rows = digest.transcript(session()).rows
+    row = queue.add_pending(queue.PendingDigest(rows, None, AGENT, session_id, READ.isoformat(), 20, 0))
+    with plugin_db("custom_build", "store_queue.db") as file:
+        file.execute("update pending_digests set owner = ? where id = ?", (owner, row))
+        file.commit()
+    return row
+
+
+def started(context="primary"):
+    """Start a provider as Hermes does, and wait for the thread that writes what stopped processes left."""
+    start(context)
+    for thread in threading.enumerate():
+        if thread.name == "custom-build-pending-digests":
+            thread.join(30)
+            assert not thread.is_alive()
+
+
+@pytest.fixture
+def another_process(host):
+    """A process that holds the lock on its own owner file, as one that is writing a digest does."""
+    path = plugin_data_dir("custom_build") / "owner-of-another-process.lock"
+    holds = "import fcntl,sys,time; f=open(sys.argv[1],'a'); fcntl.flock(f, fcntl.LOCK_EX); print(1, flush=True); time.sleep(120)"
+    process = subprocess.Popen([sys.executable, "-c", holds, str(path)], stdout=subprocess.PIPE)
+    process.stdout.readline()
+    yield process
+    process.kill()
+    process.wait()
+
+
+def test_a_transcript_whose_process_still_runs_is_left_and_that_is_recorded(host, model, another_process):
+    left_by_a_stopped_process("owner-of-another-process.lock")
+    started()
+    assert model.sent == [] and len(pending()) == 1 and rows(host) == []
+    assert others(host) == [("digest.pending", "ok", None)]
+
+
+def test_a_transcript_whose_process_was_killed_is_written_at_the_next_primary_start(host, model, another_process):
+    left_by_a_stopped_process("owner-of-another-process.lock")
+    another_process.kill()
+    another_process.wait()
+    started()
+    # Its own session's digest, with the time it was written, not the time of this start.
+    assert rows(host) == [(DIGEST, "digest", "digest", "assistant_inferred", None, "s1", None)]
+    assert created(host) == [READ] and pending() == [] and others(host) == []
+    ((result, detail),) = ends(host)
+    detail.pop("seconds")
+    assert result == "ok" and detail == {
+        "messages": 20,
+        "sent": 20,
+        "bounded": 0,
+        "chars": sum(len(row["content"]) for row in session()[1:]),
+        "digest_chars": len(DIGEST),
+    }
+
+
+def test_a_transcript_whose_owners_file_is_gone_is_written(host, model):
+    left_by_a_stopped_process()
+    started()
+    assert len(rows(host)) == 1 and pending() == []
+
+
+def test_a_model_that_fails_again_is_recorded_once_and_the_transcript_leaves(host, model):
+    left_by_a_stopped_process()
+    model.status = 500
+    started()
+    started()
+    assert [(code, result) for code, result, _ in others(host)] == [("digest.error", "failed")]
+    assert pending() == [] and rows(host) == [] and len(model.sent) == 1
+
+
+def test_a_crash_while_a_stopped_processs_digest_is_written_is_recorded_and_the_transcript_leaves(host, monkeypatch):
+    left_by_a_stopped_process()
+    monkeypatch.setattr(digest, "write", lambda rows: 1 / 0)
+    started()
+    assert [code for code, _, _ in others(host)] == ["unhandled"] and pending() == []
+
+
+def test_two_starts_at_once_write_a_stopped_processs_digest_once(host, model):
+    left_by_a_stopped_process()
+    both = [threading.Thread(target=started) for _ in range(2)]
+    for thread in both:
+        thread.start()
+    for thread in both:
+        thread.join(60)
+    assert len(model.sent) == 1 and len(rows(host)) == 1 and pending() == []
+
+
+def test_a_providers_start_does_not_wait_for_the_digest_model(host, monkeypatch):
+    left_by_a_stopped_process()
+    asked, answer = threading.Event(), threading.Event()
+    write = digest.write
+
+    def slow(rows):
+        asked.set()
+        answer.wait(30)
+        return write(rows)
+
+    monkeypatch.setattr(digest, "write", slow)
+    start()
+    # The start is back while the model is still being asked.
+    assert asked.wait(30) and rows(host) == []
+    answer.set()
+    started()
+    assert len(rows(host)) == 1
+
+
+def test_this_processs_own_transcript_is_left_without_asking_and_nothing_is_recorded(host, model):
+    rows_sent = digest.transcript(session()).rows
+    queue.add_pending(queue.PendingDigest(rows_sent, None, AGENT, "s1", READ.isoformat(), 20, 0))
+    started()
+    assert model.sent == [] and len(pending()) == 1 and others(host) == []
+    assert not any(thread.name == "custom-build-pending-digests" for thread in threading.enumerate())
+
+
+@pytest.mark.parametrize("context", ["subagent", "cron", "flush"])
+def test_a_session_that_is_not_primary_writes_no_stopped_processs_digest(host, model, context):
+    left_by_a_stopped_process()
+    started(context)
+    assert model.sent == [] and len(pending()) == 1 and others(host) == []
+
+
+def test_a_stopped_processs_digest_the_judge_is_down_for_waits_as_any_digest_does(host, judge):
+    left_by_a_stopped_process()
+    judge.answer = "error"
+    started()
+    ((kept, tries),) = waiting()
+    assert kept == queue.WaitingDigest(DIGEST, None, AGENT, "s1", READ.isoformat()) and tries == 1
+    assert pending() == [] and rows(host) == []
+
+
+def test_a_stopped_processs_digest_is_embedded_with_five_seconds_for_each_request(host, monkeypatch):
+    left_by_a_stopped_process()
+    given = []
+    for_store = embedding.for_store
+
+    def timed(conn, url, text, *, timeout):
+        given.append(timeout)
+        return for_store(conn, url, text, timeout=timeout)
+
+    monkeypatch.setattr(embedding, "for_store", timed)
+    started()
+    assert given == [5.0]
+
+
+def test_the_code_of_a_transcript_left_for_its_process_is_in_the_catalog_and_is_not_a_failure():
+    assert "digest.pending" in failures.CATALOG and "digest.pending" not in failures.SEVERITY
 
 
 # Nothing of a session leaves the host with a key in it
