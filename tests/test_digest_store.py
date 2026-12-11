@@ -153,7 +153,11 @@ def test_a_digest_the_judge_does_not_keep_is_recorded_as_dropped_and_is_not_a_fa
     ("answer", "error"),
     [("error", judge_client.Failed), ("too big", judge_client.Refused), ("slow", judge_client.Timeout)],
 )
-def test_a_judge_that_fails_is_the_callers_to_handle_and_nothing_is_stored(host, ollama, judge, answer, error):
+def test_a_judge_that_fails_is_the_callers_to_handle_and_nothing_is_stored(
+    host, ollama, judge, monkeypatch, answer, error
+):
+    # The stand-in's slow answer takes about a second, which the judge's own deadline would wait for.
+    monkeypatch.setattr(judge_client, "DEADLINE", 0.2)
     judge.answer = answer
     with pytest.raises(error):
         keep(host, ollama, judge)
