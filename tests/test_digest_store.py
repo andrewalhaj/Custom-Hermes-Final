@@ -125,6 +125,14 @@ def test_a_key_in_a_digest_reaches_neither_the_judge_the_ollama_nor_the_store(ho
     assert FAKE not in json.dumps(rows(host)) and len(rows(host)) == 1
 
 
+def test_the_store_function_refuses_a_digest_with_no_session_before_it_embeds_it(host, ollama, judge):
+    # The store keeps one current digest to a session, and cannot for a digest that names none.
+    digest_of_none = store_queue.Waiting(WRITTEN, "assistant_inferred", None, AGENT, "", store_queue.DIGEST)
+    with psycopg.connect(host["agent"], autocommit=True) as conn, pytest.raises(ValueError, match="session"):
+        fact_store.attempt(conn, digest_of_none, ollama.url, judge_at(judge))
+    assert ollama.sent == [] and rows(host) == []
+
+
 # The gate
 
 
