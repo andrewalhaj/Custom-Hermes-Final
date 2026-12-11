@@ -4,7 +4,8 @@ A run replays a question's history the way Hermes hands a conversation to the me
 Hermes's own memory manager, session after session in the order of their dates, each user message a turn
 that goes to extraction and each session's end one that can write a digest. It then asks the question
 through the search `prefetch()` uses, and reads the session and the turn the row behind each result
-records, which is what `test_eval_longmemeval.score` counts.
+records, which is what `test_eval_longmemeval.score` counts. `trace` then reads what the question's store
+says of that replay: the failures recorded in it, and the stage at which a missed question was lost.
 
 The run itself needs the data file and real models and is not here. What is here runs with the suite: the
 extraction model, the digest model, the judge and the Ollama are each a stand-in server on this machine,
@@ -25,7 +26,7 @@ from agent.runtime_cwd import reset_session_cwd, set_session_cwd
 from conftest import AGENT, judge_at, point
 from test_digest import ANSWER, DIGEST
 from test_eval_longmemeval import note, read, record, said, scored
-from test_extraction import Model
+from test_extraction import FAKE, Model
 
 import custom_build
 from custom_build import digest, embedding, extraction, failures, project, search, write_path
@@ -594,3 +595,25 @@ def test_a_delivered_note_that_is_not_of_the_pool_read_again_raises_with_the_que
     assert ask(question) == [note("s2", 1), note("s1", 1)]
     with pytest.raises(RuntimeError, match="q1"):
         trace(question, [note("another", 1)], **host)
+
+
+def test_the_pool_is_read_again_with_what_the_search_sent_the_store(ask, host, ollama, judge, monkeypatch):
+    # A question with a key in it, and longer than what a search embeds of one.
+    asked = f"Where do I live? My key is {FAKE}. " + "And so on. " * 150
+    ollama.vectors[failures.redact(asked)[: search.QUERY_CHARS]] = point({0: 1})
+    judge.scores["has a dog"] = 0.1
+    sent, pooled = [], search.facts
+
+    def kept(conn, query, vector, key):
+        sent.append((query, vector))
+        return pooled(conn, query, vector, key)
+
+    monkeypatch.setattr(search, "facts", kept)
+    question = dog_then_city(question=asked)
+    delivered = ask(question)
+    assert delivered == [note("s2", 1)]
+    embedded, judged = len(ollama.sent), len(judge.sent)
+    assert trace(question, delivered, **host)["stage"] == "under_floor"
+    # The search's own call, then the trace's: the same text to the word search, and the same vector.
+    assert len(sent) == 2 and sent[0] == sent[1] and FAKE not in sent[1][0]
+    assert FAKE not in json.dumps([ollama.sent[embedded:], judge.sent[judged:]])
