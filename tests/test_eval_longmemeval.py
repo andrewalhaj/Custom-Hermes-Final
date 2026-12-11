@@ -53,28 +53,28 @@ def read(records):
         question, a type that is not one of the six, or the id of another record.
     """
     questions, seen = [], set()
-    for number, record in enumerate(records, 1):
-        name = record.get("question_id")
+    for number, given in enumerate(records, 1):
+        name = given.get("question_id")
         if not name:
             raise ValueError(f"record {number}: no question_id")
-        missing = [field for field in FIELDS if field not in record]
+        missing = [field for field in FIELDS if field not in given]
         if missing:
             raise ValueError(f"{name}: missing {', '.join(missing)}")
         if name in seen:
             raise ValueError(f"{name}: the id of more than one record")
         seen.add(name)
-        if record["question_type"] not in TYPES:
-            raise ValueError(f"{name}: the type {record['question_type']!r} is not one of {', '.join(TYPES)}")
-        ids, dates, sessions = record["haystack_session_ids"], record["haystack_dates"], record["haystack_sessions"]
+        if given["question_type"] not in TYPES:
+            raise ValueError(f"{name}: the type {given['question_type']!r} is not one of {', '.join(TYPES)}")
+        ids, dates, sessions = given["haystack_session_ids"], given["haystack_dates"], given["haystack_sessions"]
         if not len(ids) == len(dates) == len(sessions):
             raise ValueError(
                 f"{name}: the haystack has {len(ids)} ids, {len(dates)} dates and {len(sessions)} sessions"
             )
-        unknown = sorted(set(record["answer_session_ids"]) - set(ids))
+        unknown = sorted(set(given["answer_session_ids"]) - set(ids))
         if unknown:
             raise ValueError(f"{name}: the evidence sessions {', '.join(unknown)} are not in the haystack")
         abstention = name.endswith("_abs")
-        if not abstention and not record["answer_session_ids"]:
+        if not abstention and not given["answer_session_ids"]:
             raise ValueError(f"{name}: an answerable question with no evidence session")
         turns = []
         for session, messages in zip(ids, sessions, strict=True):
@@ -86,17 +86,17 @@ def read(records):
         questions.append(
             {
                 "id": name,
-                "type": record["question_type"],
+                "type": given["question_type"],
                 "abstention": abstention,
-                "question": record["question"],
-                "answer": record["answer"],
-                "date": record["question_date"],
+                "question": given["question"],
+                "answer": given["answer"],
+                "date": given["question_date"],
                 "sessions": [
                     {"id": session, "date": date, "messages": messages}
                     for session, date, messages in zip(ids, dates, sessions, strict=True)
                 ],
                 # Each once: a session named twice would otherwise count as two to cover.
-                "evidence_sessions": list(dict.fromkeys(record["answer_session_ids"])),
+                "evidence_sessions": list(dict.fromkeys(given["answer_session_ids"])),
                 "evidence_turns": turns,
             }
         )
@@ -172,7 +172,7 @@ def _recall(asked, delivered):
     return {
         "questions": len(asked),
         "session": {
-            **_level(asked, top, "evidence_sessions", lambda note: note["session"]),
+            **_level(asked, top, "evidence_sessions", lambda found: found["session"]),
             "coverage_at_5": sum(
                 len({note["session"] for note in top[question["id"]]} & set(question["evidence_sessions"]))
                 / len(question["evidence_sessions"])
@@ -182,7 +182,9 @@ def _recall(asked, delivered):
         },
         "turn": {
             "questions": len(marked),
-            **(_level(marked, top, "evidence_turns", lambda note: [note["session"], note["turn"]]) if marked else {}),
+            **(
+                _level(marked, top, "evidence_turns", lambda found: [found["session"], found["turn"]]) if marked else {}
+            ),
         },
         "failed": _failed(asked, delivered),
     }
