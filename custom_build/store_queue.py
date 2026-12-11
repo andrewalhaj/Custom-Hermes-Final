@@ -20,7 +20,7 @@ from plugins.plugin_storage import plugin_db
 EXPLICIT: Final = "explicit"
 EXTRACTED: Final = "extracted"
 # A session's digest, which the store function takes as a fact is taken. It asks the judge nothing there,
-# so it never waits in this queue.
+# so a digest never waits as a `Waiting`: one the gate's judge was down for waits as a `WaitingDigest`.
 DIGEST: Final = "digest"
 
 _FILE: Final = "store_queue.db"
