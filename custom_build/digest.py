@@ -5,12 +5,15 @@ the extraction task's unless a profile gives it an `auxiliary.custom_build_diges
 what the model is given of a session, and `is_long` says whether a session has the messages a digest
 needs. `store` puts a written digest to the judge's gate and through the store function, and
 `at_session_end` is the whole of it for one session's end, which records what failed. A digest the judge
-could not be asked about waits in `store_queue`, and `retry_waiting` puts it to the judge again.
+could not be asked about waits in `store_queue`, and `retry_waiting` puts it to the judge again. A
+transcript is queued there while its digest is written, and `start_orphans` writes the digest of one
+whose process stopped first.
 """
 
 import datetime
 import functools
 import json
+import threading
 import time
 from collections.abc import Callable, Mapping
 from typing import ClassVar, Final, NamedTuple, cast
@@ -19,7 +22,7 @@ import openai
 import psycopg
 from psycopg.rows import TupleRow
 
-from . import embedding, extraction, fact_store, failures, judge, project, store_queue, write_path
+from . import embedding, extraction, fact_store, failures, judge, project, recall, store_queue, write_path
 
 TASK: Final = "custom_build_digest"
 DISPLAY_NAME: Final = "Custom build: session digest"
@@ -308,6 +311,74 @@ def _settle(
     return down
 
 
+def _digest_of(
+    conn: psycopg.Connection[TupleRow],
+    pending: store_queue.PendingDigest,
+    *,
+    url: str,
+    at: judge.At,
+    timeout: float,
+    started: float,
+) -> None:
+    """Write the digest of a queued transcript and store it when the judge keeps it, as `at_session_end` says.
+
+    `timeout` is the seconds for each request to the Ollama, and `started` the `time.monotonic()` the work
+    began at.
+
+    Records: digest.refused or digest.error (failed) when the model fails; what `_settle` records, and then
+        store.gate_error (failed) with the judge's code and QUEUED as its reason when the digest waits; and
+        last digest.session (ok), from the transcript's counts.
+    Raises: what `_settle` raises; what `store_queue` raises for a queue that cannot be written.
+    """
+    record = functools.partial(
+        failures.record, conn, source=pending.machine_name, project=pending.project, session_id=pending.session_id
+    )
+    written = ""
+    model_failed = ""
+    try:
+        written = write(pending.rows)
+    except Refused:
+        model_failed = "digest.refused"
+    except Failed:
+        model_failed = "digest.error"
+    if model_failed:
+        record(model_failed, "failed")
+    if written:
+        # Redacted here too, though `store` redacts what it is given: this is the text that waits.
+        body = failures.redact(written).strip()
+        settled = _settle(
+            conn,
+            body,
+            project=pending.project,
+            machine_name=pending.machine_name,
+            session_id=pending.session_id,
+            written_at=datetime.datetime.fromisoformat(pending.written_at),
+            url=url,
+            at=at,
+            timeout=timeout,
+        )
+        if isinstance(settled, str):
+            # The judge's code is on record before the queue is written, which can crash.
+            store_queue.add_digest(
+                store_queue.WaitingDigest(
+                    body, pending.project, pending.machine_name, pending.session_id, pending.written_at
+                )
+            )
+            record("store.gate_error", "failed", reason=f"{settled}; {QUEUED}")
+    record(
+        "digest.session",
+        "ok",
+        detail={
+            "messages": pending.messages,
+            "sent": len(pending.rows),
+            "bounded": pending.bounded,
+            "chars": sum(len(row["content"]) for row in pending.rows),
+            "digest_chars": len(written),
+            "seconds": round(time.monotonic() - started, 2),
+        },
+    )
+
+
 def at_session_end(
     messages: list[dict[str, object]] | None,
     *,
@@ -322,9 +393,11 @@ def at_session_end(
     though its transcript is short again after a compression. The store is opened first, and nothing is
     sent anywhere when it cannot be. The digest's time of writing is the store's clock, read before the
     transcript is built. The transcript is built once, and one with no text is sent to no
-    model. A written digest goes through `store`, in the project of the session's workspace, with
-    `fact_store.EXTRACT_EMBED_SECONDS` for each request to the Ollama. A digest the judge could not be
-    asked about is not stored: it waits in `store_queue`, redacted, with its time of writing, for
+    model. One with text is queued in `store_queue` before the model is asked, and taken off when this
+    is through with it, whatever became of it, so that only a process that stopped leaves one there, for
+    `start_orphans`. A written digest goes through `store`, in the project of the session's workspace,
+    with `fact_store.EXTRACT_EMBED_SECONDS` for each request to the Ollama. A digest the judge could not
+    be asked about is not stored: it waits in `store_queue`, redacted, with its time of writing, for
     `retry_waiting`.
 
     Records: digest.refused or digest.error (failed) when the model fails; what `_settle` records, and then
@@ -359,49 +432,30 @@ def at_session_end(
         # whichever stores first.
         written_at = fact_store.clock(conn)
         read = transcript(messages)
-        written = ""
-        if read.rows:
-            model_failed = ""
-            try:
-                written = write(read.rows)
-            except Refused:
-                model_failed = "digest.refused"
-            except Failed:
-                model_failed = "digest.error"
-            if model_failed:
-                record(model_failed, "failed")
-        if written:
-            # Redacted here too, though `store` redacts what it is given: this is the text that waits.
-            body = failures.redact(written).strip()
-            settled = _settle(
-                conn,
-                body,
-                project=key,
-                machine_name=machine_name,
-                session_id=session_id,
-                written_at=written_at,
-                url=url,
-                at=at,
-                timeout=fact_store.EXTRACT_EMBED_SECONDS,
+        if not read.rows:
+            record(
+                "digest.session",
+                "empty",
+                detail={
+                    "messages": len(_spoken(messages)),
+                    "sent": 0,
+                    "bounded": 0,
+                    "chars": 0,
+                    "digest_chars": 0,
+                    "seconds": round(time.monotonic() - started, 2),
+                },
             )
-            if isinstance(settled, str):
-                # The judge's code is on record before the queue is written, which can crash.
-                store_queue.add_digest(
-                    store_queue.WaitingDigest(body, key, machine_name, session_id, written_at.isoformat())
-                )
-                record("store.gate_error", "failed", reason=f"{settled}; {QUEUED}")
-        record(
-            "digest.session",
-            "ok" if read.rows else "empty",
-            detail={
-                "messages": len(_spoken(messages)),
-                "sent": len(read.rows),
-                "bounded": read.bounded,
-                "chars": sum(len(row["content"]) for row in read.rows),
-                "digest_chars": len(written),
-                "seconds": round(time.monotonic() - started, 2),
-            },
+            return
+        pending = store_queue.PendingDigest(
+            read.rows, key, machine_name, session_id, written_at.isoformat(), len(_spoken(messages)), read.bounded
         )
+        # Queued before the model is asked and through the store: Hermes abandons a stopping gateway's
+        # work after about 30 seconds, and what a stopped process leaves here a later start writes.
+        row = store_queue.add_pending(pending)
+        try:
+            _digest_of(conn, pending, url=url, at=at, timeout=fact_store.EXTRACT_EMBED_SECONDS, started=started)
+        finally:
+            store_queue.pending_done(row)
     finally:
         conn.close()
 
@@ -470,3 +524,78 @@ def retry_waiting(
             store_queue.digest_done(row)
     finally:
         conn.close()
+
+
+def write_orphans(
+    *, read_settings: failures.ReadSettings, read_ollama_url: Callable[[], str], read_judge: Callable[[], judge.At]
+) -> None:
+    """Write the digest of each queued transcript whose process stopped before it had.
+
+    A transcript of this process's own is being written, and is left without asking. Another's owner is
+    asked for by its lock: while its process runs the transcript is left, and that is recorded. One whose
+    process is gone is claimed first, so that of several starts one writes it, then written as `_digest_of`
+    does, with `embedding.EMBED_SECONDS` for each request to the Ollama, and taken off the queue whatever
+    became of it, so that a call that fails again is recorded once. Nothing is opened when nothing but this
+    process's own is queued, and a store that cannot be opened leaves the queue as it was.
+
+    Records: digest.pending (ok) for a transcript left to a process that still runs; what `_digest_of` and
+        `failures.connect` record.
+    Raises: settings.Unusable; what `store_queue` raises for a queue or a lock file that cannot be read or
+        written; what `_digest_of` raises.
+    """
+    mine = store_queue.mine()
+    queued = [(row, owner, pending) for row, owner, pending in store_queue.pending() if owner != mine]
+    if not queued:
+        return
+    machine_name, database_url = read_settings()
+    url = read_ollama_url()
+    at = read_judge()
+    conn = failures.connect(machine_name, database_url)[0]
+    if conn is None:
+        return
+    try:
+        for row, owner, pending in queued:
+            started = time.monotonic()
+            try:
+                store_queue.take(owner)
+            except BlockingIOError:
+                # Its process holds the lock, so it is still writing this digest, or another start is
+                # claiming it this moment: left to it either way.
+                failures.record(
+                    conn,
+                    "digest.pending",
+                    "ok",
+                    source=pending.machine_name,
+                    project=pending.project,
+                    session_id=pending.session_id,
+                )
+                continue
+            if not store_queue.claim(row, owner):
+                continue
+            try:
+                _digest_of(conn, pending, url=url, at=at, timeout=embedding.EMBED_SECONDS, started=started)
+            finally:
+                store_queue.pending_done(row)
+    finally:
+        conn.close()
+
+
+def start_orphans(
+    *, read_settings: failures.ReadSettings, read_ollama_url: Callable[[], str], read_judge: Callable[[], judge.At]
+) -> threading.Thread | None:
+    """Start `write_orphans` on a thread of its own, so that a provider's start never waits for a model call.
+
+    Returns: the started thread, or None when nothing but this process's own transcripts is queued.
+    Records: unhandled (failed), through the boundary wrapper, when the thread's work raises.
+    Raises: what `store_queue` raises for a queue that cannot be read.
+    """
+    mine = store_queue.mine()
+    if all(owner == mine for _, owner, _ in store_queue.pending()):
+        return None
+    run = failures.boundary(read_settings)(write_orphans)
+    thread = recall.spawn(
+        lambda: run(read_settings=read_settings, read_ollama_url=read_ollama_url, read_judge=read_judge),
+        name="custom-build-pending-digests",
+    )
+    thread.start()
+    return thread

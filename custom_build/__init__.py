@@ -89,9 +89,11 @@ class CustomBuildProvider(MemoryProvider):
 
         The facts that wait go first, as `fact_store.retry_queued` does, then the turns, as `extraction.retry_turns`
         does, then the digests, as `digest.retry_waiting` does, unless the store could not be opened for the
-        first.
+        first. Last, the digest of each transcript a stopped process left queued is started on a thread of
+        its own, as `digest.start_orphans` does.
 
-        Raises: what `fact_store.retry_queued`, `extraction.retry_turns` and `digest.retry_waiting` raise.
+        Raises: what `fact_store.retry_queued`, `extraction.retry_turns`, `digest.retry_waiting` and
+            `digest.start_orphans` raise.
         """
         self._session_id = session_id or None
         # Hermes names what kind of session starts, and asks that only a primary one writes: a subagent,
@@ -106,6 +108,7 @@ class CustomBuildProvider(MemoryProvider):
                 read_settings=_read_settings, read_ollama_url=_read_ollama_url, read_judge=_read_judge
             )
             digest.retry_waiting(read_settings=_read_settings, read_ollama_url=_read_ollama_url, read_judge=_read_judge)
+            digest.start_orphans(read_settings=_read_settings, read_ollama_url=_read_ollama_url, read_judge=_read_judge)
 
     @failures.boundary(_read_settings)
     def on_session_switch(

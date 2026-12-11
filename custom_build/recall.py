@@ -27,7 +27,7 @@ class _Spawn(Protocol):
 # tuple, which strict type checking will not take even to read the attribute. Called only as `_Spawn`
 # says, which its real signature takes; a Hermes without the function fails here, when the plugin is
 # imported.
-_spawn: Final = cast(_Spawn, vars(agent.memory_provider)["spawn_context_thread"])
+spawn: Final = cast(_Spawn, vars(agent.memory_provider)["spawn_context_thread"])
 
 # Seconds a turn waits for its notes. Hermes itself gives up on a provider's recall after 8.
 DEADLINE_S: Final = 6.0
@@ -113,12 +113,12 @@ def notes(
                 conn.close()
 
     # Hermes's own way to start a thread, so that this one keeps the session's workspace and its project.
-    searching = _spawn(lambda: answers.append(search_for(session_id=session_id)), name="custom-build-recall")
+    searching = spawn(lambda: answers.append(search_for(session_id=session_id)), name="custom-build-recall")
     searching.start()
     searching.join(DEADLINE_S)
     if answers:
         return answers[0]
-    _spawn(lambda: record_timeout(session_id=session_id), name="custom-build-recall-timeout").start()
+    spawn(lambda: record_timeout(session_id=session_id), name="custom-build-recall-timeout").start()
     return failed("recall.timeout")
 
 
