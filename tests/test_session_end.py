@@ -9,6 +9,7 @@ import datetime
 import json
 import logging
 import os
+import pathlib
 import subprocess
 
 import psycopg
@@ -24,6 +25,7 @@ from test_store_fact import replaced
 import custom_build
 from custom_build import digest, embedding, fact_store, failures, write_path
 from custom_build import judge as judge_client
+from custom_build import store_queue as queue
 
 # Words of the digest's question, which the stand-in judge knows it by.
 WORTH = "record of this session"
@@ -31,6 +33,8 @@ LATER = {"summary": "The replica was moved to Postgres 18 too.", "open_items": [
 # Shaped like a Supabase key. A fake value, put together at run time so that no key-shaped literal sits in
 # the repository for a secret scanner to flag.
 FAKE = "sb_" + "secret_" + "N7UNd0UgjKTV-Uodkm0Hg0_xSvQ7d3m"
+# A time a session's end read from the store.
+READ = datetime.datetime(2026, 12, 1, 9, 0, tzinfo=datetime.UTC)
 
 
 def session(count=write_path.LONG_SESSION, *, said="Move staging to Postgres 18, step {number}."):
@@ -108,6 +112,11 @@ def others(db):
         return owner.execute(
             "select code, result, reason from memory.events where code <> 'digest.session' order by id"
         ).fetchall()
+
+
+def waiting():
+    """(the digest, its tries) of each digest that waits for the judge."""
+    return [(kept, tries) for _, kept, tries in queue.waiting_digests()]
 
 
 def nothing_was_sent(model, judge, ollama):
@@ -306,19 +315,36 @@ def test_an_answer_that_is_not_a_digest_is_recorded_as_an_error(host, manager, m
 
 
 @pytest.mark.parametrize(("answer", "code"), [("error", "judge.error"), ("slow", "judge.timeout")])
-def test_a_judge_that_is_down_is_recorded_and_the_digest_is_not_stored(
+def test_a_digest_the_judge_was_down_for_waits_with_its_time_of_writing(
     host, manager, judge, ollama, monkeypatch, answer, code
 ):
     # The stand-in's slow answer takes a second and a half, which the judge's own deadline would wait for.
     monkeypatch.setattr(judge_client, "DEADLINE", 0.2)
+    monkeypatch.setattr(fact_store, "clock", lambda conn: READ)
     judge.answer = answer
     manager.on_session_end(session())
     assert others(host) == [
         (code, "failed", None),
-        ("store.gate_error", "failed", f"{code}; the digest was not stored"),
+        ("store.gate_error", "failed", f"{code}; {digest.QUEUED}"),
     ]
     assert rows(host) == [] and ollama.sent == []
+    ((kept, tries),) = waiting()
+    assert kept == queue.WaitingDigest(DIGEST, None, AGENT, "s1", READ.isoformat()) and tries == 1
+    # In a table of its own: a build from before it reads the other two, and finds nothing new there.
+    assert queue.waiting() == [] and queue.waiting_turns() == []
     assert [(result, detail["digest_chars"]) for result, detail in ends(host)] == [("ok", len(DIGEST))]
+
+
+def test_a_key_in_a_digest_that_waits_is_not_in_the_queues_file(host, model, judge):
+    judge.answer = "error"
+    model.content = json.dumps({"summary": f"The staging key {FAKE} was rotated on Postgres 18.", "open_items": []})
+    provider = custom_build.CustomBuildProvider()
+    provider.initialize("s1")
+    provider.on_session_end(session())
+    file = pathlib.Path(os.environ["HERMES_HOME"]) / "plugin-data" / "custom_build" / "store_queue.db"
+    ((kept, _),) = waiting()
+    assert FAKE.encode() not in file.read_bytes() and b"Postgres 18" in file.read_bytes()
+    assert FAKE not in kept.body and "Postgres 18" in kept.body
 
 
 def test_a_request_the_judge_refuses_as_over_its_context_drops_the_digest(host, manager, judge, ollama):
@@ -328,7 +354,7 @@ def test_a_request_the_judge_refuses_as_over_its_context_drops_the_digest(host, 
         ("judge.error", "failed", "the judge refused the request as over its context"),
         ("store.gate_error", "failed", "the judge refused the request; the digest is dropped"),
     ]
-    assert rows(host) == [] and ollama.sent == []
+    assert rows(host) == [] and ollama.sent == [] and waiting() == []
 
 
 def test_a_digest_the_judge_does_not_keep_is_dropped_and_is_not_a_failure(host, manager, judge):
@@ -356,6 +382,139 @@ def test_a_digest_is_embedded_with_thirty_seconds_for_each_request(host, manager
     monkeypatch.setattr(embedding, "for_store", timed)
     manager.on_session_end(session())
     assert given == [30.0]
+
+
+# The retry of a digest that waits, at a primary start
+
+
+def start(context="primary"):
+    """A provider started in another session, as Hermes starts one, which retries what waits."""
+    custom_build.CustomBuildProvider().initialize("s2", agent_context=context)
+
+
+def created(db):
+    with psycopg.connect(db["owner"], autocommit=True) as owner:
+        return [at for (at,) in owner.execute("select created_at from memory.facts order by created_at").fetchall()]
+
+
+@pytest.fixture
+def waits(host, manager, judge, monkeypatch):
+    """A digest of the session `s1`, written at READ, that waits because the judge was down; the judge is up again."""
+    with monkeypatch.context() as patched:
+        patched.setattr(fact_store, "clock", lambda conn: READ)
+        judge.answer = "error"
+        manager.on_session_end(session())
+    judge.answer = "scores"
+    judge.sent.clear()
+    return host
+
+
+def test_a_waiting_digest_is_stored_at_the_next_primary_start_with_its_own_time(waits):
+    start()
+    # Its own session's, and the time it was written, not the time of this start.
+    assert rows(waits) == [(DIGEST, "digest", "digest", "assistant_inferred", None, "s1", None)]
+    assert created(waits) == [READ] and waiting() == []
+    with psycopg.connect(waits["owner"], autocommit=True) as owner:
+        last = owner.execute(
+            "select code, result, reason, detail from memory.events order by id desc limit 1"
+        ).fetchone()
+    assert last == ("store.gate_error", "degraded", "resolved on retry", {"attempts": 2})
+
+
+def test_a_waiting_digest_written_before_one_stored_since_is_dropped_and_leaves(waits, manager, model):
+    # The session ended again while the first digest waited, and that later digest is stored.
+    model.content = json.dumps(LATER)
+    manager.on_session_end(session())
+    start()
+    assert [body for body, *_ in rows(waits)] == [LATER["summary"]] and waiting() == []
+    assert others(waits)[-1] == ("digest.dropped", "ok", fact_store.DIGEST_LATER)
+
+
+def test_a_waiting_digest_the_gate_drops_leaves_the_queue(waits, judge):
+    judge.scores = {WORTH: 0.1}
+    start()
+    assert rows(waits) == [] and waiting() == [] and others(waits)[-1] == ("digest.dropped", "ok", digest.NOT_KEPT)
+
+
+@pytest.mark.parametrize(("answer", "code"), [("error", "judge.error"), ("slow", "judge.timeout")])
+def test_a_judge_still_down_leaves_the_digest_waiting_and_ends_the_pass(waits, judge, monkeypatch, answer, code):
+    monkeypatch.setattr(judge_client, "DEADLINE", 0.2)
+    queue.add_digest(queue.WaitingDigest("Another session's record.", None, AGENT, "s9", READ.isoformat()))
+    judge.answer = answer
+    start()
+    # A try is counted for the one that was asked about, and the other was not asked about.
+    assert len(judge.sent) == 1 and sorted(tries for _, tries in waiting()) == [1, 2]
+    assert others(waits)[-2:] == [
+        (code, "failed", None),
+        ("store.gate_error", "failed", f"{code}; {digest.QUEUED}"),
+    ]
+    assert rows(waits) == []
+
+
+def test_the_digest_tried_least_is_asked_about_first(waits, judge):
+    ((row, _, _),) = queue.waiting_digests()
+    queue.digest_again(row)
+    queue.digest_again(row)
+    queue.add_digest(queue.WaitingDigest("Another session's record.", None, AGENT, "s9", READ.isoformat()))
+    judge.answer = "error"
+    start()
+    ((_, asked, _),) = judge.sent
+    assert asked["state"] == {"digest": "Another session's record."}
+
+
+def test_a_request_the_judge_refuses_at_a_start_drops_the_digest_and_the_pass_goes_on(waits, judge):
+    queue.add_digest(queue.WaitingDigest("Another session's record.", None, AGENT, "s9", READ.isoformat()))
+    judge.answer = "too big"
+    start()
+    assert len(judge.sent) == 2 and waiting() == [] and rows(waits) == []
+    assert others(waits)[-1] == ("store.gate_error", "failed", "the judge refused the request; the digest is dropped")
+
+
+def test_an_ollama_that_is_down_leaves_the_digest_waiting_and_ends_the_pass(waits, judge, ollama):
+    queue.add_digest(queue.WaitingDigest("Another session's record.", None, AGENT, "s9", READ.isoformat()))
+    ollama.answer = "error"
+    start()
+    assert len(judge.sent) == 1 and sorted(tries for _, tries in waiting()) == [1, 2]
+    assert [(code, result) for code, result, _ in others(waits)][-1] == ("embed.unavailable", "failed")
+
+
+def test_a_retried_digest_is_embedded_with_five_seconds_for_each_request(waits, monkeypatch):
+    given = []
+    for_store = embedding.for_store
+
+    def timed(conn, url, text, *, timeout):
+        given.append(timeout)
+        return for_store(conn, url, text, timeout=timeout)
+
+    monkeypatch.setattr(embedding, "for_store", timed)
+    start()
+    assert given == [5.0]
+
+
+def test_a_store_that_cannot_be_opened_counts_no_try(waits, judge, monkeypatch, caplog):
+    caplog.set_level(logging.DEBUG, logger=failures.__name__)
+    away = psycopg.conninfo.make_conninfo(waits["agent"], host="127.0.0.1", port=1)
+    monkeypatch.setattr(custom_build, "_read_settings", lambda: (AGENT, away))
+    start()
+    assert judge.sent == [] and [tries for _, tries in waiting()] == [1]
+    codes = [json.loads(record.getMessage())["code"] for record in caplog.records if record.name == failures.__name__]
+    assert codes == ["db.unreachable", "events.write_failed"]
+
+
+def test_a_store_that_is_down_is_asked_once_a_start_though_a_fact_and_a_digest_both_wait(waits, monkeypatch, caplog):
+    caplog.set_level(logging.DEBUG, logger=failures.__name__)
+    queue.add(queue.Waiting("Andrew takes his coffee without sugar.", "user_stated", None, AGENT, "s1", "explicit"))
+    away = psycopg.conninfo.make_conninfo(waits["agent"], host="127.0.0.1", port=1)
+    monkeypatch.setattr(custom_build, "_read_settings", lambda: (AGENT, away))
+    start()
+    codes = [json.loads(record.getMessage())["code"] for record in caplog.records if record.name == failures.__name__]
+    assert codes == ["db.unreachable", "events.write_failed"] and [tries for _, tries in waiting()] == [1]
+
+
+@pytest.mark.parametrize("context", ["subagent", "cron", "flush"])
+def test_a_session_that_is_not_primary_retries_no_waiting_digest(waits, judge, context):
+    start(context)
+    assert judge.sent == [] and [tries for _, tries in waiting()] == [1]
 
 
 # Nothing of a session leaves the host with a key in it

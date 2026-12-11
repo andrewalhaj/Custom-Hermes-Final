@@ -3,8 +3,9 @@
 It is a file of the plugin's own under the Hermes home, which a reinstall leaves in place. A fact the
 store function could not compare with a stored one waits on its own. A fact the extraction model
 proposed that the judge failed on, or never got to, waits with its turn, kept once with all its facts
-still undecided. Everything is redacted before it comes here. Nothing in this module is caught: a queue
-that cannot be opened or written is a crash.
+still undecided. A session's digest the judge could not be asked about waits in a table of its own, with
+the time it was written. Everything is redacted before it comes here. Nothing in this module is caught: a
+queue that cannot be opened or written is a crash.
 """
 
 import contextlib
@@ -19,7 +20,7 @@ from plugins.plugin_storage import plugin_db
 EXPLICIT: Final = "explicit"
 EXTRACTED: Final = "extracted"
 # A session's digest, which the store function takes as a fact is taken. It asks the judge nothing there,
-# so it never waits in this queue.
+# so a digest never waits as a `Waiting`: one the gate's judge was down for waits as a `WaitingDigest`.
 DIGEST: Final = "digest"
 
 _FILE: Final = "store_queue.db"
@@ -33,6 +34,11 @@ _TABLE: Final = (
 _TURNS: Final = (
     "create table if not exists queued_turns"
     " (id integer primary key autoincrement, turn text not null, attempts integer not null)"
+)
+# A table of its own for the same reason: a build from before it reads neither a digest nor this table.
+_DIGESTS: Final = (
+    "create table if not exists queued_digests"
+    " (id integer primary key autoincrement, digest text not null, attempts integer not null)"
 )
 
 
@@ -83,10 +89,29 @@ class WaitingTurn(NamedTuple):
     queued_at: str | None = None
 
 
+class WaitingDigest(NamedTuple):
+    """A session's digest the judge could not be asked about, its text already redacted.
+
+    Attributes:
+        body: the digest as the model wrote it, redacted.
+        project, machine_name, session_id: the project's key or None, the machine that stores it, and the
+            session it is of.
+        written_at: when it was written, by the store's clock, as ISO text with its zone: the time its row
+            is to carry, however late it is stored.
+    """
+
+    body: str
+    project: str | None
+    machine_name: str
+    session_id: str
+    written_at: str
+
+
 def _open() -> contextlib.closing[sqlite3.Connection]:
     db = plugin_db("custom_build", _FILE)
     db.execute(_TABLE)
     db.execute(_TURNS)
+    db.execute(_DIGESTS)
     return contextlib.closing(db)
 
 
@@ -171,3 +196,32 @@ def turn_keeps(row: int, turn: WaitingTurn) -> None:
     """Leave `turn` at `row` in place of the turn there, as when fewer of its facts are still undecided."""
     with _open() as db, db:
         db.execute("update queued_turns set turn = ? where id = ?", (json.dumps(turn._asdict()), row))
+
+
+def add_digest(digest: WaitingDigest) -> None:
+    """Put `digest` in the queue, with one try counted, the one that just failed."""
+    with _open() as db, db:
+        db.execute("insert into queued_digests (digest, attempts) values (?, 1)", (json.dumps(digest._asdict()),))
+
+
+def waiting_digests() -> list[tuple[int, WaitingDigest, int]]:
+    """Every digest in the queue as (its row, the digest, its tries so far), the least tried and then the oldest first."""
+    with _open() as db:
+        # The cast: sqlite3 gives rows of anything, and these three columns are what the table declares.
+        rows = cast(
+            list[tuple[int, str, int]],
+            db.execute("select id, digest, attempts from queued_digests order by attempts, id").fetchall(),
+        )
+    return [(row, WaitingDigest(**json.loads(text)), attempts) for row, text, attempts in rows]
+
+
+def digest_done(row: int) -> None:
+    """Take the digest at `row` out of the queue: it was stored or dropped, or never can be stored."""
+    with _open() as db, db:
+        db.execute("delete from queued_digests where id = ?", (row,))
+
+
+def digest_again(row: int) -> None:
+    """Count one more try for the digest at `row`, which stays in the queue."""
+    with _open() as db, db:
+        db.execute("update queued_digests set attempts = attempts + 1 where id = ?", (row,))
