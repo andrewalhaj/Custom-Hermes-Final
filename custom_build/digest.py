@@ -186,7 +186,6 @@ def store(
     project: str | None,
     machine_name: str,
     session_id: str,
-    turn: int | None,
     url: str,
     at: judge.At,
     timeout: float,
@@ -225,12 +224,9 @@ def store(
             source=machine_name,
             project=project,
             session_id=session_id,
-            turn=turn,
             reason=NOT_KEPT,
             detail={"worth_keeping": worth},
         )
         return {"dropped": NOT_KEPT}
-    digest = store_queue.Waiting(
-        body, "assistant_inferred", project, machine_name, session_id, store_queue.DIGEST, source_turn=turn
-    )
+    digest = store_queue.Waiting(body, "assistant_inferred", project, machine_name, session_id, store_queue.DIGEST)
     return fact_store.attempt(conn, digest, url, at, timeout=timeout)

@@ -212,7 +212,7 @@ def _store(
     try:
         return _write(conn, fact, vector, build, at, replaces)
     # Before the handler for a lost connection: a deadlock is one of psycopg's OperationalErrors.
-    except (psycopg.errors.ExclusionViolation, psycopg.errors.DeadlockDetected):
+    except (psycopg.errors.ExclusionViolation, psycopg.errors.DeadlockDetected) as exc:
         # The store keeps a session to one current digest and checks at commit. Two ends of a session at the
         # same moment do not see each other's digest, so both insert: this commit was refused once the
         # other's was in, or, where each waited for the other, was the one ended as a deadlock.
@@ -225,8 +225,8 @@ def _store(
             source=fact.machine_name,
             project=fact.project,
             session_id=fact.session_id,
-            turn=fact.source_turn,
             reason=DIGEST_RACED,
+            detail={"sqlstate": exc.sqlstate},
         )
         return {"dropped": DIGEST_RACED}
     except psycopg.OperationalError:
@@ -397,19 +397,9 @@ def _write_digest(
     with conn.transaction():
         written = conn.execute(
             "insert into memory.facts"
-            " (body, basis, project, source, session_id, kind, origin, source_turn, embedding, embedding_model)"
-            " values (%s, %s, %s, %s, %s, 'digest', %s, %s, %s, %s) returning id::text",
-            (
-                fact.body,
-                fact.basis,
-                fact.project,
-                fact.machine_name,
-                fact.session_id,
-                fact.origin,
-                fact.source_turn,
-                vector,
-                build,
-            ),
+            " (body, basis, project, source, session_id, kind, origin, embedding, embedding_model)"
+            " values (%s, %s, %s, %s, %s, 'digest', %s, %s, %s) returning id::text",
+            (fact.body, fact.basis, fact.project, fact.machine_name, fact.session_id, fact.origin, vector, build),
         ).fetchone()
         if written is None:
             raise RuntimeError("the insert returned no row")
