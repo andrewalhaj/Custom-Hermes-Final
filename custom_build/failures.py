@@ -39,7 +39,7 @@ CATALOG: Final[dict[str, str]] = {
     "judge.error": "The judge model errors",
     "rerank.fallback": "The judge could not rerank, and the pool kept its fused order (degraded)",
     "action.skipped": "Not a failure: the action query was skipped, because the message asks for no work",
-    "store.gate_error": "The judge failed during a write; the fact is queued, or dropped when the judge refuses the request",
+    "store.gate_error": "The judge failed during a write; the fact or the session's digest is queued, or dropped when the judge refuses the request",
     "extract.error": "The extraction model failed or answered something other than a list of facts",
     "extract.refused": "The extraction model's provider refused the account: logged out, billing, or forbidden",
     "extract.turn": "Not a failure: a turn went through extraction; detail holds its counts and sizes, never content",
