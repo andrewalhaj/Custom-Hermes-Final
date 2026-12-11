@@ -70,8 +70,12 @@ def attempt(
         store.gate_error (failed); db.query (degraded) when another call stored the same text first, which
         is answered {"stored": id} with that call's fact; digest.dropped (ok) with {"dropped": ...}.
     Raises: any other psycopg error; RuntimeError when the fact to supersede is no longer current, with
-        nothing written; what `store_queue.add` raises for a queue that cannot be written.
+        nothing written; what `store_queue.add` raises for a queue that cannot be written; ValueError for a
+        digest that names no session, before it is embedded.
     """
+    # The store's rule of one current digest to a session does not see a digest that names none.
+    if fact.origin == store_queue.DIGEST and not fact.session_id:
+        raise ValueError("a digest needs the session it is of")
     try:
         vector, build = embedding.for_store(
             conn, url, fact.body[:EMBED_CHARS], timeout=embedding.EMBED_SECONDS if timeout is None else timeout
