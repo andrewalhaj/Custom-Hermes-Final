@@ -4,7 +4,8 @@
 the extraction task's unless a profile gives it an `auxiliary.custom_build_digest` block. `transcript` is
 what the model is given of a session, and `is_long` says whether a session has the messages a digest
 needs. `store` puts a written digest to the judge's gate and through the store function, and
-`at_session_end` is the whole of it for one session's end, which records what failed.
+`at_session_end` is the whole of it for one session's end, which records what failed. A digest the judge
+could not be asked about waits in `store_queue`, and `retry_waiting` puts it to the judge again.
 """
 
 import datetime
@@ -18,7 +19,7 @@ import openai
 import psycopg
 from psycopg.rows import TupleRow
 
-from . import extraction, fact_store, failures, judge, project, store_queue, write_path
+from . import embedding, extraction, fact_store, failures, judge, project, store_queue, write_path
 
 TASK: Final = "custom_build_digest"
 DISPLAY_NAME: Final = "Custom build: session digest"
@@ -41,7 +42,9 @@ PROMPT: Final = (
 # Why a digest was not stored when the judge's gate dropped it.
 NOT_KEPT: Final = "the judge did not keep it"
 # What became of a digest the judge could not be asked about, after the judge's own code.
-NOT_STORED: Final = "the digest was not stored"
+QUEUED: Final = "the digest is queued for retry"
+# And of one whose request the judge refuses as over its context, which it would refuse again.
+REFUSED: Final = "the judge refused the request; the digest is dropped"
 
 
 class Failed(Exception):
@@ -256,6 +259,55 @@ def store(
     return fact_store.attempt(conn, digest, url, at, timeout=timeout, written_at=written_at)
 
 
+def _settle(
+    conn: psycopg.Connection[TupleRow],
+    body: str,
+    *,
+    project: str | None,
+    machine_name: str,
+    session_id: str,
+    written_at: datetime.datetime,
+    url: str,
+    at: judge.At,
+    timeout: float,
+) -> Mapping[str, object] | str:
+    """Put a digest through `store`, and say what became of it when the judge could not be asked.
+
+    Returns: what `store` answers; {"dropped": REFUSED} when the judge refuses the request as over its
+        context; or the judge's own code, as text, when it is down, for the caller to leave the digest
+        waiting.
+    Records: judge.timeout or judge.error (failed) when the judge is down; judge.error, then
+        store.gate_error (failed) with REFUSED, when it refuses the request; what `store` records.
+    Raises: what `store` raises, but for the judge's three.
+    """
+    record = functools.partial(failures.record, conn, source=machine_name, project=project, session_id=session_id)
+    down = ""
+    try:
+        return store(
+            conn,
+            body,
+            project=project,
+            machine_name=machine_name,
+            session_id=session_id,
+            written_at=written_at,
+            url=url,
+            at=at,
+            timeout=timeout,
+        )
+    except judge.Refused:
+        record("judge.error", "failed", reason="the judge refused the request as over its context")
+        record("store.gate_error", "failed", reason=REFUSED)
+        return {"dropped": REFUSED}
+    except judge.Timeout:
+        down = "judge.timeout"
+    except judge.Failed:
+        down = "judge.error"
+    # The judge's own code, as for a fact: the daily report counts a judge that is down under it,
+    # whatever was being written.
+    record(down, "failed")
+    return down
+
+
 def at_session_end(
     messages: list[dict[str, object]] | None,
     *,
@@ -272,20 +324,21 @@ def at_session_end(
     transcript is built. The transcript is built once, and one with no text is sent to no
     model. A written digest goes through `store`, in the project of the session's workspace, with
     `fact_store.EXTRACT_EMBED_SECONDS` for each request to the Ollama. A digest the judge could not be
-    asked about is not stored, and does not wait.
+    asked about is not stored: it waits in `store_queue`, redacted, with its time of writing, for
+    `retry_waiting`.
 
-    Records: digest.refused or digest.error (failed) when the model fails; judge.timeout or judge.error
-        (failed), then store.gate_error (failed) with that code and NOT_STORED as its reason, when the judge
-        is down; judge.error, then store.gate_error (failed), when it refuses the request as over its
-        context; what `store` records; and last, for an end that built a transcript, digest.session (ok, or
+    Records: digest.refused or digest.error (failed) when the model fails; what `_settle` records, and then
+        store.gate_error (failed) with the judge's code and QUEUED as its reason when the digest waits; what
+        `store` records; and last, for an end that built a transcript, digest.session (ok, or
         empty when the transcript has no text), whose detail holds counts and sizes only: messages (the
         session's, system prompts not counted), sent, bounded, chars (of the transcript), digest_chars (0
         when the model wrote none) and seconds. An end that crashes records none, and no event carries a
         turn. Also what `failures.connect` records.
     Raises: settings.Unusable; what `project.current` raises; ValueError for a session that is to have a
         digest and names none, before anything is sent; what psycopg raises for the lookup of the session's
-        digest and for the read of the store's clock; what `store` raises, but for the judge's three;
-        ImportError when Hermes's redactor cannot be imported.
+        digest and for the read of the store's clock; what `store` raises, but for the judge's three; what
+        `store_queue` raises for a queue that cannot be written; ImportError when Hermes's redactor cannot be
+        imported.
     """
     started = time.monotonic()
     machine_name, database_url = read_settings()
@@ -318,31 +371,25 @@ def at_session_end(
             if model_failed:
                 record(model_failed, "failed")
         if written:
-            down = ""
-            try:
-                store(
-                    conn,
-                    written,
-                    project=key,
-                    machine_name=machine_name,
-                    session_id=session_id,
-                    written_at=written_at,
-                    url=url,
-                    at=at,
-                    timeout=fact_store.EXTRACT_EMBED_SECONDS,
+            # Redacted here too, though `store` redacts what it is given: this is the text that waits.
+            body = failures.redact(written).strip()
+            settled = _settle(
+                conn,
+                body,
+                project=key,
+                machine_name=machine_name,
+                session_id=session_id,
+                written_at=written_at,
+                url=url,
+                at=at,
+                timeout=fact_store.EXTRACT_EMBED_SECONDS,
+            )
+            if isinstance(settled, str):
+                # The judge's code is on record before the queue is written, which can crash.
+                store_queue.add_digest(
+                    store_queue.WaitingDigest(body, key, machine_name, session_id, written_at.isoformat())
                 )
-            except judge.Refused:
-                record("judge.error", "failed", reason="the judge refused the request as over its context")
-                record("store.gate_error", "failed", reason="the judge refused the request; the digest is dropped")
-            except judge.Timeout:
-                down = "judge.timeout"
-            except judge.Failed:
-                down = "judge.error"
-            if down:
-                # The judge's own code first, as for a fact: the daily report counts a judge that is down
-                # under it, whatever was being written.
-                record(down, "failed")
-                record("store.gate_error", "failed", reason=f"{down}; {NOT_STORED}")
+                record("store.gate_error", "failed", reason=f"{settled}; {QUEUED}")
         record(
             "digest.session",
             "ok" if read.rows else "empty",
@@ -355,5 +402,71 @@ def at_session_end(
                 "seconds": round(time.monotonic() - started, 2),
             },
         )
+    finally:
+        conn.close()
+
+
+def retry_waiting(
+    *, read_settings: failures.ReadSettings, read_ollama_url: Callable[[], str], read_judge: Callable[[], judge.At]
+) -> None:
+    """Put each digest that waits in `store_queue` to the judge again, and store the ones it keeps.
+
+    The digests tried least go first, and each is stored as the machine, the project and the session it was
+    queued with, with the time it was written, so that one that waited replaces no digest written since.
+    Each request to the Ollama has `embedding.EMBED_SECONDS`, the wait a store at a start has. A digest that
+    is stored, already held, dropped, or refused by the judge as over its context leaves the queue. The pass
+    ends, the digest staying, when the judge is down or the store function fails for it: a service that is
+    down is asked once a start. A try is counted before it is made, so one whose try raises is counted.
+    Nothing is read or opened for an empty queue, and a store that cannot be opened leaves the queue as it
+    was.
+
+    Records: store.gate_error (degraded), with its tries in the detail, for each digest that leaves stored
+        or held; store.gate_error (failed), with the judge's code and QUEUED as its reason, when the judge is
+        still down; what `_settle` and `failures.connect` record.
+    Raises: settings.Unusable; what `store_queue` raises for a queue that cannot be read or written; what
+        `_settle` raises.
+    """
+    queued = store_queue.waiting_digests()
+    if not queued:
+        return
+    machine_name, database_url = read_settings()
+    url = read_ollama_url()
+    at = read_judge()
+    conn = failures.connect(machine_name, database_url)[0]
+    if conn is None:
+        return
+    try:
+        for row, waiting, attempts in queued:
+            # Counted before it is made: a try that crashes then still moves its digest behind the others.
+            store_queue.digest_again(row)
+            settled = _settle(
+                conn,
+                waiting.body,
+                project=waiting.project,
+                machine_name=waiting.machine_name,
+                session_id=waiting.session_id,
+                written_at=datetime.datetime.fromisoformat(waiting.written_at),
+                url=url,
+                at=at,
+                timeout=embedding.EMBED_SECONDS,
+            )
+            record = functools.partial(
+                failures.record,
+                conn,
+                source=waiting.machine_name,
+                project=waiting.project,
+                session_id=waiting.session_id,
+            )
+            if isinstance(settled, str):
+                record("store.gate_error", "failed", reason=f"{settled}; {QUEUED}")
+                return
+            if "error" in settled:
+                # The Ollama or the store, recorded by the store function: taken as down, and not asked again.
+                return
+            if "stored" in settled:
+                # Recorded before the digest leaves: a queue that cannot be written then crashes with the
+                # retry on record, and the next start finds the digest held and records it once more.
+                record("store.gate_error", "degraded", reason="resolved on retry", detail={"attempts": attempts + 1})
+            store_queue.digest_done(row)
     finally:
         conn.close()

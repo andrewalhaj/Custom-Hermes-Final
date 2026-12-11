@@ -88,9 +88,10 @@ class CustomBuildProvider(MemoryProvider):
         """Keep the session's name and, in a primary session, retry what the judge left undecided.
 
         The facts that wait go first, as `fact_store.retry_queued` does, then the turns, as `extraction.retry_turns`
-        does, unless the store could not be opened for the first.
+        does, then the digests, as `digest.retry_waiting` does, unless the store could not be opened for the
+        first.
 
-        Raises: what `fact_store.retry_queued` and `extraction.retry_turns` raise.
+        Raises: what `fact_store.retry_queued`, `extraction.retry_turns` and `digest.retry_waiting` raise.
         """
         self._session_id = session_id or None
         # Hermes names what kind of session starts, and asks that only a primary one writes: a subagent,
@@ -104,6 +105,7 @@ class CustomBuildProvider(MemoryProvider):
             extraction.retry_turns(
                 read_settings=_read_settings, read_ollama_url=_read_ollama_url, read_judge=_read_judge
             )
+            digest.retry_waiting(read_settings=_read_settings, read_ollama_url=_read_ollama_url, read_judge=_read_judge)
 
     @failures.boundary(_read_settings)
     def on_session_switch(
