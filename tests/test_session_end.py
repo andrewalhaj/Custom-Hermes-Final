@@ -1,0 +1,316 @@
+"""The provider's `on_session_end`: a long session's digest is written, judged and stored.
+
+Each case starts where Hermes does: its own memory manager, v0.23.1's, hands the session's messages to the
+provider. The digest model, the judge and the Ollama are each a stand-in server on this machine, the first
+reached through Hermes's real auxiliary client, and the store is the throwaway Postgres of the store tests.
+"""
+
+import json
+import logging
+import os
+
+import psycopg
+import pytest
+from agent.memory_manager import MemoryManager
+from agent.redact import register_redaction_patterns
+from agent.runtime_cwd import reset_session_cwd, set_session_cwd
+from conftest import AGENT, judge_at
+from test_digest import ANSWER, DIGEST
+from test_extraction import Model, route
+from test_store_fact import replaced
+
+import custom_build
+from custom_build import digest, embedding, failures, write_path
+from custom_build import judge as judge_client
+
+# Words of the digest's question, which the stand-in judge knows it by.
+WORTH = "record of this session"
+LATER = {"summary": "The replica was moved to Postgres 18 too.", "open_items": []}
+# Shaped like a Supabase key. A fake value, put together at run time so that no key-shaped literal sits in
+# the repository for a secret scanner to flag.
+FAKE = "sb_" + "secret_" + "N7UNd0UgjKTV-Uodkm0Hg0_xSvQ7d3m"
+
+
+def session(count=write_path.LONG_SESSION, *, said="Move staging to Postgres 18, step {number}."):
+    """A session of `count` messages, the user's and the assistant's in turn, after its system prompt."""
+    rows = [{"role": "system", "content": "You are an agent with a terminal."}]
+    for number in range(count):
+        role = "assistant" if number % 2 else "user"
+        rows.append({"role": role, "content": said.format(number=number)})
+    return rows
+
+
+@pytest.fixture
+def model(tmp_path, monkeypatch):
+    """The stand-in digest model, which the profile's digest task is routed to."""
+    # A key or a proxy from the environment of whoever runs the tests must not come into a request, and
+    # Hermes must find no provider of theirs to fall back on with a test's transcript.
+    for name in list(os.environ):
+        if name.upper().endswith(("_API_KEY", "_TOKEN", "_PROXY")):
+            monkeypatch.delenv(name)
+    register_redaction_patterns(custom_build.REDACTION_PATTERNS, source="plugin:custom_build")
+    server = Model()
+    server.content = ANSWER
+    route(tmp_path / "hermes-home", server, task=digest.TASK)
+    yield server
+    server.close()
+
+
+@pytest.fixture
+def host(db, model, ollama, judge, tmp_path, monkeypatch):
+    """What a session's end passes through on a host, each of it stood in.
+
+    The settings a provider reads, and the session's workspace, a directory outside any repository.
+    """
+    monkeypatch.setattr(custom_build, "_read_settings", lambda: (AGENT, db["agent"]))
+    monkeypatch.setattr(custom_build, "_read_ollama_url", lambda: ollama.url)
+    monkeypatch.setattr(custom_build, "_read_judge", lambda: judge_at(judge))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    token = set_session_cwd(str(plain))
+    yield db
+    reset_session_cwd(token)
+
+
+@pytest.fixture
+def manager(host):
+    """Hermes's own memory manager, with the provider started in a primary session."""
+    started = MemoryManager()
+    started.add_provider(custom_build.CustomBuildProvider())
+    started.initialize_all("s1", platform="cli")
+    yield started
+    started.shutdown_all()
+
+
+def rows(db):
+    """(text, kind, origin, basis, project, session, turn) of each stored row, the oldest first."""
+    with psycopg.connect(db["owner"], autocommit=True) as owner:
+        return owner.execute(
+            "select body, kind, origin, basis, project, session_id, source_turn from memory.facts order by created_at"
+        ).fetchall()
+
+
+def ends(db):
+    """(result, detail) of each event that sums up a session's end."""
+    with psycopg.connect(db["owner"], autocommit=True) as owner:
+        return owner.execute(
+            "select result, detail from memory.events where code = 'digest.session' order by id"
+        ).fetchall()
+
+
+def others(db):
+    """(code, result, reason) of every other event."""
+    with psycopg.connect(db["owner"], autocommit=True) as owner:
+        return owner.execute(
+            "select code, result, reason from memory.events where code <> 'digest.session' order by id"
+        ).fetchall()
+
+
+def nothing_was_sent(model, judge, ollama):
+    return model.sent == [] and judge.sent == [] and ollama.sent == []
+
+
+# When a digest is written
+
+
+def test_a_long_sessions_digest_is_stored_as_its_sessions(host, manager, model, judge):
+    manager.on_turn_start(3, "Move staging to Postgres 18.")
+    manager.on_session_end(session())
+    assert rows(host) == [(DIGEST, "digest", "digest", "assistant_inferred", None, "s1", None)]
+    assert others(host) == [] and [result for result, _ in ends(host)] == ["ok"]
+    # The model read the session without its system prompt, and the judge was asked about what it wrote.
+    ((_, sent, _),) = model.sent
+    assert json.loads(sent["messages"][1]["content"]) == session()[1:]
+    assert [body["state"] for _, body, _ in judge.sent] == [{"digest": DIGEST}]
+
+
+def test_no_event_of_a_sessions_end_carries_a_turn(host, manager):
+    manager.on_turn_start(3, "Move staging to Postgres 18.")
+    manager.on_session_end(session())
+    with psycopg.connect(host["owner"], autocommit=True) as owner:
+        assert owner.execute("select code, turn from memory.events").fetchall() == [("digest.session", None)]
+
+
+def test_a_short_session_with_no_digest_sends_nothing_and_records_nothing(host, manager, model, judge, ollama):
+    manager.on_session_end(session(write_path.LONG_SESSION - 1))
+    assert nothing_was_sent(model, judge, ollama) and rows(host) == []
+    assert ends(host) == [] and others(host) == []
+
+
+def test_a_session_that_has_a_digest_gets_a_new_one_though_it_is_short_again(host, manager, model):
+    manager.on_session_end(session())
+    # After an in-place compression the same session's transcript is a few messages.
+    model.content = json.dumps(LATER)
+    manager.on_session_end(session(4))
+    (first, *_), (second, *_) = rows(host)
+    assert (first, second) == (DIGEST, LATER["summary"])
+    assert len(replaced(host)) == 1 and [result for result, _ in ends(host)] == ["ok", "ok"]
+
+
+def test_another_sessions_digest_does_not_make_a_short_session_get_one(host, manager, model):
+    manager.on_session_end(session())
+    manager.on_session_switch("s2", reset=True)
+    sent = len(model.sent)
+    manager.on_session_end(session(4))
+    assert len(model.sent) == sent and len(rows(host)) == 1
+
+
+@pytest.mark.parametrize("context", ["subagent", "cron", "flush"])
+def test_a_session_that_is_not_primary_writes_no_digest(host, model, judge, ollama, context):
+    provider = custom_build.CustomBuildProvider()
+    provider.initialize("s1", agent_context=context)
+    provider.on_session_end(session())
+    assert nothing_was_sent(model, judge, ollama) and rows(host) == [] and ends(host) == [] and others(host) == []
+
+
+def test_a_long_session_that_names_no_session_raises_before_anything_is_sent(host, model, judge, ollama):
+    provider = custom_build.CustomBuildProvider()
+    provider.initialize("")
+    with pytest.raises(ValueError, match="session"):
+        provider.on_session_end(session())
+    assert nothing_was_sent(model, judge, ollama) and rows(host) == []
+
+
+def test_a_store_that_cannot_be_opened_sends_the_session_nowhere(
+    host, manager, model, judge, ollama, monkeypatch, caplog
+):
+    caplog.set_level(logging.DEBUG, logger=failures.__name__)
+    away = psycopg.conninfo.make_conninfo(host["agent"], host="127.0.0.1", port=1)
+    monkeypatch.setattr(custom_build, "_read_settings", lambda: (AGENT, away))
+    manager.on_session_end(session())
+    assert nothing_was_sent(model, judge, ollama)
+    codes = [json.loads(record.getMessage())["code"] for record in caplog.records if record.name == failures.__name__]
+    assert codes == ["db.unreachable", "events.write_failed"]
+
+
+# A session with no text
+
+
+def test_a_long_session_with_no_text_asks_no_model_and_is_recorded_as_empty(host, manager, model, judge, ollama):
+    # Twenty messages by their count, each a tool call with nothing said.
+    calls = [{"role": "assistant", "content": "", "tool_calls": [{"id": f"c{n}"}]} for n in range(20)]
+    manager.on_session_end(calls)
+    assert nothing_was_sent(model, judge, ollama) and rows(host) == [] and others(host) == []
+    ((result, detail),) = ends(host)
+    seconds = detail.pop("seconds")
+    assert result == "empty" and isinstance(seconds, float)
+    assert detail == {"messages": 20, "sent": 0, "bounded": 0, "chars": 0, "digest_chars": 0}
+
+
+# What a session's end records of its sizes
+
+
+def test_a_sessions_end_records_counts_and_sizes_and_no_content(host, manager, caplog):
+    caplog.set_level(logging.DEBUG, logger=failures.__name__)
+    long_one = "pg_dump: saving table data. " * 400  # 11,200 characters, over the bound on one message
+    messages = [*session(19), {"role": "tool", "content": long_one}]
+    manager.on_session_end(messages)
+    ((result, detail),) = ends(host)
+    seconds = detail.pop("seconds")
+    bounded = digest.transcript(messages)
+    assert result == "ok" and 0 <= seconds < 60
+    assert detail == {
+        "messages": 20,
+        "sent": 20,
+        "bounded": 1,
+        "chars": sum(len(row["content"]) for row in bounded.rows),
+        "digest_chars": len(DIGEST),
+    }
+    assert "pg_dump" not in caplog.text and "Postgres" not in caplog.text
+
+
+# What is not stored
+
+
+@pytest.mark.parametrize(("status", "code"), [(401, "digest.refused"), (500, "digest.error")])
+def test_a_model_that_fails_is_recorded_and_nothing_is_stored(host, manager, model, judge, ollama, status, code):
+    model.status = status
+    manager.on_session_end(session())
+    assert [(event, result) for event, result, _ in others(host)] == [(code, "failed")]
+    assert rows(host) == [] and judge.sent == [] and ollama.sent == []
+    # The sizes of what was sent are still on record, with no digest written.
+    ((result, detail),) = ends(host)
+    assert result == "ok" and detail["sent"] == 20 and detail["digest_chars"] == 0
+
+
+def test_an_answer_that_is_not_a_digest_is_recorded_as_an_error(host, manager, model):
+    model.content = "I could not summarise this."
+    manager.on_session_end(session())
+    assert [(event, result) for event, result, _ in others(host)] == [("digest.error", "failed")] and rows(host) == []
+
+
+@pytest.mark.parametrize(("answer", "code"), [("error", "judge.error"), ("slow", "judge.timeout")])
+def test_a_judge_that_is_down_is_recorded_and_the_digest_is_not_stored(
+    host, manager, judge, ollama, monkeypatch, answer, code
+):
+    # The stand-in's slow answer takes a second and a half, which the judge's own deadline would wait for.
+    monkeypatch.setattr(judge_client, "DEADLINE", 0.2)
+    judge.answer = answer
+    manager.on_session_end(session())
+    assert others(host) == [
+        (code, "failed", None),
+        ("store.gate_error", "failed", f"{code}; the digest was not stored"),
+    ]
+    assert rows(host) == [] and ollama.sent == []
+    assert [(result, detail["digest_chars"]) for result, detail in ends(host)] == [("ok", len(DIGEST))]
+
+
+def test_a_request_the_judge_refuses_as_over_its_context_drops_the_digest(host, manager, judge, ollama):
+    judge.answer = "too big"
+    manager.on_session_end(session())
+    assert others(host) == [
+        ("judge.error", "failed", "the judge refused the request as over its context"),
+        ("store.gate_error", "failed", "the judge refused the request; the digest is dropped"),
+    ]
+    assert rows(host) == [] and ollama.sent == []
+
+
+def test_a_digest_the_judge_does_not_keep_is_dropped_and_is_not_a_failure(host, manager, judge):
+    judge.scores = {WORTH: 0.1}
+    manager.on_session_end(session())
+    assert others(host) == [("digest.dropped", "ok", digest.NOT_KEPT)] and rows(host) == []
+    assert [result for result, _ in ends(host)] == ["ok"]
+
+
+def test_an_ollama_that_cannot_embed_is_recorded_and_nothing_is_stored(host, manager, ollama):
+    ollama.answer = "error"
+    manager.on_session_end(session())
+    assert [(event, result) for event, result, _ in others(host)] == [("embed.unavailable", "failed")]
+    assert rows(host) == [] and [result for result, _ in ends(host)] == ["ok"]
+
+
+def test_a_digest_is_embedded_with_thirty_seconds_for_each_request(host, manager, monkeypatch):
+    given = []
+    for_store = embedding.for_store
+
+    def timed(conn, url, text, *, timeout):
+        given.append(timeout)
+        return for_store(conn, url, text, timeout=timeout)
+
+    monkeypatch.setattr(embedding, "for_store", timed)
+    manager.on_session_end(session())
+    assert given == [30.0]
+
+
+# Nothing of a session leaves the host with a key in it
+
+
+def test_a_key_in_a_session_reaches_neither_a_model_the_ollama_the_store_nor_a_log(host, model, judge, ollama, caplog):
+    caplog.set_level(logging.DEBUG, logger=failures.__name__)
+    # The model repeats the key in what it writes, as one that copies from its transcript would.
+    model.content = json.dumps({"summary": f"The staging key {FAKE} was rotated.", "open_items": []})
+    # Handed to the provider itself: Hermes's memory manager redacts a session before it hands it over, and
+    # the build redacts whatever it is given.
+    provider = custom_build.CustomBuildProvider()
+    provider.initialize("s1")
+    provider.on_session_end(session(said=f"Rotate the staging key {FAKE}, step {{number}}."))
+    for sent in (model.sent, judge.sent):
+        assert FAKE not in json.dumps([body for _, body, _ in sent])
+    assert FAKE not in json.dumps([body for _, body in ollama.sent])
+    assert len(rows(host)) == 1 and FAKE not in json.dumps(rows(host)) and FAKE not in caplog.text
+
+
+def test_the_code_of_a_sessions_end_is_in_the_catalog_and_is_not_a_failure():
+    assert "digest.session" in failures.CATALOG and "digest.session" not in failures.SEVERITY

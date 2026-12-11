@@ -33,6 +33,16 @@ SESSION = [
 READ = [ASKED, SHOWN, {"role": "assistant", "content": "Staging is on 18."}]
 
 
+def read(messages):
+    """What the model is given of `messages`."""
+    return digest.transcript(messages).rows
+
+
+def write(messages):
+    """The digest the model writes of `messages`, as a session's end asks for it."""
+    return digest.write(read(messages))
+
+
 @pytest.fixture
 def models(tmp_path, monkeypatch):
     """Two stand-in servers, the first of which the digest task is routed to."""
@@ -59,7 +69,7 @@ def model(models):
 
 
 def test_the_transcript_goes_to_the_routed_model_and_its_digest_comes_back(model):
-    assert digest.write(SESSION) == DIGEST
+    assert write(SESSION) == DIGEST
     ((path, body, authorization),) = model.sent
     assert path == "/v1/chat/completions" and authorization == "Bearer not-a-key" and body["model"] == "stand-in"
     system, user = body["messages"]
@@ -83,13 +93,13 @@ def test_the_task_is_the_digests_own():
 )
 def test_the_answer_is_read_as_a_summary_and_its_open_items(model, content, written):
     model.content = content
-    assert digest.write(SESSION) == written
+    assert write(SESSION) == written
 
 
 def test_an_open_item_is_written_on_one_line(model):
     # Left with its line break, one item reads as two in the list, or as a line with no dash.
     model.content = json.dumps({"summary": SUMMARY, "open_items": ["Move the replica\n- to Postgres 18.", OPEN[1]]})
-    assert digest.write(SESSION) == SUMMARY + "\n\nOpen items:\n- Move the replica - to Postgres 18.\n- " + OPEN[1]
+    assert write(SESSION) == SUMMARY + "\n\nOpen items:\n- Move the replica - to Postgres 18.\n- " + OPEN[1]
 
 
 @pytest.mark.parametrize(
@@ -115,7 +125,7 @@ def test_an_open_item_is_written_on_one_line(model):
 )
 def test_a_character_the_store_cannot_take_is_cleaned_out_of_a_digest(model, content, written):
     model.content = content
-    assert digest.write(SESSION) == written
+    assert write(SESSION) == written
 
 
 @pytest.mark.parametrize(
@@ -129,7 +139,7 @@ def test_a_character_the_store_cannot_take_is_cleaned_out_of_a_digest(model, con
 def test_a_summary_or_an_open_item_of_nothing_but_a_nul_is_a_blank_one(model, content):
     model.content = content
     with pytest.raises(digest.Failed) as error:
-        digest.write(SESSION)
+        write(SESSION)
     assert refused_or_failed(error) == "digest.error"
 
 
@@ -137,7 +147,7 @@ def test_a_message_is_sent_as_it_is_written_and_not_escaped(model):
     # Escaped to ASCII, each letter here would go out as six characters, and the cap would bound a sixth
     # of what is sent.
     said_in_arabic = {"role": "user", "content": "انقل قاعدة البيانات إلى الإصدار 18"}
-    digest.write([said_in_arabic])
+    write([said_in_arabic])
     ((_, body, _),) = model.sent
     (_, user) = body["messages"]
     assert said_in_arabic["content"] in user["content"] and json.loads(user["content"]) == [said_in_arabic]
@@ -145,7 +155,7 @@ def test_a_message_is_sent_as_it_is_written_and_not_escaped(model):
 
 def test_a_character_that_cannot_be_encoded_does_not_stop_the_digest(model):
     # Half of a pair, as a bad paste or a tool's undecodable output leaves it: no request can carry it.
-    digest_of = digest.write([{"role": "tool", "content": "The build log ends in \ud83d and exit code 0."}])
+    digest_of = write([{"role": "tool", "content": "The build log ends in \ud83d and exit code 0."}])
     assert digest_of == DIGEST
     ((_, body, _),) = model.sent
     (read,) = json.loads(body["messages"][1]["content"])
@@ -153,7 +163,7 @@ def test_a_character_that_cannot_be_encoded_does_not_stop_the_digest(model):
 
 
 def test_a_key_in_a_message_does_not_leave_the_host(model):
-    digest.write([{"role": "user", "content": f"Use {FAKE} for it."}, {"role": "tool", "content": f"KEY={FAKE}"}])
+    write([{"role": "user", "content": f"Use {FAKE} for it."}, {"role": "tool", "content": f"KEY={FAKE}"}])
     sent = json.dumps([body for _, body, _ in model.sent])
     assert FAKE not in sent and "Use " in sent and "KEY=" in sent
 
@@ -162,12 +172,12 @@ def test_a_key_in_a_message_does_not_leave_the_host(model):
 
 
 def test_the_transcript_leaves_out_system_prompts_and_messages_with_no_text():
-    assert digest.transcript(SESSION) == READ
-    assert digest.transcript(None) == [] and digest.transcript([]) == []
+    assert read(SESSION) == READ
+    assert read(None) == [] and read([]) == []
 
 
 def test_a_message_of_nothing_but_space_has_no_text():
-    assert digest.transcript([ASKED, {"role": "assistant", "content": "  \n"}, SHOWN]) == [ASKED, SHOWN]
+    assert read([ASKED, {"role": "assistant", "content": "  \n"}, SHOWN]) == [ASKED, SHOWN]
 
 
 def said(number):
@@ -177,19 +187,19 @@ def said(number):
 def test_a_transcript_over_the_cap_keeps_its_newest_messages_whole(monkeypatch):
     # Room for two messages and part of a third, which is left out and not cut.
     monkeypatch.setattr(digest, "MAX_CHARS", 60)
-    assert digest.transcript([said(number) for number in range(1, 6)]) == [said(4), said(5)]
+    assert read([said(number) for number in range(1, 6)]) == [said(4), said(5)]
 
 
 def test_a_newest_message_over_the_cap_alone_is_cut_and_not_left_out(monkeypatch):
     monkeypatch.setattr(digest, "MAX_CHARS", 10)
-    assert digest.transcript([said(1), said(2)]) == [{"role": "user", "content": "message 02"}]
+    assert read([said(1), said(2)]) == [{"role": "user", "content": "message 02"}]
 
 
 def test_a_message_is_redacted_before_it_is_cut(monkeypatch):
     # Cut first, the key's first half is no key to the redactor, and would be sent as it is.
     register_redaction_patterns(custom_build.REDACTION_PATTERNS, source="plugin:custom_build")
     monkeypatch.setattr(digest, "MAX_CHARS", 25)
-    (row,) = digest.transcript([{"role": "tool", "content": FAKE}])
+    (row,) = read([{"role": "tool", "content": FAKE}])
     assert row["content"] and FAKE[10:25] not in row["content"]
 
 
@@ -205,19 +215,32 @@ def bound(monkeypatch, chars, head, tail):
 def test_a_message_over_its_bound_keeps_its_start_and_its_end_and_says_what_was_left_out(monkeypatch):
     bound(monkeypatch, 40, 10, 5)
     printed = "pg_upgrade " + "." * 30 + " done"
-    (row,) = digest.transcript([{"role": "tool", "content": printed}])
+    (row,) = read([{"role": "tool", "content": printed}])
     assert row == {"role": "tool", "content": "pg_upgrade\n[31 characters of this message left out]\n done"}
 
 
 @pytest.mark.parametrize(("length", "whole"), [(5999, True), (6000, True), (6001, False)])
 def test_a_message_is_bounded_only_over_six_thousand_characters(length, whole):
-    (row,) = digest.transcript([{"role": "tool", "content": "x" * length}])
+    (row,) = read([{"role": "tool", "content": "x" * length}])
     assert (row["content"] == "x" * length) is whole and len(row["content"]) <= length
+
+
+def test_a_transcript_says_how_many_of_its_messages_were_bounded():
+    over = {"role": "tool", "content": "x" * (write_path.MESSAGE_CHARS + 1)}
+    assert digest.transcript([ASKED, over, SHOWN, over]).bounded == 2
+    assert digest.transcript(SESSION).bounded == 0 and digest.transcript(None).bounded == 0
+
+
+def test_a_bounded_message_the_cap_leaves_out_is_not_counted(monkeypatch):
+    monkeypatch.setattr(digest, "MAX_CHARS", 20)
+    over = {"role": "tool", "content": "x" * (write_path.MESSAGE_CHARS + 1)}
+    # The newest message fills the cap, so the bounded one before it is not sent.
+    assert digest.transcript([over, {"role": "user", "content": "y" * 20}]).bounded == 0
 
 
 def test_a_message_of_nothing_but_space_over_the_bound_is_still_left_out():
     # Bounded before it is looked at, it would be sent as blank lines around a note that something was cut.
-    assert digest.transcript([ASKED, {"role": "tool", "content": "\n" * 7000}, SHOWN]) == [ASKED, SHOWN]
+    assert read([ASKED, {"role": "tool", "content": "\n" * 7000}, SHOWN]) == [ASKED, SHOWN]
 
 
 def test_large_messages_near_a_sessions_end_do_not_push_out_what_came_before():
@@ -225,15 +248,15 @@ def test_large_messages_near_a_sessions_end_do_not_push_out_what_came_before():
     # the one that does not fit is left out with it: the model would read the session from its last lines.
     shown = [{"role": "tool", "content": f"result {number} " + "." * 90_000} for number in range(3)]
     session = [ASKED, *shown, {"role": "user", "content": "Thanks, done."}]
-    read = digest.transcript(session)
-    assert len(read) == 5 and read[0] == ASKED and read[-1] == session[-1]
+    kept = read(session)
+    assert len(kept) == 5 and kept[0] == ASKED and kept[-1] == session[-1]
 
 
 def test_a_key_is_redacted_before_its_message_is_bounded(monkeypatch):
     # Bounded first, the start would end inside the key, and half a key is no key to the redactor.
     register_redaction_patterns(custom_build.REDACTION_PATTERNS, source="plugin:custom_build")
     bound(monkeypatch, 30, 15, 5)
-    (row,) = digest.transcript([{"role": "tool", "content": FAKE + " is the key of the staging project"}])
+    (row,) = read([{"role": "tool", "content": FAKE + " is the key of the staging project"}])
     assert row["content"] and FAKE[10:15] not in row["content"]
 
 
@@ -267,7 +290,7 @@ def refused_or_failed(error):
 def test_a_provider_that_refuses_the_account_is_told_apart(model, status):
     model.status = status
     with pytest.raises(digest.Refused) as error:
-        digest.write(SESSION)
+        write(SESSION)
     assert refused_or_failed(error) == "digest.refused"
     assert len(model.sent) == 1
 
@@ -276,7 +299,7 @@ def test_a_provider_that_refuses_the_account_is_told_apart(model, status):
 def test_any_other_refusal_of_the_request_is_a_failure(model, status):
     model.status = status
     with pytest.raises(digest.Failed) as error:
-        digest.write(SESSION)
+        write(SESSION)
     assert refused_or_failed(error) == "digest.error" and not isinstance(error.value, digest.Refused)
     assert len(model.sent) == 1
 
@@ -285,14 +308,14 @@ def test_any_other_refusal_of_the_request_is_a_failure(model, status):
 def test_a_provider_that_does_not_answer_with_a_chat_is_a_failure(model, answer):
     model.answer = answer
     with pytest.raises(digest.Failed) as error:
-        digest.write(SESSION)
+        write(SESSION)
     assert refused_or_failed(error) == "digest.error"
 
 
 def test_a_provider_that_cannot_be_reached_is_a_failure(model):
     model.close()
     with pytest.raises(digest.Failed) as error:
-        digest.write(SESSION)
+        write(SESSION)
     assert refused_or_failed(error) == "digest.error"
 
 
@@ -326,7 +349,7 @@ def test_a_provider_that_cannot_be_reached_is_a_failure(model):
 def test_an_answer_that_is_not_a_digest_is_a_failure_and_not_an_empty_digest(model, content):
     model.content = content
     with pytest.raises(digest.Failed) as error:
-        digest.write(SESSION)
+        write(SESSION)
     assert refused_or_failed(error) == "digest.error"
     assert len(model.sent) == 1
 
@@ -349,7 +372,7 @@ def test_an_answer_hermes_took_from_another_provider_is_discarded(models, tmp_pa
     route(tmp_path / "hermes-home", first, task=digest.TASK, fallback=second, kind="ollama")
     first.status = status
     with pytest.raises(error) as raised:
-        digest.write(SESSION)
+        write(SESSION)
     assert refused_or_failed(raised) == code
     # The other provider did answer, with a digest: it is what is thrown away.
     assert len(first.sent) == 1 and len(second.sent) == 1
@@ -362,7 +385,7 @@ def test_an_answer_from_the_agents_own_model_is_discarded_too(models, tmp_path):
     route(tmp_path / "hermes-home", first, task=digest.TASK, main=second)
     first.status = 500
     with pytest.raises(digest.Failed) as error:
-        digest.write(SESSION)
+        write(SESSION)
     assert refused_or_failed(error) == "digest.error" and len(first.sent) == 1 and len(second.sent) == 1
 
 
@@ -380,5 +403,5 @@ def test_the_default_route_without_its_provider_is_a_failure_and_sends_the_trans
         encoding="utf-8",
     )
     with pytest.raises(digest.Failed) as error:
-        digest.write(SESSION)
+        write(SESSION)
     assert refused_or_failed(error) == "digest.error" and first.sent == [] and second.sent == []
