@@ -741,7 +741,7 @@ def test_the_tools_store_and_find_across_the_newest_migration(db_before_newest):
         owner.execute(MIGRATIONS[-1].read_text(encoding="utf-8"))
         (level,) = owner.execute("select level from memory.schema_level").fetchone()
     assert level == len(MIGRATIONS)
-    after = store(db, {"fact": "The staging database was moved to Postgres 18.", "basis": "tool_observed"})
+    after = store(db, {"fact": NEWER, "basis": "tool_observed"})
     assert set(after) == {"stored"}
     assert set(searched(db)) == {before["stored"], after["stored"]}
 
