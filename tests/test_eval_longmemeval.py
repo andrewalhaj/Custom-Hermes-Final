@@ -128,39 +128,46 @@ def choose(questions, count, *, seed):
     return in_turn[:count]
 
 
-def score(questions, delivered):
-    """The report's numbers for `questions`, given what recall delivered for each.
+def score(questions, delivered, traces):
+    """The report's numbers for `questions`, given what recall delivered for each and what its store says.
 
     `delivered` holds, for each question's id, its notes, best first, each as the `session` and the `turn` the
     row behind it records, a digest's with no turn; or the failure code, when recall reported one. Only the
-    first `search.RESULTS` notes count.
+    first `search.RESULTS` notes count. `traces` holds, for each id, what `test_eval_replay.trace` read of
+    the question's replay: the failures it recorded, as `failed`, and the `stage` a miss was lost at.
 
     Returns: for each type asked and for `all`, over the answerable questions: at the `session` level and at
         the `turn` level, `recall_at_5`, the share with a note from the evidence, `mrr`, and the ids `missed`;
         at the session level also `coverage_at_5`, the mean share of a question's evidence sessions that
         have a note. The turn level is over the `questions` that mark an evidence turn, and has no share
-        when none does. `failed` counts the questions whose recall failed, by code, each of them a miss.
-        For `abstention`: `no_note`, the share that got no note, which a failed recall never counts as.
-    Raises: KeyError for a question `delivered` does not hold.
+        when none does. `failed` counts the questions whose recall failed, by code, each of them a miss;
+        `stages` the questions missed at the session level, by the stage each was lost at; `write_failed`
+        the questions whose replay recorded a failure.
+        For `abstention`: `no_note`, the share that got no note and whose replay recorded no failure, which
+        a failed recall never counts as, and `write_failed`, how many had a replay that recorded one.
+    Raises: KeyError for a question `delivered` or `traces` does not hold.
     """
     answerable = [question for question in questions if not question["abstention"]]
     report = {}
     for name in TYPES:
         if asked := [question for question in answerable if question["type"] == name]:
-            report[name] = _recall(asked, delivered)
+            report[name] = _recall(asked, delivered, traces)
     if answerable:
-        report["all"] = _recall(answerable, delivered)
+        report["all"] = _recall(answerable, delivered, traces)
     if abstaining := [question for question in questions if question["abstention"]]:
+        # With its write path down a history stores nothing, and no note then says nothing of recall.
+        clean = [question for question in abstaining if not traces[question["id"]]["failed"]]
         report[ABSTENTION] = {
             "questions": len(abstaining),
             # A failure's code is never empty, so nothing delivered is the one thing that reads as false.
-            "no_note": sum(not delivered[question["id"]] for question in abstaining) / len(abstaining),
+            "no_note": sum(not delivered[question["id"]] for question in clean) / len(abstaining),
             "failed": _failed(abstaining, delivered),
+            "write_failed": len(abstaining) - len(clean),
         }
     return report
 
 
-def _recall(asked, delivered):
+def _recall(asked, delivered, traces):
     """Recall over the answerable questions `asked`, at both levels, as `score` gives it for a type."""
     top = {
         question["id"]: []
@@ -169,10 +176,12 @@ def _recall(asked, delivered):
         for question in asked
     }
     marked = [question for question in asked if question["evidence_turns"]]
+    by_session = _level(asked, top, "evidence_sessions", lambda found: found["session"])
+    stages = [traces[missed]["stage"] for missed in by_session["missed"]]
     return {
         "questions": len(asked),
         "session": {
-            **_level(asked, top, "evidence_sessions", lambda found: found["session"]),
+            **by_session,
             "coverage_at_5": sum(
                 len({note["session"] for note in top[question["id"]]} & set(question["evidence_sessions"]))
                 / len(question["evidence_sessions"])
@@ -187,6 +196,8 @@ def _recall(asked, delivered):
             ),
         },
         "failed": _failed(asked, delivered),
+        "stages": {stage: stages.count(stage) for stage in dict.fromkeys(stages)},
+        "write_failed": sum(bool(traces[question["id"]]["failed"]) for question in asked),
     }
 
 

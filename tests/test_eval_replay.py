@@ -28,7 +28,8 @@ from test_eval_longmemeval import note, read, record, said, scored
 from test_extraction import Model
 
 import custom_build
-from custom_build import digest, extraction, search, write_path
+from custom_build import digest, embedding, extraction, failures, project, search, write_path
+from custom_build import judge as judge_client
 
 # How the data file writes a session's date, as in "2023/05/20 (Sat) 02:21".
 DATES = "%Y/%m/%d (%a) %H:%M"
@@ -102,6 +103,92 @@ def replay(question, manager, *, read_settings, read_ollama_url, read_judge):
             )
         }
     return [rows[fact["id"]] for fact in found]
+
+
+# What an `extract.turn` event counts of the facts proposed from its turn.
+COUNTED = ("proposed", "stored", "held", "dropped", "unsupported", "undecided", "failed")
+
+
+def trace(question, delivered, *, read_settings, read_ollama_url, read_judge):
+    """What the store says of one question's replay: its failures, and the stage a miss was lost at.
+
+    `delivered` is what `replay` gave for `question`. The store holds that replay and nothing else, and is
+    read as the machine's login. A question is missed when it is answerable and none of its first
+    `search.RESULTS` notes is from an evidence session. For a miss with a current row, recall's pool is
+    read again through `search.facts` with the question's own vector, and for a row in it the judge is
+    asked once more about that pool, unless the ask recorded that it was not; its answer can differ
+    slightly from the one the rerank got.
+
+    Returns: `failed`, how many events were recorded as failed outside the session the question was
+        asked in, by code; `extraction`, the counts COUNTED of the evidence sessions' `extract.turn`
+        events, summed; and `stage`, None for a question that was not missed, else the furthest any row
+        of an evidence session got:
+        recall_failed    recall reported a failure
+        write_failed     no row was ever stored, and a failure is on record for an evidence session
+        not_proposed     no row was ever stored, and no fact was proposed from an evidence session
+        not_kept         no row was ever stored, though facts were proposed; `extraction` says why
+        replaced         rows were stored and none is current
+        not_in_pool      a row is current and none is in recall's pool
+        rerank_fallback  a row is in the pool, and the ask kept the fused order with the judge not asked
+        under_floor      a row is in the pool, and the judge scores each under the rerank's floor
+        outranked        a row is in the pool and scores at the floor or over it
+    Raises: RuntimeError, naming the question, when a delivered note is not from a row of the pool read
+        again, which is then not the pool recall had; and what psycopg, `embedding.for_store`,
+        `search.facts`, `project.current` and `judge.relevance` raise.
+    """
+    evidence = set(question["evidence_sessions"])
+    _, database_url = read_settings()
+    with psycopg.connect(database_url, autocommit=True) as conn:
+        events = conn.execute("select code, result, session_id, detail from memory.events").fetchall()
+        rows = conn.execute(
+            "select id::text, session_id, source_turn, superseded_by is null and retired_at is null from memory.facts"
+        ).fetchall()
+        failed = [(code, session) for code, result, session, _ in events if result == "failed" and session != ASKING]
+        turns = [detail for code, _, session, detail in events if code == "extract.turn" and session in evidence]
+        codes = [code for code, _ in failed]
+        read_back = {
+            "failed": {code: codes.count(code) for code in dict.fromkeys(codes)},
+            "stage": None,
+            "extraction": {count: sum(turn[count] for turn in turns) for count in COUNTED},
+        }
+        stored = {row for row, session, _, _ in rows if session in evidence}
+        current = {row for row, session, _, live in rows if session in evidence and live}
+        if question["abstention"]:
+            return read_back
+        if isinstance(delivered, str):
+            return {**read_back, "stage": "recall_failed"}
+        if any(found["session"] in evidence for found in delivered[: search.RESULTS]):
+            return read_back
+        if not stored:
+            if any(session in evidence for _, session in failed):
+                return {**read_back, "stage": "write_failed"}
+            return {**read_back, "stage": "not_kept" if read_back["extraction"]["proposed"] else "not_proposed"}
+        if not current:
+            return {**read_back, "stage": "replaced"}
+        query = failures.redact(question["question"])
+        vector = embedding.for_store(
+            conn, read_ollama_url(), query[: search.QUERY_CHARS], timeout=embedding.EMBED_SECONDS
+        )[0]
+        pool = search.facts(conn, query, vector, project.current())
+    where = {row: {"session": session, "turn": turn} for row, session, turn, _ in rows}
+    if any(found not in [where[fact["id"]] for fact in pool] for found in delivered):
+        raise RuntimeError(f"{question['id']}: a delivered note is not from the pool read again")
+    if not any(fact["id"] in current for fact in pool):
+        return {**read_back, "stage": "not_in_pool"}
+    if any(code == "rerank.fallback" and session == ASKING for code, _, session, _ in events):
+        return {**read_back, "stage": "rerank_fallback"}
+    at = read_judge()
+    scores = judge_client.relevance(
+        query,
+        [fact["fact"] for fact in pool],
+        write_path.RERANK_QUESTION,
+        url=at.url,
+        key=at.key,
+        model=at.model,
+        timeout=judge_client.DEADLINE,
+    )
+    best = max(score for fact, score in zip(pool, scores, strict=True) if fact["id"] in current)
+    return {**read_back, "stage": "under_floor" if best < write_path.RERANK_FLOOR else "outranked"}
 
 
 # What a user says in a made-up session, and the fact the stand-in extraction model reads out of it.
@@ -416,13 +503,14 @@ def test_an_evidence_turn_the_extraction_model_failed_on_is_lost_at_the_write(tr
 
 
 def test_a_failure_outside_the_evidence_sessions_is_counted_and_is_not_the_stage(traced, ollama):
-    # A vector of the wrong size: the fact of the session beside the evidence cannot be stored.
+    # A vector of the wrong size, which no build of the model gives: the fact of the session beside the
+    # evidence is not stored.
     ollama.vectors[DOG] = [1.0, 0.0, 0.0]
     (question,) = read([record(sessions={"s1": chat(SAID_CITY), "beside": chat(SAID_DOG)})])
     delivered, read_back = traced(question)
     assert delivered == [note("s1", 1)]
     assert read_back == {
-        "failed": {"embed.unavailable": 1},
+        "failed": {"embed.model_mismatch": 1},
         "stage": None,
         "extraction": {**NOTHING, "proposed": 1, "stored": 1},
     }
