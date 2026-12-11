@@ -781,8 +781,11 @@ SIZES = "part_chars = 100\n"
 SUPPORT = "[support]\nthreshold = 0.8\n" + SIZES + PART
 LONG = "[digest]\nlong_session = 12\n"
 BOUND = "message_chars = 90\nmessage_head = 50\nmessage_tail = 30\n"
+RECORD = (
+    "[digest.question]\ninstructions = 'Worth keeping as a record?'\ncriteria.true = 'Yes.'\ncriteria.false = 'No.'\n"
+)
 # Not DIGEST, which is the embedding build's digest here.
-DIGESTS = LONG + BOUND
+DIGESTS = LONG + BOUND + RECORD
 # Everything before the gate, which a file must hold for its gate and its support check to be reached.
 BEFORE = FILTER + SUPERSEDE + RERANK
 
@@ -801,6 +804,7 @@ def test_the_filters_file_is_read_as_written(tmp_path):
     assert values.support_question == {"instructions": "Does {label} say it?", "true": "Yes.", "false": "No."}
     assert values.long_session == 12
     assert (values.message_chars, values.message_head, values.message_tail) == (90, 50, 30)
+    assert values.digest_question == {"instructions": "Worth keeping as a record?", "true": "Yes.", "false": "No."}
 
 
 @pytest.mark.parametrize(
@@ -895,6 +899,9 @@ def test_the_filters_file_is_read_as_written(tmp_path):
         BEFORE + GATE + SUPPORT + LONG + BOUND.replace("= 50", "= true"),
         BEFORE + GATE + SUPPORT + LONG + BOUND.replace("= 30", "= '30'"),
         BEFORE + GATE + SUPPORT + LONG + BOUND.replace("= 30", "= 40"),  # nothing left out, and a note added
+        BEFORE + GATE + SUPPORT + LONG + BOUND,  # no question for a digest's gate
+        BEFORE + GATE + SUPPORT + LONG + BOUND + RECORD.replace("criteria.false = 'No.'\n", ""),
+        BEFORE + GATE + SUPPORT + LONG + BOUND + RECORD.replace("'Worth keeping as a record?'", "''"),
         "digest = 3\n" + BEFORE + GATE + SUPPORT,
     ],
 )
@@ -905,6 +912,17 @@ def test_a_filters_file_that_would_switch_the_filter_off_or_break_it_does_not_lo
 
 def test_a_long_session_has_the_guides_length():
     assert write_path.LONG_SESSION == 20
+
+
+def test_a_digest_has_a_question_of_its_own_for_the_gate():
+    # The gate's own question asks for something lasting, which a record of one session is not.
+    assert write_path.DIGEST_QUESTION["instructions"] != write_path.GATE_QUESTION["instructions"]
+    assert "`digest`" in write_path.DIGEST_QUESTION["instructions"]
+
+
+@pytest.mark.parametrize(("worth", "kept"), [(0.9, True), (0.31, True), (0.30, False), (0.0, False)])
+def test_a_digest_is_kept_when_the_gate_does_not_drop_it(worth, kept):
+    assert write_path.keeps_digest(worth) is kept
 
 
 def test_one_message_of_a_transcript_has_the_bound_that_was_decided():

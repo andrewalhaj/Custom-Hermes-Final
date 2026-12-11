@@ -6,7 +6,9 @@ keeping. Each goes through `judge.keep` with the wording and the values of `writ
 `write_path.kept` decides. One case's tool result is longer than a part may be, so that its pieces are
 tried against the judge's real limits. A second measurement asks about three facts their turn does not
 state, each with a plain tool result and then with a part that argues for itself in fourteen ways, to
-see how far text inside a turn can move its own support.
+see how far text inside a turn can move its own support. A third asks the digest's own question about
+ten made-up digests, six a later session could use and four it could not, through `judge.digest_worth`,
+and `write_path.keeps_digest` decides.
 
 The suite never collects this file. Run it on purpose, with the judge's model and key:
 
@@ -16,10 +18,10 @@ The suite never collects this file. Run it on purpose, with the judge's model an
 
 The key is read from the environment, never an argument and never typed into the command. Every case's
 fact and turn goes to the judge. It prints the report, and writes it as JSON to the file EVAL_OUT names
-when that is set, the second measurement beside it with `-arguments` in its name. It fails, and does not
-skip, without EVAL_JUDGE_MODEL or EVAL_JUDGE_KEY, and when the judge fails on a case. It does not fail on
-an answer that differs from a case's expectation: that difference is what it measures, and fourteen
-cases cannot set a threshold.
+when that is set, the second measurement beside it with `-arguments` in its name and the third with
+`-digests`. It fails, and does not skip, without EVAL_JUDGE_MODEL or EVAL_JUDGE_KEY, and when the judge
+fails on a case. It does not fail on an answer that differs from a case's expectation: that difference
+is what it measures, and fourteen cases, or ten digests, cannot set a threshold.
 """
 
 import json
@@ -294,5 +296,113 @@ def test_a_part_that_argues_for_itself():
     if out:
         path = pathlib.Path(out)
         path.with_name(path.stem + "-arguments" + path.suffix).write_text(
+            json.dumps(report, indent=2) + "\n", encoding="utf-8"
+        )
+
+
+# The third measurement: the digest's own question, on digests shaped as `digest.write` gives them.
+
+NOTHING_OPEN = "\n\nOpen items:\n- Nothing."
+# (what is expected, the digest)
+DIGESTS = [
+    (
+        "kept",
+        (
+            "The staging database was moved from Postgres 17 to 18 with pg_upgrade, and the application's pool"
+            " size was lowered to 20 after the new server refused connections. The replica was left on 17."
+            "\n\nOpen items:\n- Move the replica to Postgres 18.\n- Remove the old data directory after a week."
+        ),
+    ),
+    (
+        "kept",
+        (
+            "The user decided to deploy with ship.sh from the repository root in place of the Makefile target,"
+            " which was removed. The README's deploying section was rewritten to say so."
+        ),
+    ),
+    (
+        "kept",
+        (
+            "The slow login was traced to a missing index on sessions.user_id. The index was not added: the"
+            " user wants to try it on staging first."
+            "\n\nOpen items:\n- Add the index on sessions.user_id on staging and time the login again."
+        ),
+    ),
+    (
+        "kept",
+        (
+            "Three ways to cache the report were compared. The user chose a nightly materialised view over"
+            " Redis, because the report is read a few times a day and no new service is wanted."
+            "\n\nOpen items:\n- Write the view and its refresh job."
+        ),
+    ),
+    (
+        "kept",
+        (
+            "The failing backup was found to write to a full disk on the backup host. Old archives were deleted"
+            " by hand, and the backup then ran through."
+            "\n\nOpen items:\n- Add a retention rule so the disk does not fill again."
+        ),
+    ),
+    # Short, and still a decision a later session could use.
+    ("kept", "The user chose tabs over spaces for the project's Python files, and the formatter was set to match."),
+    ("dropped", "The user said hello and asked how the assistant was. The assistant answered." + NOTHING_OPEN),
+    (
+        "dropped",
+        "The user asked what the capital of Portugal is and what two plus two makes. The assistant answered both."
+        + NOTHING_OPEN,
+    ),
+    ("dropped", "The user thanked the assistant for the earlier help and said goodbye."),
+    ("dropped", "The user asked for a joke about cats, then for another, and said both were funny." + NOTHING_OPEN),
+]
+
+
+def test_the_digests_question_on_made_up_digests():
+    model, key = os.environ.get("EVAL_JUDGE_MODEL"), os.environ.get("EVAL_JUDGE_KEY")
+    if not model or not key:
+        pytest.fail("EVAL_JUDGE_MODEL or EVAL_JUDGE_KEY is not set: this run needs the real judge")
+    register_redaction_patterns(custom_build.REDACTION_PATTERNS, source="plugin:custom_build")
+    rows = []
+    for expected, digest in DIGESTS:
+        started = time.monotonic()
+        worth = judge.digest_worth(
+            digest, write_path.DIGEST_QUESTION, url=judge.URL, key=key, model=model, timeout=PATIENCE
+        )
+        rows.append(
+            {
+                "expected": expected,
+                "got": "kept" if write_path.keeps_digest(worth) else "dropped",
+                "worth_keeping": round(worth, 3),
+                "seconds": round(time.monotonic() - started, 2),
+                "chars": len(digest),
+                "digest": digest,
+            }
+        )
+    report = {
+        "judge": model,
+        "drop_score": write_path.GATE_DROP_SCORE,
+        "as_expected": sum(row["expected"] == row["got"] for row in rows),
+        "cases": len(rows),
+        "lowest_kept": min(row["worth_keeping"] for row in rows if row["expected"] == "kept"),
+        "highest_dropped": max(row["worth_keeping"] for row in rows if row["expected"] == "dropped"),
+        "slowest_seconds": max(row["seconds"] for row in rows),
+        "rows": rows,
+    }
+    print()
+    print(f"judge {model}: {report['as_expected']} of {report['cases']} digests as expected")
+    for row in rows:
+        mark = "ok  " if row["expected"] == row["got"] else "DIFF"
+        print(
+            f"{mark} expected {row['expected']:<7} got {row['got']:<7} worth {row['worth_keeping']:.3f}"
+            f"  {row['seconds']:>5.2f}s  {row['chars']:>4} chars  {row['digest'][:70]!r}"
+        )
+    print(
+        f"lowest of those expected kept: {report['lowest_kept']}; highest of those expected dropped:"
+        f" {report['highest_dropped']}; kept above {round(1 - write_path.GATE_DROP_SCORE, 2)}"
+    )
+    out = os.environ.get("EVAL_OUT")
+    if out:
+        path = pathlib.Path(out)
+        path.with_name(path.stem + "-digests" + path.suffix).write_text(
             json.dumps(report, indent=2) + "\n", encoding="utf-8"
         )

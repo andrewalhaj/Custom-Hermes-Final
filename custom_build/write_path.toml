@@ -93,3 +93,12 @@ long_session = 20
 message_chars = 6000
 message_head = 4000
 message_tail = 1500
+
+# The judge's gate for a digest: a question of its own, about the digest alone, dropped at the gate's
+# drop score above. The gate's question for a fact asks for something lasting and counts a step in progress
+# against a text, which is what the record of one session is. Changing the wording is a change to which
+# sessions are remembered as a whole: measure it first.
+[digest.question]
+instructions = "Is `digest` worth keeping as a record of this session for later sessions with this user?"
+criteria.true = "It records decisions, changes, findings or open work that a later session could use."
+criteria.false = "Nothing in it would help later: the session was small talk, or only repeated what is already known."

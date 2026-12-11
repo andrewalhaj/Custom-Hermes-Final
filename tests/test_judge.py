@@ -160,6 +160,49 @@ def test_an_address_that_is_not_http_is_refused_before_anything_is_sent(address)
     assert not address or address not in str(caught.value)
 
 
+WRITTEN = "Staging was moved to Postgres 18.\n\nOpen items:\n- Move the replica."
+RECORD = {"instructions": "Is `digest` worth keeping as a record?", "true": "It is.", "false": "It is not."}
+
+
+def worth(judge, text=WRITTEN, *, timeout=2.0):
+    return client.digest_worth(text, RECORD, url=judge.url, key=KEY, model=MODEL, timeout=timeout)
+
+
+def test_a_digest_gets_the_probability_that_it_is_worth_keeping(judge):
+    judge.scores = {"worth keeping as a record": 0.83}
+    assert worth(judge) == 0.83
+
+
+def test_one_request_carries_the_digest_as_state_and_the_question_as_worded(judge):
+    worth(judge)
+    ((_, body, authorization),) = judge.sent
+    assert body["state"] == {"digest": WRITTEN} and body["model"] == MODEL and authorization == f"Bearer {KEY}"
+    assert body["questions"] == {
+        "worth_keeping": {
+            "type": "noul",
+            "instructions": RECORD["instructions"],
+            "criteria": {"true": RECORD["true"], "false": RECORD["false"]},
+        }
+    }
+
+
+def test_a_key_in_a_digest_does_not_leave_the_host(judge):
+    from agent.redact import register_redaction_patterns
+
+    import custom_build
+
+    register_redaction_patterns(custom_build.REDACTION_PATTERNS, source="plugin:custom_build")
+    fake = "sb_" + "secret_" + "N7UNd0UgjKTV-Uodkm0Hg0_xSvQ7d3m"
+    worth(judge, f"The staging key {fake} was rotated.")
+    assert fake not in json.dumps([body for _, body, _ in judge.sent])
+
+
+def test_a_judge_that_fails_on_a_digest_raises_as_for_any_request(judge):
+    judge.answer = "error"
+    with pytest.raises(client.Failed):
+        worth(judge)
+
+
 def test_both_codes_are_in_the_catalog():
     assert {client.Timeout.code, client.Failed.code} <= set(failures.CATALOG)
     assert client.DEADLINE == 2 and client.URL == "https://api.typesafe.ai"

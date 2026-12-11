@@ -229,6 +229,25 @@ def keep(
     return Verdict(worth, supported, None, requests)
 
 
+def digest_worth(digest: str, worth_keeping: Question, *, url: str, key: str, model: str, timeout: float) -> float:
+    """The judge's probability that a session's digest is worth keeping.
+
+    One request, `worth_keeping` as worded, with the digest alone as the state, through `failures.redact`
+    first.
+
+    Raises: what `relevance` raises, and gives no probability then.
+    """
+    question: dict[str, object] = {
+        "worth_keeping": {
+            "type": "noul",
+            "instructions": worth_keeping["instructions"],
+            "criteria": {"true": worth_keeping["true"], "false": worth_keeping["false"]},
+        }
+    }
+    (worth,) = _probabilities(url, {"digest": failures.redact(digest)}, question, key, model, timeout)
+    return worth
+
+
 def _probabilities(
     url: str, state: dict[str, str], questions: dict[str, object], key: str, model: str, timeout: float
 ) -> list[float]:
