@@ -47,6 +47,7 @@ CATALOG: Final[dict[str, str]] = {
     "digest.refused": "The digest model's provider refused the account: logged out, billing, or forbidden",
     "digest.dropped": "Not a failure: a session's digest was not stored, because the judge did not keep it, or a later or concurrent digest of the session is live",
     "digest.session": "Not a failure: a session's end went through the digest; detail holds its counts and sizes, never content",
+    "digest.pending": "Not a failure: at a start, a queued transcript was left where it is, because its lock is held: the process that queued it still runs, or another start is claiming it",
     "guard.bypassed": "A local session ran in safe mode or with the profile's settings ignored, or its launch policy cannot be read",
     "guard.crash": "A guard raised during a turn",
     "guard.not_loaded": "A guard's hooks or the provider were found not loaded",

@@ -4,17 +4,23 @@ It is a file of the plugin's own under the Hermes home, which a reinstall leaves
 store function could not compare with a stored one waits on its own. A fact the extraction model
 proposed that the judge failed on, or never got to, waits with its turn, kept once with all its facts
 still undecided. A session's digest the judge could not be asked about waits in a table of its own, with
-the time it was written. Everything is redacted before it comes here. Nothing in this module is caught: a
-queue that cannot be opened or written is a crash.
+the time it was written. A transcript is here while its digest is being written, under the name of a
+lock file its process holds for as long as it lives, so that a later start can tell a process that
+stopped from one that still runs. Everything is redacted before it comes here. Nothing in this module is
+caught: a queue that cannot be opened or written is a crash.
 """
 
 import contextlib
 import datetime
+import fcntl
 import json
+import pathlib
 import sqlite3
-from typing import Final, NamedTuple, cast
+import threading
+import uuid
+from typing import Final, NamedTuple, TextIO, cast
 
-from plugins.plugin_storage import plugin_db
+from plugins.plugin_storage import plugin_data_dir, plugin_db
 
 # Who wrote a fact: the agent on purpose, with its tool or through built-in memory, or the extraction model.
 EXPLICIT: Final = "explicit"
@@ -107,11 +113,48 @@ class WaitingDigest(NamedTuple):
     written_at: str
 
 
+# A table of its own, as `queued_turns` and `queued_digests` are: a build from before it starts no digest
+# of what it holds.
+_PENDING: Final = (
+    "create table if not exists pending_digests"
+    " (id integer primary key autoincrement, owner text not null, pending text not null)"
+)
+# The lock file this process holds in each Hermes home it has queued a transcript in, with the open file
+# that keeps the lock. Never closed: the kernel lets the lock go when the process ends, however it ends,
+# and that is what tells a later start the process is gone. Nothing reads a pid, which can be given out
+# again, or a clock.
+_held: Final[dict[pathlib.Path, tuple[str, TextIO]]] = {}
+_holding: Final = threading.Lock()
+
+
+class PendingDigest(NamedTuple):
+    """A session's transcript whose digest is being written, every text already redacted.
+
+    Attributes:
+        rows: the transcript as the model is to read it, each message a `role` and its `content`.
+        project, machine_name, session_id: the project's key or None, the machine that stores the digest,
+            and the session it is of.
+        written_at: when the session's end read the store's clock, as ISO text with its zone: the time
+            the digest's row is to carry, however late it is written.
+        messages, bounded: the session's messages, system prompts not counted, and how many of `rows`
+            were sent as their start and their end, for the event that records the end's sizes.
+    """
+
+    rows: list[dict[str, str]]
+    project: str | None
+    machine_name: str
+    session_id: str
+    written_at: str
+    messages: int
+    bounded: int
+
+
 def _open() -> contextlib.closing[sqlite3.Connection]:
     db = plugin_db("custom_build", _FILE)
     db.execute(_TABLE)
     db.execute(_TURNS)
     db.execute(_DIGESTS)
+    db.execute(_PENDING)
     return contextlib.closing(db)
 
 
@@ -225,3 +268,74 @@ def digest_again(row: int) -> None:
     """Count one more try for the digest at `row`, which stays in the queue."""
     with _open() as db, db:
         db.execute("update queued_digests set attempts = attempts + 1 where id = ?", (row,))
+
+
+def mine() -> str | None:
+    """The name of the lock file this process holds in the active Hermes home, or None when it holds none there."""
+    held = _held.get(plugin_data_dir("custom_build"))
+    return None if held is None else held[0]
+
+
+def _own() -> str:
+    """The name of this process's lock file in the active Hermes home, made and locked at its first use."""
+    home = plugin_data_dir("custom_build")
+    with _holding:
+        if home not in _held:
+            name = f"owner-{uuid.uuid4().hex}.lock"
+            file = (home / name).open("a", encoding="utf-8")
+            fcntl.flock(file, fcntl.LOCK_EX)
+            _held[home] = (name, file)
+        return _held[home][0]
+
+
+def add_pending(pending: PendingDigest) -> int:
+    """Put `pending` in the queue under this process's lock file, and give its row."""
+    with _open() as db, db:
+        row = db.execute(
+            "insert into pending_digests (owner, pending) values (?, ?)", (_own(), json.dumps(pending._asdict()))
+        ).lastrowid
+    if row is None:
+        raise RuntimeError("the insert gave no row")
+    return row
+
+
+def pending() -> list[tuple[int, str, PendingDigest]]:
+    """Every queued transcript as (its row, its owner's lock file, the transcript), the oldest first."""
+    with _open() as db:
+        # The cast: sqlite3 gives rows of anything, and these three columns are what the table declares.
+        rows = cast(
+            list[tuple[int, str, str]],
+            db.execute("select id, owner, pending from pending_digests order by id").fetchall(),
+        )
+    return [(row, owner, PendingDigest(**json.loads(text))) for row, owner, text in rows]
+
+
+def pending_done(row: int) -> None:
+    """Take the transcript at `row` out of the queue: its digest was written, or is not to be tried again."""
+    with _open() as db, db:
+        db.execute("delete from pending_digests where id = ?", (row,))
+
+
+def take(owner: str) -> None:
+    """Take the lock on the file `owner` and let it go, which only a file whose process is gone allows.
+
+    A file that is not there has no process either. The file is removed.
+
+    Raises: BlockingIOError while the process that made the file still runs, from that process too.
+    """
+    path = plugin_data_dir("custom_build") / owner
+    with path.open("a", encoding="utf-8") as file:
+        fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        path.unlink(missing_ok=True)
+
+
+def claim(row: int, owner: str) -> bool:
+    """Make this process the owner of the transcript at `row`, if `owner` still is.
+
+    Returns: True for exactly one of several starts that try, so that one of them writes its digest.
+    """
+    with _open() as db, db:
+        taken = db.execute(
+            "update pending_digests set owner = ? where id = ? and owner = ?", (_own(), row, owner)
+        ).rowcount
+    return taken == 1
