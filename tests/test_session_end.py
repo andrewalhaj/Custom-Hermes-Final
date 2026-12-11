@@ -668,8 +668,13 @@ def test_a_model_that_fails_again_is_recorded_once_and_the_transcript_leaves(hos
 def test_a_crash_while_a_stopped_processs_digest_is_written_is_recorded_and_the_transcript_leaves(host, monkeypatch):
     left_by_a_stopped_process()
     monkeypatch.setattr(digest, "write", lambda rows: 1 / 0)
+    printed = []
+    monkeypatch.setattr(threading, "excepthook", printed.append)
     started()
     assert [code for code, _, _ in others(host)] == ["unhandled"] and pending() == []
+    # Recorded, and not raised on the thread: Python would print its traceback, message and all, outside
+    # Hermes's log and its redaction.
+    assert printed == []
 
 
 def test_two_starts_at_once_write_a_stopped_processs_digest_once(host, model):
