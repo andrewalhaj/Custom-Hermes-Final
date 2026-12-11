@@ -24,7 +24,7 @@ from agent.redact import register_redaction_patterns
 from agent.runtime_cwd import reset_session_cwd, set_session_cwd
 from conftest import AGENT, judge_at, point
 from test_digest import ANSWER, DIGEST
-from test_eval_longmemeval import note, read, record, said, score
+from test_eval_longmemeval import note, read, record, said, scored
 from test_extraction import Model
 
 import custom_build
@@ -230,7 +230,7 @@ def test_a_fact_is_delivered_with_the_session_and_the_turn_its_row_records(db, a
     delivered = ask(question)
     assert delivered == [note("s1", 2)]
     assert stored(db) == [(CITY, "s1", 2)]
-    assert score([question], {"q1": delivered})["all"]["turn"]["recall_at_5"] == 1.0
+    assert scored([question], {"q1": delivered})["all"]["turn"]["recall_at_5"] == 1.0
 
 
 def test_each_session_counts_its_user_turns_again_from_one(db, ask):
@@ -327,7 +327,7 @@ def test_a_search_that_finds_nothing_gives_an_empty_list(db, ask):
     (question,) = read([record("q1_abs", sessions={"s1": chat("What is a monad?")}, answers=())])
     delivered = ask(question)
     assert delivered == [] and stored(db) == []
-    assert score([question], {"q1_abs": delivered})["abstention"]["no_note"] == 1.0
+    assert scored([question], {"q1_abs": delivered})["abstention"]["no_note"] == 1.0
 
 
 def test_a_search_that_fails_gives_its_code_and_never_an_empty_list(ask, ollama):
@@ -336,7 +336,7 @@ def test_a_search_that_fails_gives_its_code_and_never_an_empty_list(ask, ollama)
     ollama.answer = "error"
     delivered = ask(question)
     assert delivered == "embed.unavailable"
-    assert score([question], {"q1": delivered})["all"]["failed"] == {"embed.unavailable": 1}
+    assert scored([question], {"q1": delivered})["all"]["failed"] == {"embed.unavailable": 1}
 
 
 def test_a_turn_not_handed_over_in_time_raises_with_the_questions_id(host, models, monkeypatch):
@@ -360,3 +360,142 @@ def test_a_date_that_cannot_be_read_raises_with_the_questions_id_before_anything
         ask(question)
     reader, _ = models
     assert reader.sent == []
+
+
+# What the store says of a replay
+
+SAID_PORTO, PORTO = "I moved to Porto this week.", "The user lives in Porto."
+# What an evidence session's turns count when nothing was proposed from them.
+NOTHING = {"proposed": 0, "stored": 0, "held": 0, "dropped": 0, "unsupported": 0, "undecided": 0, "failed": 0}
+
+
+@pytest.fixture
+def traced(ask, host):
+    """Replay a question on that host, and give what was delivered and what `trace` reads of it."""
+
+    def both(question):
+        delivered = ask(question)
+        return delivered, trace(question, delivered, **host)
+
+    return both
+
+
+def dog_then_city(**changed):
+    """A question whose answer is in the session about the dog, with a later session about the city."""
+    return read([record(sessions={"s1": chat(SAID_DOG), "s2": chat(SAID_CITY)}, **changed)])[0]
+
+
+def test_a_question_that_got_a_note_from_its_evidence_has_no_stage(traced):
+    delivered, read_back = traced(read([record(sessions={"s1": chat(SAID_CITY)})])[0])
+    assert delivered == [note("s1", 1)]
+    assert read_back == {"failed": {}, "stage": None, "extraction": {**NOTHING, "proposed": 1, "stored": 1}}
+
+
+def test_an_abstention_question_has_no_stage(traced):
+    (question,) = read([record("q1_abs", sessions={"s1": chat(SAID_CITY)}, answers=())])
+    delivered, read_back = traced(question)
+    assert delivered == [note("s1", 1)]
+    assert read_back == {"failed": {}, "stage": None, "extraction": NOTHING}
+
+
+def test_a_recall_that_failed_is_lost_at_recall_and_is_not_among_the_replays_failures(traced, ollama):
+    (question,) = read([record(sessions={"s1": chat("What is a monad?")})])
+    # Nothing is stored, so the Ollama is first asked when the question is.
+    ollama.answer = "error"
+    delivered, read_back = traced(question)
+    assert delivered == "embed.unavailable"
+    assert read_back == {"failed": {}, "stage": "recall_failed", "extraction": NOTHING}
+
+
+def test_an_evidence_turn_the_extraction_model_failed_on_is_lost_at_the_write(traced, models):
+    reader, _ = models
+    reader.status = 500
+    delivered, read_back = traced(read([record(sessions={"s1": chat(SAID_CITY)})])[0])
+    assert delivered == []
+    assert read_back == {"failed": {"extract.error": 1}, "stage": "write_failed", "extraction": NOTHING}
+
+
+def test_a_failure_outside_the_evidence_sessions_is_counted_and_is_not_the_stage(traced, ollama):
+    # A vector of the wrong size: the fact of the session beside the evidence cannot be stored.
+    ollama.vectors[DOG] = [1.0, 0.0, 0.0]
+    (question,) = read([record(sessions={"s1": chat(SAID_CITY), "beside": chat(SAID_DOG)})])
+    delivered, read_back = traced(question)
+    assert delivered == [note("s1", 1)]
+    assert read_back == {
+        "failed": {"embed.unavailable": 1},
+        "stage": None,
+        "extraction": {**NOTHING, "proposed": 1, "stored": 1},
+    }
+
+
+def test_an_evidence_session_no_fact_was_proposed_from_is_lost_at_the_proposal(traced):
+    (question,) = read([record(sessions={"s1": chat("What is a monad?"), "s2": chat(SAID_CITY)})])
+    delivered, read_back = traced(question)
+    assert delivered == [note("s2", 1)]
+    assert read_back == {"failed": {}, "stage": "not_proposed", "extraction": NOTHING}
+
+
+def test_a_fact_the_judge_did_not_keep_is_lost_at_the_keeping(traced, judge):
+    judge.scores["worth remembering"] = 0.1
+    delivered, read_back = traced(read([record(sessions={"s1": chat(SAID_CITY)})])[0])
+    assert delivered == []
+    assert read_back == {"failed": {}, "stage": "not_kept", "extraction": {**NOTHING, "proposed": 1, "dropped": 1}}
+
+
+def test_a_fact_a_later_one_replaced_is_lost_at_the_replacing(traced, models, ollama, judge):
+    reader, _ = models
+    reader.facts[SAID_PORTO] = [PORTO]
+    # As near the city's fact as a text can be, and short: it replaces it with the judge not asked.
+    ollama.vectors[PORTO] = point({0: 1})
+    judge.scores["moved to Porto"] = 0.9
+    (question,) = read([record(sessions={"s1": chat(SAID_CITY), "s2": chat(SAID_PORTO)})])
+    delivered, read_back = traced(question)
+    assert delivered == [note("s2", 1)]
+    assert read_back == {"failed": {}, "stage": "replaced", "extraction": {**NOTHING, "proposed": 1, "stored": 1}}
+
+
+def test_a_current_fact_the_search_did_not_put_forward_is_lost_at_the_pool(traced, monkeypatch):
+    # A pool of one: the city's fact is the nearest and the only one that shares a word with the question.
+    monkeypatch.setattr(search, "POOL", 1)
+    delivered, read_back = traced(dog_then_city())
+    assert delivered == [note("s2", 1)]
+    assert read_back["stage"] == "not_in_pool"
+
+
+def test_a_fact_the_fused_order_left_out_with_the_judge_not_asked_is_lost_at_the_fallback(traced, monkeypatch):
+    monkeypatch.setattr(search, "RESULTS", 1)
+    # No time is left for the judge of the search's own, so the pool keeps its fused order.
+    monkeypatch.setattr(search, "RERANK_MARGIN", 100)
+    delivered, read_back = traced(dog_then_city())
+    assert delivered == [note("s2", 1)]
+    assert read_back["stage"] == "rerank_fallback" and read_back["failed"] == {}
+
+
+def test_a_fact_the_judge_scores_under_the_floor_is_lost_at_the_floor(traced, judge):
+    judge.scores["has a dog"] = 0.1
+    delivered, read_back = traced(dog_then_city())
+    assert delivered == [note("s2", 1)]
+    assert read_back["stage"] == "under_floor"
+
+
+def test_a_fact_at_the_floor_that_others_outranked_is_lost_at_the_rank(traced, judge, monkeypatch):
+    monkeypatch.setattr(search, "RESULTS", 1)
+    judge.scores["has a dog"] = write_path.RERANK_FLOOR
+    delivered, read_back = traced(dog_then_city())
+    assert delivered == [note("s2", 1)]
+    assert read_back["stage"] == "outranked"
+
+
+def test_the_stage_is_the_furthest_any_evidence_session_got(traced, judge):
+    judge.scores["has a dog"] = 0.1
+    sessions = {"s1": chat("What is a monad?"), "s2": chat(SAID_DOG), "s3": chat(SAID_CITY)}
+    delivered, read_back = traced(read([record(sessions=sessions, answers=("s1", "s2"))])[0])
+    assert delivered == [note("s3", 1)]
+    assert read_back == {"failed": {}, "stage": "under_floor", "extraction": {**NOTHING, "proposed": 1, "stored": 1}}
+
+
+def test_a_delivered_note_that_is_not_of_the_pool_read_again_raises_with_the_questions_id(ask, host):
+    question = dog_then_city()
+    assert ask(question) == [note("s2", 1), note("s1", 1)]
+    with pytest.raises(RuntimeError, match="q1"):
+        trace(question, [note("another", 1)], **host)

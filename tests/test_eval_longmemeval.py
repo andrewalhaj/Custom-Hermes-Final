@@ -237,6 +237,15 @@ def note(session, turn=None):
     return {"session": session, "turn": turn}
 
 
+def scored(questions, delivered, failed=(), **stages):
+    """`score` with made-up traces: a replay that recorded a failure for each id of `failed`, and each stage named."""
+    traces = {
+        question: {"failed": {"extract.error": 1} if question in failed else {}, "stage": stages.get(question)}
+        for question in delivered
+    }
+    return score(questions, delivered, traces)
+
+
 # Reading
 
 
@@ -379,7 +388,7 @@ def test_a_note_is_evidence_by_its_session_and_by_its_turn():
         "second": [note("s3", 1), note("s1", 1), note("s2", 1)],
         "neither": [note("s3", 1)],
     }
-    report = score(questions, delivered)
+    report = scored(questions, delivered, neither="not_kept")
     assert report["multi-session"] == report["all"]
     assert report["all"] == {
         "questions": 3,
@@ -391,45 +400,47 @@ def test_a_note_is_evidence_by_its_session_and_by_its_turn():
         },
         "turn": {"questions": 3, "recall_at_5": 2 / 3, "mrr": (1 + 1 / 3) / 3, "missed": ["neither"]},
         "failed": {},
+        "stages": {"not_kept": 1},
+        "write_failed": 0,
     }
 
 
 def test_a_digests_note_is_evidence_by_its_session_and_never_by_a_turn():
     questions = read([two_sessions("q1")])
-    report = score(questions, {"q1": [note("s2")]})["all"]
+    report = scored(questions, {"q1": [note("s2")]})["all"]
     assert report["session"]["recall_at_5"] == 1.0 and report["turn"]["recall_at_5"] == 0.0
     assert (report["session"]["missed"], report["turn"]["missed"]) == ([], ["q1"])
 
 
 def test_an_evidence_session_named_twice_is_one_session_to_cover():
     questions = read([record("q1", answers=("s1", "s1"))])
-    assert score(questions, {"q1": [note("s1", 1)]})["all"]["session"]["coverage_at_5"] == 1.0
+    assert scored(questions, {"q1": [note("s1", 1)]})["all"]["session"]["coverage_at_5"] == 1.0
 
 
 def test_a_note_after_the_delivered_count_is_not_counted():
     assert search.RESULTS == 5
     questions = read([two_sessions("q1")])
-    report = score(questions, {"q1": [note("s3", 1)] * 5 + [note("s1", 2)]})["all"]
+    report = scored(questions, {"q1": [note("s3", 1)] * 5 + [note("s1", 2)]})["all"]
     assert report["session"] == {"recall_at_5": 0.0, "mrr": 0.0, "coverage_at_5": 0.0, "missed": ["q1"]}
 
 
 def test_the_turn_level_is_scored_over_the_questions_that_mark_a_turn():
     unmarked = {"s1": [said("user", "I moved to Lisbon."), said("assistant", "Noted.")]}
     questions = read([record("marked"), record("unmarked", sessions=unmarked)])
-    report = score(questions, {"marked": [note("s1", 1)], "unmarked": [note("s1", 1)]})["all"]
+    report = scored(questions, {"marked": [note("s1", 1)], "unmarked": [note("s1", 1)]})["all"]
     assert report["session"]["recall_at_5"] == 1.0
     assert report["turn"] == {"questions": 1, "recall_at_5": 1.0, "mrr": 1.0, "missed": []}
 
 
 def test_a_group_in_which_no_question_marks_a_turn_has_no_turn_numbers():
     unmarked = {"s1": [said("user", "I moved to Lisbon."), said("assistant", "Noted.")]}
-    report = score(read([record("q1", sessions=unmarked)]), {"q1": [note("s1", 1)]})["all"]
+    report = scored(read([record("q1", sessions=unmarked)]), {"q1": [note("s1", 1)]})["all"]
     assert report["turn"] == {"questions": 0} and report["session"]["recall_at_5"] == 1.0
 
 
 def test_each_type_asked_is_scored_on_its_own_and_one_not_asked_is_left_out():
     questions = read([record("u1"), two_sessions("m1"), two_sessions("m2")])
-    report = score(questions, {"u1": [note("s1", 1)], "m1": [note("s3", 1)], "m2": [note("s2", 1)]})
+    report = scored(questions, {"u1": [note("s1", 1)], "m1": [note("s3", 1)], "m2": [note("s2", 1)]})
     assert set(report) == {"single-session-user", "multi-session", "all"}
     assert report["single-session-user"]["session"]["recall_at_5"] == 1.0
     assert report["multi-session"]["session"]["recall_at_5"] == 0.5
@@ -438,8 +449,8 @@ def test_each_type_asked_is_scored_on_its_own_and_one_not_asked_is_left_out():
 
 def test_an_abstention_question_is_right_when_it_gets_no_note_and_is_left_out_of_recall():
     questions = read([record("q1"), record("none_abs"), record("some_abs")])
-    report = score(questions, {"q1": [note("s1", 1)], "none_abs": [], "some_abs": [note("s1", 1)]})
-    assert report["abstention"] == {"questions": 2, "no_note": 0.5, "failed": {}}
+    report = scored(questions, {"q1": [note("s1", 1)], "none_abs": [], "some_abs": [note("s1", 1)]})
+    assert report["abstention"] == {"questions": 2, "no_note": 0.5, "failed": {}, "write_failed": 0}
     assert report["all"]["questions"] == 1
 
 
@@ -452,13 +463,52 @@ def test_a_recall_that_failed_is_a_miss_and_never_no_note_and_is_counted_with_it
         "down_abs": "recall.timeout",
         "none_abs": [],
     }
-    report = score(questions, delivered)
+    report = scored(questions, delivered, q2="recall_failed", q3="recall_failed")
     assert report["all"]["session"]["recall_at_5"] == 1 / 3 and report["all"]["session"]["missed"] == ["q2", "q3"]
+    assert report["all"]["stages"] == {"recall_failed": 2}
     assert report["all"]["turn"]["missed"] == ["q2", "q3"]
     assert report["all"]["failed"] == {"recall.timeout": 1, "embed.unavailable": 1}
-    assert report["abstention"] == {"questions": 2, "no_note": 0.5, "failed": {"recall.timeout": 1}}
+    assert report["abstention"] == {
+        "questions": 2,
+        "no_note": 0.5,
+        "failed": {"recall.timeout": 1},
+        "write_failed": 0,
+    }
 
 
 def test_a_question_with_nothing_delivered_for_it_raises():
     with pytest.raises(KeyError, match="q1"):
-        score(read([record("q1")]), {})
+        scored(read([record("q1")]), {})
+
+
+def test_a_question_with_no_trace_raises():
+    with pytest.raises(KeyError, match="q1"):
+        score(read([record("q1")]), {"q1": []}, {})
+
+
+def test_each_miss_is_counted_under_the_stage_it_was_lost_at():
+    questions = read([record("u1"), record("u2"), two_sessions("m1"), two_sessions("m2")])
+    delivered = {"u1": [note("s1", 1)], "u2": [], "m1": [note("s3", 1)], "m2": [note("s3", 1)]}
+    report = scored(questions, delivered, u2="not_kept", m1="under_floor", m2="not_kept")
+    assert report["single-session-user"]["stages"] == {"not_kept": 1}
+    assert report["multi-session"]["stages"] == {"under_floor": 1, "not_kept": 1}
+    assert report["all"]["stages"] == {"not_kept": 2, "under_floor": 1}
+
+
+def test_a_stage_named_for_a_question_that_was_not_missed_is_not_counted():
+    report = scored(read([record("q1")]), {"q1": [note("s1", 1)]}, q1="outranked")
+    assert report["all"]["stages"] == {}
+
+
+def test_the_questions_whose_replay_recorded_a_failure_are_counted():
+    questions = read([record("q1"), record("q2"), record("q3")])
+    delivered = {"q1": [note("s1", 1)], "q2": [], "q3": [note("s1", 1)]}
+    report = scored(questions, delivered, failed=("q1", "q2"), q2="write_failed")
+    assert report["all"]["write_failed"] == 2 and report["all"]["session"]["recall_at_5"] == 2 / 3
+
+
+def test_an_abstention_question_whose_replay_recorded_a_failure_is_never_one_that_got_no_note():
+    questions = read([record("clean_abs"), record("down_abs"), record("noted_abs")])
+    delivered = {"clean_abs": [], "down_abs": [], "noted_abs": [note("s1", 1)]}
+    report = scored(questions, delivered, failed=("down_abs", "noted_abs"))
+    assert report["abstention"] == {"questions": 3, "no_note": 1 / 3, "failed": {}, "write_failed": 2}
