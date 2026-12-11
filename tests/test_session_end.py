@@ -5,6 +5,7 @@ provider. The digest model, the judge and the Ollama are each a stand-in server 
 reached through Hermes's real auxiliary client, and the store is the throwaway Postgres of the store tests.
 """
 
+import datetime
 import json
 import logging
 import os
@@ -21,7 +22,7 @@ from test_extraction import Model, route
 from test_store_fact import replaced
 
 import custom_build
-from custom_build import digest, embedding, failures, write_path
+from custom_build import digest, embedding, fact_store, failures, write_path
 from custom_build import judge as judge_client
 
 # Words of the digest's question, which the stand-in judge knows it by.
@@ -182,6 +183,42 @@ def test_another_sessions_digest_does_not_make_a_short_session_get_one(host, man
     sent = len(model.sent)
     manager.on_session_end(session(4))
     assert len(model.sent) == sent and len(rows(host)) == 1
+
+
+# The time a digest is written
+
+
+def test_a_digests_time_is_the_stores_clock_read_before_the_model_is_asked(host, manager, monkeypatch):
+    def store_clock():
+        with psycopg.connect(host["owner"], autocommit=True) as owner:
+            return owner.execute("select clock_timestamp()").fetchone()[0]
+
+    asked = []
+    write = digest.write
+
+    def timed(transcript):
+        asked.append(store_clock())
+        return write(transcript)
+
+    monkeypatch.setattr(digest, "write", timed)
+    before = store_clock()
+    manager.on_session_end(session())
+    with psycopg.connect(host["owner"], autocommit=True) as owner:
+        ((written,),) = owner.execute("select created_at from memory.facts").fetchall()
+    assert before <= written <= asked[0]
+
+
+def test_an_end_that_began_before_the_sessions_current_digest_was_written_stores_nothing(
+    host, manager, model, monkeypatch
+):
+    manager.on_session_end(session())
+    clock = fact_store.clock
+    # A second end of the session that read its time an hour before the first one's, and stores after it.
+    monkeypatch.setattr(fact_store, "clock", lambda conn: clock(conn) - datetime.timedelta(hours=1))
+    model.content = json.dumps(LATER)
+    manager.on_session_end(session())
+    assert others(host) == [("digest.dropped", "ok", fact_store.DIGEST_LATER)]
+    assert [body for body, *_ in rows(host)] == [DIGEST] and replaced(host) == {}
 
 
 @pytest.mark.parametrize("context", ["subagent", "cron", "flush"])

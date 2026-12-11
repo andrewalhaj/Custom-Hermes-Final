@@ -6,6 +6,7 @@ current row holds a text. A failure `attempt` expects is recorded under its code
 the boundary wrapper.
 """
 
+import datetime
 from collections.abc import Callable, Mapping
 from typing import Final
 
@@ -23,6 +24,9 @@ EMBED_CHARS: Final = 4000
 EXTRACT_EMBED_SECONDS: Final = 30.0
 # Why a session's digest was not stored when another end of the session stored one first.
 DIGEST_RACED: Final = "another digest of the session was stored at the same time"
+# Why one was not stored when the session's current digest was written after it.
+DIGEST_LATER: Final = "a later digest of the session is current"
+_NO_TIME: Final = "a digest needs the time it was written"
 
 
 def attempt(
@@ -34,6 +38,7 @@ def attempt(
     waiting: bool = False,
     replaces: str | None = None,
     timeout: float | None = None,
+    written_at: datetime.datetime | None = None,
 ) -> Mapping[str, object]:
     """Embed `fact` and store it beside what its project already holds.
 
@@ -49,7 +54,9 @@ def attempt(
     A session's digest, whose `origin` is `store_queue.DIGEST` and which carries its session, is compared
     with no fact: it is written as the session's digest, and the session's current digest, when it has
     one, is marked as superseded by it, together or not at all. A text a current row of the project
-    already holds is not written again, as for a fact.
+    already holds is not written again, as for a fact. `written_at` is when the digest was written, by the
+    store's clock as `clock` reads it, and is the time its row carries: a digest written before the
+    session's current one is not stored, however late it arrives.
 
     `replaces` is a current fact the caller knows the new one replaces, so the nearest is not looked for.
     When another current fact already holds the text, `replaces` is marked as superseded by that fact, and
@@ -62,8 +69,9 @@ def attempt(
     Returns:
         {"stored": id}: the new row, or the current fact that already holds the text, with "superseded": id
             beside it when a fact was replaced.
-        {"dropped": DIGEST_RACED}: a digest only. Nothing is stored and it is not a failure: another end of
-            the session stored its digest at the same moment, and the store keeps one.
+        {"dropped": why}: a digest only. Nothing is stored and it is not a failure. DIGEST_LATER: the
+            session's current digest was written after this one. DIGEST_RACED: another end of the session
+            stored its digest at the same moment, and the store keeps one.
         {"error": code}: a failure, recorded first. Nothing is stored. `store.gate_error` has "queued"
             beside it: True when the fact waits in `store_queue`, False when the judge refused the request
             as over its context and the fact is dropped.
@@ -72,11 +80,14 @@ def attempt(
         is answered {"stored": id} with that call's fact; digest.dropped (ok) with {"dropped": ...}.
     Raises: any other psycopg error; RuntimeError when the fact to supersede is no longer current, with
         nothing written; what `store_queue.add` raises for a queue that cannot be written; ValueError for a
-        digest that names no session, before it is embedded.
+        digest that names no session or has no `written_at`, before it is embedded.
     """
-    # The store's rule of one current digest to a session does not see a digest that names none.
-    if fact.origin == store_queue.DIGEST and not fact.session_id:
-        raise ValueError("a digest needs the session it is of")
+    if fact.origin == store_queue.DIGEST:
+        # The store's rule of one current digest to a session does not see a digest that names none.
+        if not fact.session_id:
+            raise ValueError("a digest needs the session it is of")
+        if written_at is None:
+            raise ValueError(_NO_TIME)
     try:
         vector, build = embedding.for_store(
             conn, url, fact.body[:EMBED_CHARS], timeout=embedding.EMBED_SECONDS if timeout is None else timeout
@@ -91,7 +102,7 @@ def attempt(
             raise
         # Lost while the store was asked which build it holds, so the event has no connection either.
         return failed(None, "db.unreachable", None, fact.machine_name, fact.project, fact.session_id)
-    return _store(conn, fact, str(vector), build, at, waiting=waiting, replaces=replaces)
+    return _store(conn, fact, str(vector), build, at, waiting=waiting, replaces=replaces, written_at=written_at)
 
 
 def retry_queued(
@@ -204,6 +215,7 @@ def _store(
     *,
     waiting: bool = False,
     replaces: str | None = None,
+    written_at: datetime.datetime | None = None,
 ) -> Mapping[str, object]:
     """What `_write` answers, or `{"error": code}` after recording why the store did not take the fact.
 
@@ -211,7 +223,7 @@ def _store(
     """
     why = ""
     try:
-        return _write(conn, fact, vector, build, at, replaces)
+        return _write(conn, fact, vector, build, at, replaces, written_at)
     # Before the handler for a lost connection: a deadlock is one of psycopg's OperationalErrors.
     except (psycopg.errors.ExclusionViolation, psycopg.errors.DeadlockDetected) as exc:
         # The store keeps a session to one current digest and checks at commit. Two ends of a session at the
@@ -329,13 +341,16 @@ def _write(
     build: str,
     at: judge.At,
     replaces: str | None = None,
+    written_at: datetime.datetime | None = None,
 ) -> dict[str, str]:
     """Store one fact beside what its project already holds and answer for it, as `attempt` says.
 
     Raises what psycopg and `_replaced` raise, and RuntimeError when the fact to supersede could not be marked.
     """
     if fact.origin == store_queue.DIGEST:
-        return _write_digest(conn, fact, vector, build)
+        if written_at is None:  # `attempt` refuses one before it embeds it
+            raise ValueError(_NO_TIME)
+        return _write_digest(conn, fact, vector, build, written_at)
     row = (fact.body, fact.basis, fact.project, fact.machine_name, fact.session_id, fact.origin, fact.source_turn)
     held = holder(conn, fact.body, fact.project)
     if held is not None:
@@ -387,38 +402,90 @@ def _write(
         return {"stored": stored, "superseded": old}
 
 
-# Every other current digest of the session, which the store holds at most one of. Not `_mark`, which
-# raises when the row is no longer current: another end of the session may have replaced it since, and
-# then the store's check at commit is what decides between the two.
+# Every other current digest of the session written no later than the new one; the store holds at most
+# one. Not `_mark`, which raises when the row is no longer current: another end of the session may have
+# replaced it since, and then the store's check at commit is what decides between the two. One written
+# later, committed since it was looked for, is left unmarked for the same check to refuse this write.
 _EARLIER_DIGESTS: Final = (
     "update memory.facts set superseded_by = %s"
     " where session_id = %s and kind = 'digest' and superseded_by is null and retired_at is null and id <> %s"
+    "   and created_at <= %s"
     " returning id::text"
 )
 
 
+def clock(conn: psycopg.Connection[TupleRow]) -> datetime.datetime:
+    """The time it is by the store's clock, which every machine's digests are ordered by.
+
+    Raises: what psycopg raises.
+    """
+    row = conn.execute("select now()").fetchone()
+    if row is None:
+        raise RuntimeError("the store gave no time")
+    read: datetime.datetime = row[0]
+    return read
+
+
+def _later_digest(conn: psycopg.Connection[TupleRow], session_id: str | None, written_at: datetime.datetime) -> bool:
+    """Whether the session's current digest was written after `written_at`."""
+    found = conn.execute(
+        "select 1 from memory.facts"
+        " where session_id = %s and kind = 'digest' and superseded_by is null and retired_at is null"
+        "   and created_at > %s limit 1",
+        (session_id, written_at),
+    ).fetchone()
+    return found is not None
+
+
 def _write_digest(
-    conn: psycopg.Connection[TupleRow], fact: store_queue.Waiting, vector: str, build: str
+    conn: psycopg.Connection[TupleRow],
+    fact: store_queue.Waiting,
+    vector: str,
+    build: str,
+    written_at: datetime.datetime,
 ) -> dict[str, str]:
     """Store a session's digest in place of the session's current one and answer for it, as `attempt` says.
 
+    Records: digest.dropped (ok) with DIGEST_LATER.
     Raises what psycopg raises, at the commit too: the store checks there that the session has one
     current digest.
     """
     held = holder(conn, fact.body, fact.project)
     if held is not None:
         return {"stored": held}
+    if _later_digest(conn, fact.session_id, written_at):
+        failures.record(
+            conn,
+            "digest.dropped",
+            "ok",
+            source=fact.machine_name,
+            project=fact.project,
+            session_id=fact.session_id,
+            reason=DIGEST_LATER,
+        )
+        return {"dropped": DIGEST_LATER}
     with conn.transaction():
         written = conn.execute(
             "insert into memory.facts"
-            " (body, basis, project, source, session_id, kind, origin, embedding, embedding_model)"
-            " values (%s, %s, %s, %s, %s, 'digest', %s, %s, %s) returning id::text",
-            (fact.body, fact.basis, fact.project, fact.machine_name, fact.session_id, fact.origin, vector, build),
+            " (body, basis, project, source, session_id, kind, origin, embedding, embedding_model, created_at)"
+            " values (%s, %s, %s, %s, %s, 'digest', %s, %s, %s, %s) returning id::text",
+            (
+                fact.body,
+                fact.basis,
+                fact.project,
+                fact.machine_name,
+                fact.session_id,
+                fact.origin,
+                vector,
+                build,
+                # When it was written, not when this insert runs: the session's digests are ordered by it.
+                written_at,
+            ),
         ).fetchone()
         if written is None:
             raise RuntimeError("the insert returned no row")
         stored: str = written[0]
-        earlier = conn.execute(_EARLIER_DIGESTS, (stored, fact.session_id, stored)).fetchone()
+        earlier = conn.execute(_EARLIER_DIGESTS, (stored, fact.session_id, stored, written_at)).fetchone()
     # Answered once the commit is through: the store's check of the session's one digest runs there.
     return {"stored": stored} if earlier is None else {"stored": stored, "superseded": earlier[0]}
 
