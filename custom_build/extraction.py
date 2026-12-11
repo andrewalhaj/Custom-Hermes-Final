@@ -115,14 +115,23 @@ def content_text(content: object) -> str:
     return content if isinstance(content, str) else ""
 
 
+def storable(text: str) -> str:
+    """`text` as the store can take it: each NUL removed, and each half of a surrogate pair a question mark.
+
+    For a text read out of a model's answer, where `json.loads` makes either character from an escape. The
+    store's driver refuses a parameter that holds one.
+    """
+    return text.replace("\x00", "").encode("utf-8", "replace").decode("utf-8")
+
+
 def propose(message: str, tool_results: list[str]) -> list[str]:
     """The facts the extraction model proposes from one turn, each as text, in its order.
 
     The turn is the user's `message` and its `tool_results`, each through `failures.redact` first, never the agent's
     replies. One call to Hermes's auxiliary client, as the task TASK, with the time its configuration gives.
 
-    Returns: the facts; `[]` when the model finds nothing worth remembering. An array inside a Markdown code
-        fence is read.
+    Returns: the facts, each through `storable`; `[]` when the model finds nothing worth remembering. An
+        array inside a Markdown code fence is read.
     Raises:
         Refused (extract.refused): the provider refused the account, with the status 401, 402 or 403, or
             Hermes answered from another provider after what it calls an auth error or a payment error.
@@ -167,9 +176,10 @@ def propose(message: str, tool_results: list[str]) -> list[str]:
     facts: list[str] = []
     # The cast: `isinstance` proves a list and says nothing of what it holds, which the loop checks.
     for fact in cast(list[object], proposed):
-        if not isinstance(fact, str) or not fact.strip():
+        said = storable(fact).strip() if isinstance(fact, str) else ""
+        if not said:
             raise Failed("the answer is not a list of facts")
-        facts.append(fact.strip())
+        facts.append(said)
     return facts
 
 
