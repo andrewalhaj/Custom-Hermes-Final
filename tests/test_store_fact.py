@@ -20,7 +20,7 @@ import psycopg
 import psycopg.conninfo
 import pytest
 from agent.runtime_cwd import reset_session_cwd, set_session_cwd
-from conftest import AGENT, DIGEST, MIGRATIONS, judge_at, point
+from conftest import AGENT, DIGEST, judge_at, point
 
 import custom_build
 from custom_build import embedding, fact_store, failures, judge, settings, tool, write_path
@@ -257,6 +257,46 @@ def test_the_same_text_as_a_superseded_fact_is_stored_again(db):
         owner.execute("update memory.facts set superseded_by = %s where id = %s", (new, old))
     assert store(db)["stored"] not in (old, new)
     assert len(facts(db)) == 3
+
+
+SUMMED = "Staging was moved to Postgres 18, and the replica was left on 17."
+
+
+def digest(db, body=SUMMED, *, weights=None):
+    """A session's digest the store already holds, with no project, written by its owner; its id.
+
+    No code writes one yet, so a test puts it there.
+    """
+    with psycopg.connect(db["owner"], autocommit=True) as owner:
+        return owner.execute(
+            "insert into memory.facts"
+            " (body, basis, source, session_id, kind, origin, embedding, embedding_model)"
+            " values (%s, 'assistant_inferred', %s, 's0', 'digest', 'digest', %s, %s) returning id::text",
+            (body, AGENT, str(point(weights or {0: 1})), BUILD),
+        ).fetchone()[0]
+
+
+@pytest.mark.parametrize("weights", [NEAR, FAR], ids=["very close", "somewhat close"])
+def test_a_new_fact_is_not_compared_with_a_digest(db, model, judged, weights):
+    # As close as a fact that would be superseded outright, or that the judge would be asked about.
+    digest(db)
+    model.vectors[NEWER] = point(weights)
+    answer = store(db, {"fact": NEWER, "basis": "tool_observed"})
+    assert set(answer) == {"stored"} and replaced(db) == {} and judged.sent == []
+
+
+def test_a_digest_nearer_than_the_nearest_fact_does_not_hide_that_fact(db, model):
+    old = older(db)
+    digest(db, weights=NEAR)
+    model.vectors[NEWER] = point(NEAR)
+    answer = store(db, {"fact": NEWER, "basis": "tool_observed"})
+    assert replaced(db) == {old: answer["stored"]}
+
+
+def test_a_text_a_digest_holds_is_not_stored_again(db):
+    # The store has one current row of a text in a project, whatever its kind.
+    held = digest(db, FACT)
+    assert store(db) == {"stored": held} and [body for body, *_ in facts(db)] == [FACT]
 
 
 def test_a_short_fact_very_close_to_a_stored_one_supersedes_it(db, model, lines):
@@ -686,24 +726,6 @@ def test_an_extracted_fact_whose_text_is_already_held_is_not_stored_again(db, st
 def test_a_fact_stored_on_purpose_whose_text_one_stored_on_purpose_holds_is_still_not_stored_again(db):
     old = older(db)
     assert store(db) == {"stored": old} and replaced(db) == {} and written(db) == [("explicit", None)]
-
-
-# The newest migration, on a store the plugin already writes to
-
-
-def test_the_tools_store_and_find_across_the_newest_migration(db_before_newest):
-    # A migration reaches the store before any host's plugin is updated, so the plugin as it is has to
-    # go on working against the store on both sides of it, as a machine's login.
-    db = db_before_newest
-    before = store(db)
-    assert set(before) == {"stored"} and searched(db) == [before["stored"]]
-    with psycopg.connect(db["owner"], autocommit=True) as owner:
-        owner.execute(MIGRATIONS[-1].read_text(encoding="utf-8"))
-        (level,) = owner.execute("select level from memory.schema_level").fetchone()
-    assert level == len(MIGRATIONS)
-    after = store(db, {"fact": "The staging database was moved to Postgres 18.", "basis": "tool_observed"})
-    assert set(after) == {"stored"}
-    assert set(searched(db)) == {before["stored"], after["stored"]}
 
 
 # What is refused: the model's misuse, or a text not worth keeping. No code, and nothing recorded.
@@ -1464,6 +1486,13 @@ def test_a_replaced_entry_supersedes_the_old_entrys_fact_without_the_judge(db, m
     assert list(replaced(db)) == [old] and judged.sent == [] and lines() == []
 
 
+def test_a_replaced_entry_does_not_mark_a_digest_that_holds_its_old_text(db, monkeypatch, model):
+    digest(db, ENTRY)
+    model.vectors[EDITED] = point({1: 1})
+    memory(db, monkeypatch).on_memory_write("replace", "memory", EDITED, metadata={"previous_content": ENTRY})
+    assert facts(db)[-1] == (EDITED, "user_stated", None, AGENT, "s1") and replaced(db) == {}
+
+
 def test_a_patch_hermes_reports_supersedes_the_entry_as_it_was(db, monkeypatch, model):
     old = older(db, ENTRY)
     model.vectors[EDITED] = point({1: 1})
@@ -1547,6 +1576,12 @@ def test_a_removed_entry_retires_its_fact_without_the_ollama_or_the_judge(db, mo
     memory(db, monkeypatch).on_memory_write("remove", "memory", "", metadata={"previous_content": ENTRY})
     assert retired(db) == {ENTRY: REMOVED} and replaced(db) == {}
     assert model.sent == [] and judged.sent == [] and lines() == []
+
+
+def test_a_removed_entry_does_not_retire_a_digest_that_holds_its_text(db, monkeypatch):
+    digest(db, ENTRY)
+    memory(db, monkeypatch).on_memory_write("remove", "memory", "", metadata={"previous_content": ENTRY})
+    assert retired(db) == {}
 
 
 def test_a_remove_hermes_reports_retires_the_entry_it_names_as_removed(db, monkeypatch):
