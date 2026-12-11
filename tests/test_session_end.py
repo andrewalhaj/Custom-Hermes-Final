@@ -8,6 +8,7 @@ reached through Hermes's real auxiliary client, and the store is the throwaway P
 import json
 import logging
 import os
+import subprocess
 
 import psycopg
 import pytest
@@ -126,6 +127,23 @@ def test_a_long_sessions_digest_is_stored_as_its_sessions(host, manager, model, 
     assert [body["state"] for _, body, _ in judge.sent] == [{"digest": DIGEST}]
 
 
+def test_the_digest_is_stored_in_the_project_of_the_sessions_workspace(host, manager, tmp_path):
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "config", "remote.origin.url", "https://github.com/Team/Project.git"], check=True
+    )
+    token = set_session_cwd(str(repo))
+    try:
+        manager.on_session_end(session())
+    finally:
+        reset_session_cwd(token)
+    ((_, _, _, _, key, _, _),) = rows(host)
+    assert key is not None and len(key) == 64
+    with psycopg.connect(host["owner"], autocommit=True) as owner:
+        assert owner.execute("select project from memory.events").fetchall() == [(key,)]
+
+
 def test_no_event_of_a_sessions_end_carries_a_turn(host, manager):
     manager.on_turn_start(3, "Move staging to Postgres 18.")
     manager.on_session_end(session())
@@ -147,6 +165,15 @@ def test_a_session_that_has_a_digest_gets_a_new_one_though_it_is_short_again(hos
     (first, *_), (second, *_) = rows(host)
     assert (first, second) == (DIGEST, LATER["summary"])
     assert len(replaced(host)) == 1 and [result for result, _ in ends(host)] == ["ok", "ok"]
+
+
+def test_a_digest_that_is_no_longer_current_does_not_make_a_short_session_get_one(host, manager, model):
+    manager.on_session_end(session())
+    with psycopg.connect(host["owner"], autocommit=True) as owner:
+        owner.execute("update memory.facts set retired_at = now(), retired_reason = 'withdrawn by a maintainer'")
+    sent = len(model.sent)
+    manager.on_session_end(session(4))
+    assert len(model.sent) == sent and len(rows(host)) == 1
 
 
 def test_another_sessions_digest_does_not_make_a_short_session_get_one(host, manager, model):
