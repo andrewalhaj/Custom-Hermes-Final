@@ -1,0 +1,362 @@
+"""One LongMemEval question put through the build, and where each note recall then delivers came from.
+
+A run replays a question's history the way Hermes hands a conversation to the memory provider: through
+Hermes's own memory manager, session after session in the order of their dates, each user message a turn
+that goes to extraction and each session's end one that can write a digest. It then asks the question
+through the search `prefetch()` uses, and reads the session and the turn the row behind each result
+records, which is what `test_eval_longmemeval.score` counts.
+
+The run itself needs the data file and real models and is not here. What is here runs with the suite: the
+extraction model, the digest model, the judge and the Ollama are each a stand-in server on this machine,
+the first two reached through Hermes v0.23.1's real auxiliary client, and the store is the throwaway
+Postgres of the store tests.
+"""
+
+import datetime
+import json
+import os
+import sys
+
+import psycopg
+import pytest
+from agent.memory_manager import MemoryManager
+from agent.redact import register_redaction_patterns
+from agent.runtime_cwd import reset_session_cwd, set_session_cwd
+from conftest import AGENT, judge_at, point
+from test_digest import ANSWER, DIGEST
+from test_eval_longmemeval import note, read, record, said, score
+from test_extraction import Model
+
+import custom_build
+from custom_build import digest, extraction, search, write_path
+
+# How the data file writes a session's date, as in "2023/05/20 (Sat) 02:21".
+DATES = "%Y/%m/%d (%a) %H:%M"
+# Seconds the replay waits for a turn Hermes hands over on its background worker: the extraction model's
+# call, then for each fact it proposes the judge and three requests to the Ollama.
+TURN_SECONDS = 600.0
+# The session the question is asked in, which is none of the history's.
+ASKING = "asking"
+
+
+def replay(question, manager, *, read_settings, read_ollama_url, read_judge):
+    """Put one question's history through the provider, ask the question, and say where each note came from.
+
+    `question` is one of `test_eval_longmemeval.read`'s. `manager` is Hermes's memory manager with the
+    provider started in a primary session, whose workspace the caller has set. The sessions go in the
+    order of their dates: for each, a switch to it with the turns counted again from 1, each user
+    message as a turn that is started and then handed over with its reply and the session's messages so
+    far, each handing over waited for, and the session's end. Only a message's role and text are
+    handed over. The question is then asked through `search.find`, the search `prefetch()` uses, which
+    names each result's row; the 6 seconds `prefetch()` itself waits are not replayed. A failure inside the
+    provider is recorded by the provider and not raised here, as on a host.
+
+    Returns: what `test_eval_longmemeval.score` takes for the question: the notes delivered, best first,
+        each as the `session` and the `turn` its row records, a digest's turn being None, and `[]` when the
+        search found nothing; or, as text, the code of the failure the search recorded.
+    Raises: ValueError for a session's date that is not written as DATES, before anything is handed over,
+        and TimeoutError for a turn not handed over in TURN_SECONDS, each naming the question; and what
+        `search.find` and the read of the rows raise.
+    """
+    try:
+        sessions = sorted(question["sessions"], key=lambda one: datetime.datetime.strptime(one["date"], DATES))
+    except ValueError as unread:
+        raise ValueError(f"{question['id']}: a session's date is not written as {DATES!r}") from unread
+    for session in sessions:
+        manager.on_session_switch(session["id"], reset=True)
+        messages = [{"role": message["role"], "content": message["content"]} for message in session["messages"]]
+        turn = 0
+        for place, message in enumerate(messages):
+            if message["role"] != "user":
+                continue
+            turn += 1
+            # The turn ends where the user speaks next, and what the assistant said until then is its reply.
+            ends = next((later for later in range(place + 1, len(messages)) if messages[later]["role"] == "user"), None)
+            reply = "\n".join(
+                spoken["content"] for spoken in messages[place + 1 : ends] if spoken["role"] == "assistant"
+            )
+            manager.on_turn_start(turn, message["content"])
+            manager.sync_all(message["content"], reply, session_id=session["id"], messages=messages[:ends])
+            if not manager.flush_pending(timeout=TURN_SECONDS):
+                raise TimeoutError(
+                    f"{question['id']}: turn {turn} of session {session['id']} was not handed over"
+                    f" in {TURN_SECONDS} seconds"
+                )
+        manager.on_session_end(messages)
+    found = search.find(
+        question["question"],
+        session_id=ASKING,
+        read_settings=read_settings,
+        read_ollama_url=read_ollama_url,
+        read_judge=read_judge,
+    )
+    if isinstance(found, str):
+        return found
+    _, database_url = read_settings()
+    with psycopg.connect(database_url, autocommit=True) as conn:
+        rows = {
+            row: {"session": its_session, "turn": its_turn}
+            for row, its_session, its_turn in conn.execute(
+                "select id::text, session_id, source_turn from memory.facts where id = any(%s::uuid[])",
+                ([fact["id"] for fact in found],),
+            )
+        }
+    return [rows[fact["id"]] for fact in found]
+
+
+# What a user says in a made-up session, and the fact the stand-in extraction model reads out of it.
+SAID_CITY, CITY = "I moved to Lisbon last month.", "The user lives in Lisbon."
+SAID_DOG, DOG = "I adopted a dog called Bolt.", "The user has a dog called Bolt."
+ASKED = "Where do I live?"
+
+
+class Reader(Model):
+    """The stand-in extraction model: it proposes the facts of each text of `facts` that its request holds."""
+
+    def __init__(self, facts):
+        self.facts = facts
+        super().__init__()
+
+    @property
+    def content(self):
+        request = json.dumps(self.sent[-1][1]) if self.sent else ""
+        return json.dumps([fact for text, found in self.facts.items() if text in request for fact in found])
+
+    @content.setter
+    def content(self, answer):
+        """The one fixed answer a `Model` starts with is not this server's."""
+
+
+@pytest.fixture
+def models(tmp_path, monkeypatch):
+    """The stand-in extraction model and digest model, each with its task of the profile routed to it."""
+    # A key or a proxy from the environment of whoever runs the tests must not come into a request, and
+    # Hermes must find no provider of theirs to fall back on with a test's turn.
+    for name in list(os.environ):
+        if name.upper().endswith(("_API_KEY", "_TOKEN", "_PROXY")):
+            monkeypatch.delenv(name)
+    register_redaction_patterns(custom_build.REDACTION_PATTERNS, source="plugin:custom_build")
+    reader, writer = Reader({SAID_CITY: [CITY], SAID_DOG: [DOG]}), Model()
+    writer.content = ANSWER
+    lines = ["auxiliary:", "  transient_retries: 0"]
+    for task, model in ((extraction.TASK, reader), (digest.TASK, writer)):
+        lines += [
+            f"  {task}:",
+            "    provider: custom",
+            f"    base_url: {model.url}",
+            "    model: stand-in",
+            "    api_key: not-a-key",
+            "    timeout: 1",
+        ]
+    home = tmp_path / "hermes-home"
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "config.yaml").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    yield reader, writer
+    reader.close()
+    writer.close()
+
+
+@pytest.fixture
+def host(db, models, ollama, judge, tmp_path, monkeypatch):
+    """A host whose every outside service is stood in: the three settings a provider and a search read.
+
+    The session's workspace is a directory outside any repository, so that what is stored and what is asked
+    have no project.
+    """
+    readers = {
+        "read_settings": lambda: (AGENT, db["agent"]),
+        "read_ollama_url": lambda: ollama.url,
+        "read_judge": lambda: judge_at(judge),
+    }
+    for name, reader in readers.items():
+        monkeypatch.setattr(custom_build, "_" + name, reader)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    token = set_session_cwd(str(plain))
+    # The gate keeps each fact; the part that states a fact is known by the user's words, and a note that
+    # answers the question by the fact's, so that the support check and the rerank are told apart.
+    judge.scores = {
+        "worth remembering": 0.9,
+        "moved to Lisbon": 0.9,
+        "adopted a dog": 0.9,
+        "lives in Lisbon": 0.9,
+        "has a dog": 0.4,
+    }
+    ollama.vectors = {CITY: point({0: 1}), DOG: point({1: 1}), DIGEST: point({2: 1}), ASKED: point({0: 1})}
+    yield readers
+    reset_session_cwd(token)
+
+
+def started(provider):
+    """Hermes's own memory manager with `provider` on it, started in a primary session."""
+    manager = MemoryManager()
+    manager.add_provider(provider)
+    manager.initialize_all("eval", platform="cli")
+    return manager
+
+
+@pytest.fixture
+def ask(host):
+    """Replay a question through the build's provider on that host, and give what `replay` gives."""
+    manager = started(custom_build.CustomBuildProvider())
+    yield lambda question: replay(question, manager, **host)
+    manager.shutdown_all()
+
+
+def chat(*told):
+    """A session in which the user says each of `told` and the assistant answers each."""
+    return [message for text in told for message in (said("user", text), said("assistant", "Noted."))]
+
+
+def stored(db):
+    """(text, session, turn) of each stored row, the oldest first."""
+    with psycopg.connect(db["owner"], autocommit=True) as owner:
+        return owner.execute("select body, session_id, source_turn from memory.facts order by created_at").fetchall()
+
+
+def test_a_fact_is_delivered_with_the_session_and_the_turn_its_row_records(db, ask):
+    sessions = {
+        "filler": chat("What is a monad?"),
+        "s1": [
+            said("user", "Hello."),
+            said("assistant", "Hi."),
+            said("user", SAID_CITY, True),
+            said("assistant", "Ok."),
+        ],
+    }
+    (question,) = read([record(sessions=sessions)])
+    delivered = ask(question)
+    assert delivered == [note("s1", 2)]
+    assert stored(db) == [(CITY, "s1", 2)]
+    assert score([question], {"q1": delivered})["all"]["turn"]["recall_at_5"] == 1.0
+
+
+def test_each_session_counts_its_user_turns_again_from_one(db, ask):
+    (question,) = read([record(sessions={"s1": chat("Hello.", SAID_CITY), "s2": chat(SAID_DOG)}, answers=("s1", "s2"))])
+    ask(question)
+    assert stored(db) == [(CITY, "s1", 2), (DOG, "s2", 1)]
+
+
+def test_the_notes_are_given_best_first(ask):
+    (question,) = read([record(sessions={"s1": chat(SAID_DOG), "s2": chat(SAID_CITY)}, answers=("s2",))])
+    assert ask(question) == [note("s2", 1), note("s1", 1)]
+
+
+def test_the_sessions_are_replayed_in_the_order_of_their_dates_whatever_the_files_order(db, ask):
+    late_first = record(
+        sessions={"late": chat(SAID_DOG), "early": chat(SAID_CITY)},
+        answers=("early",),
+        haystack_dates=["2023/05/20 (Sat) 02:21", "2023/05/01 (Mon) 10:00"],
+    )
+    ask(read([late_first])[0])
+    assert [session for _, session, _ in stored(db)] == ["early", "late"]
+
+
+def test_a_long_sessions_digest_is_delivered_with_its_session_and_no_turn(db, ask, ollama):
+    told = [f"Move staging to Postgres 18, step {number}." for number in range(write_path.LONG_SESSION // 2)]
+    (question,) = read([record(sessions={"long": chat(*told)}, answers=("long",))])
+    ollama.vectors[ASKED] = point({2: 1})
+    assert ask(question) == [note("long")]
+    assert stored(db) == [(DIGEST, "long", None)]
+
+
+class Handed(custom_build.CustomBuildProvider):
+    """The build's provider, keeping what Hermes hands it where it would act on it."""
+
+    def __init__(self):
+        super().__init__()
+        self.calls = []
+
+    def on_session_switch(self, new_session_id, *, reset=False, **kwargs):
+        self.calls.append(("switch", new_session_id, reset))
+
+    def on_turn_start(self, turn_number, message, **kwargs):
+        self.calls.append(("start", turn_number, message))
+
+    def sync_turn(self, user_content, assistant_content, *, session_id="", messages=None, **kwargs):
+        self.calls.append(("turn", user_content, assistant_content, session_id, messages))
+
+    def on_session_end(self, messages):
+        self.calls.append(("end", messages))
+
+
+def test_a_session_is_handed_over_turn_by_turn_as_hermes_hands_one_over(host):
+    first = [
+        said("assistant", "Welcome back."),
+        said("user", "Hello."),
+        said("assistant", "Hi."),
+        said("assistant", "What now?"),
+        said("user", SAID_CITY, True),
+        said("assistant", "Noted.", True),
+        said("user", "Bye."),
+    ]
+    (question,) = read([record(sessions={"s1": first, "s2": chat(SAID_DOG)})])
+    provider = Handed()
+    manager = started(provider)
+    try:
+        assert replay(question, manager, **host) == []
+    finally:
+        manager.shutdown_all()
+    # A message's role and text, and nothing else of the file's: no mark on the turn that holds the answer.
+    plain = [{"role": message["role"], "content": message["content"]} for message in first]
+    assert provider.calls == [
+        ("switch", "s1", True),
+        ("start", 1, "Hello."),
+        ("turn", "Hello.", "Hi.\nWhat now?", "s1", plain[:4]),
+        ("start", 2, SAID_CITY),
+        ("turn", SAID_CITY, "Noted.", "s1", plain[:6]),
+        ("start", 3, "Bye."),
+        ("turn", "Bye.", "", "s1", plain),
+        ("end", plain),
+        ("switch", "s2", True),
+        ("start", 1, SAID_DOG),
+        (
+            "turn",
+            SAID_DOG,
+            "Noted.",
+            "s2",
+            [{"role": "user", "content": SAID_DOG}, {"role": "assistant", "content": "Noted."}],
+        ),
+        ("end", [{"role": "user", "content": SAID_DOG}, {"role": "assistant", "content": "Noted."}]),
+    ]
+
+
+def test_a_search_that_finds_nothing_gives_an_empty_list(db, ask):
+    (question,) = read([record("q1_abs", sessions={"s1": chat("What is a monad?")}, answers=())])
+    delivered = ask(question)
+    assert delivered == [] and stored(db) == []
+    assert score([question], {"q1_abs": delivered})["abstention"]["no_note"] == 1.0
+
+
+def test_a_search_that_fails_gives_its_code_and_never_an_empty_list(ask, ollama):
+    (question,) = read([record(sessions={"s1": chat("What is a monad?")})])
+    # Nothing is stored, so the Ollama is first asked when the question is.
+    ollama.answer = "error"
+    delivered = ask(question)
+    assert delivered == "embed.unavailable"
+    assert score([question], {"q1": delivered})["all"]["failed"] == {"embed.unavailable": 1}
+
+
+def test_a_turn_not_handed_over_in_time_raises_with_the_questions_id(host, models, monkeypatch):
+    reader, _ = models
+    reader.answer = "slow"
+    monkeypatch.setattr(sys.modules[__name__], "TURN_SECONDS", 0.01)
+    manager = started(custom_build.CustomBuildProvider())
+    try:
+        with pytest.raises(TimeoutError, match="q1.*s1"):
+            replay(read([record(sessions={"s1": chat(SAID_CITY)})])[0], manager, **host)
+        # The turn is still with Hermes's worker, which gets a few seconds when the manager closes and no
+        # more: it is waited for here, so that it does not write to a store the case's end has dropped.
+        assert manager.flush_pending(timeout=30)
+    finally:
+        manager.shutdown_all()
+
+
+def test_a_date_that_cannot_be_read_raises_with_the_questions_id_before_anything_is_handed_over(ask, models):
+    (question,) = read([record(sessions={"s1": chat(SAID_CITY)}, haystack_dates=["yesterday"])])
+    with pytest.raises(ValueError, match="q1"):
+        ask(question)
+    reader, _ = models
+    assert reader.sent == []
