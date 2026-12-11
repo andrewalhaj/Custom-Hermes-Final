@@ -284,8 +284,8 @@ def at_session_end(
         turn. Also what `failures.connect` records.
     Raises: settings.Unusable; what `project.current` raises; ValueError for a session that is to have a
         digest and names none, before anything is sent; what psycopg raises for the lookup of the session's
-        digest; what `store` raises, but for the judge's three; ImportError when Hermes's redactor cannot be
-        imported.
+        digest and for the read of the store's clock; what `store` raises, but for the judge's three;
+        ImportError when Hermes's redactor cannot be imported.
     """
     started = time.monotonic()
     machine_name, database_url = read_settings()
