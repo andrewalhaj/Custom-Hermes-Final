@@ -18,6 +18,9 @@ from plugins.plugin_storage import plugin_db
 # Who wrote a fact: the agent on purpose, with its tool or through built-in memory, or the extraction model.
 EXPLICIT: Final = "explicit"
 EXTRACTED: Final = "extracted"
+# A session's digest, which the store function takes as a fact is taken. It asks the judge nothing there,
+# so it never waits in this queue.
+DIGEST: Final = "digest"
 
 _FILE: Final = "store_queue.db"
 _TABLE: Final = (
@@ -40,8 +43,8 @@ class Waiting(NamedTuple):
         body, basis: the text, and what it rests on.
         project, machine_name, session_id: the project's key or None, the machine that stores it, and the
             session it came from or None.
-        origin: who wrote it, EXPLICIT or EXTRACTED. It has no default: the store trusts a fact stored on
-            purpose most, so whoever makes one says which it is.
+        origin: who wrote it, EXPLICIT or EXTRACTED, or DIGEST for a session's digest. It has no default:
+            the store trusts a fact stored on purpose most, so whoever makes one says which it is.
         queued_at: when it first waited, as ISO text with its zone, by this machine's clock. None for a fact
             that has not waited, and for one queued before the queue kept a time.
         source_turn: the session's user turn it came from, as Hermes numbers it. None for a fact stored

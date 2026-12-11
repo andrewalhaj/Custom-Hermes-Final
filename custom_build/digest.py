@@ -3,15 +3,19 @@
 `write` asks the model, through Hermes's auxiliary client as the build's own task, whose route follows
 the extraction task's unless a profile gives it an `auxiliary.custom_build_digest` block. `transcript` is
 what the model is given of a session, and `is_long` says whether a session has the messages a digest
-needs. Nothing here stores a digest or records an event: a caller does both.
+needs. `store` puts a written digest to the judge's gate and through the store function. Nothing here
+records a failure of the model's or the judge's: a caller does.
 """
 
 import json
+from collections.abc import Mapping
 from typing import ClassVar, Final, cast
 
 import openai
+import psycopg
+from psycopg.rows import TupleRow
 
-from . import extraction, failures, write_path
+from . import extraction, fact_store, failures, judge, store_queue, write_path
 
 TASK: Final = "custom_build_digest"
 DISPLAY_NAME: Final = "Custom build: session digest"
@@ -29,6 +33,10 @@ PROMPT: Final = (
     'Answer with a JSON object and nothing else: {"summary": "...", "open_items": ["..."]}, with an empty '
     "list when nothing is left open."
 )
+
+
+# Why a digest was not stored when the judge's gate dropped it.
+NOT_KEPT: Final = "the judge did not keep it"
 
 
 class Failed(Exception):
@@ -169,3 +177,60 @@ def write(messages: list[dict[str, object]] | None) -> str:
     if not left_open:
         return summed
     return summed + "\n\nOpen items:\n" + "\n".join(f"- {item}" for item in left_open)
+
+
+def store(
+    conn: psycopg.Connection[TupleRow],
+    text: str,
+    *,
+    project: str | None,
+    machine_name: str,
+    session_id: str,
+    turn: int | None,
+    url: str,
+    at: judge.At,
+    timeout: float,
+) -> Mapping[str, object]:
+    """Put a session's digest to the judge's gate and, when it is kept, through the store function.
+
+    `text` is what `write` gave, and goes through `failures.redact` before it is sent or stored. The judge
+    is asked `write_path.DIGEST_QUESTION` about the digest alone, with `judge.DEADLINE` for the request; a
+    digest has no support check, and is compared with no fact. `timeout` is the seconds for each request
+    to the Ollama at `url`.
+
+    Returns:
+        {"stored": id}: the new row, or the current row that already holds the text, with "superseded": id
+            beside it when it replaced the session's earlier digest.
+        {"dropped": why}: nothing is stored, and it is not a failure: NOT_KEPT when the gate dropped it,
+            `fact_store.DIGEST_RACED` when another end of the session stored its digest first.
+        {"error": code}: a failure `fact_store.attempt` answers for, recorded there. Nothing is stored.
+    Records: digest.dropped (ok) with {"dropped": ...}; what `fact_store.attempt` records.
+    Raises:
+        ValueError: no `session_id`, before anything is sent.
+        judge.Timeout, judge.Failed, judge.Refused: the judge did not answer the gate's question. Nothing
+            is stored or recorded here: the caller records it.
+        What `fact_store.attempt` raises.
+    """
+    if not session_id:
+        raise ValueError("a digest needs the session it is of")
+    body = failures.redact(text).strip()
+    worth = judge.digest_worth(
+        body, write_path.DIGEST_QUESTION, url=at.url, key=at.key, model=at.model, timeout=judge.DEADLINE
+    )
+    if not write_path.keeps_digest(worth):
+        failures.record(
+            conn,
+            "digest.dropped",
+            "ok",
+            source=machine_name,
+            project=project,
+            session_id=session_id,
+            turn=turn,
+            reason=NOT_KEPT,
+            detail={"worth_keeping": worth},
+        )
+        return {"dropped": NOT_KEPT}
+    digest = store_queue.Waiting(
+        body, "assistant_inferred", project, machine_name, session_id, store_queue.DIGEST, source_turn=turn
+    )
+    return fact_store.attempt(conn, digest, url, at, timeout=timeout)
