@@ -2,9 +2,9 @@
 
 They are the pattern filter on a fact the agent stores on purpose, when a new fact supersedes a stored
 one, how the judge is asked to rerank what a search found, its gate and support check on a fact the
-extraction model proposes, how long a session is before it gets a digest, and how much of one message
-its digest's transcript holds. They are in
-`write_path.toml`, beside this module, read and checked once when the module is imported. A file that is
+extraction model proposes, how long a session is before it gets a digest, how much of one message its
+digest's transcript holds, and what the judge is asked about a digest. They are in `write_path.toml`,
+beside this module, read and checked once when the module is imported. A file that is
 missing, is not TOML, or holds a value `load` refuses stops the plugin from loading: such a value would
 switch a check off, break it, or leave the judge without a question.
 """
@@ -39,6 +39,7 @@ class Values(NamedTuple):
     message_chars: int
     message_head: int
     message_tail: int
+    digest_question: judge.Question
 
 
 def _question(table: object, name: str, *, holds: tuple[str, ...] = ()) -> judge.Question:
@@ -74,8 +75,8 @@ def load(path: pathlib.Path) -> Values:
             above 0 and at most 1. `supersede.ask_judge_from`: above 0 and at most `supersede.similarity`.
             `gate.drop_score`: above 0 and under 1.
         Each question, `supersede.questions.same_subject` and `.supersedes`, `rerank.question`,
-            `gate.question` and `support.question`: its instructions and the text of each criterion, with
-            `{note}` in the rerank's instructions and `{label}` in the support check's.
+            `gate.question`, `support.question` and `digest.question`: its instructions and the text of each
+            criterion, with `{note}` in the rerank's instructions and `{label}` in the support check's.
         Also the OSError of a file that cannot be read, tomllib's error for one that is not TOML, and
         `re.error` for a pattern that does not compile.
     """
@@ -179,6 +180,7 @@ def load(path: pathlib.Path) -> Values:
         message_chars=bound["message_chars"],
         message_head=bound["message_head"],
         message_tail=bound["message_tail"],
+        digest_question=_question(digest.get("question"), "digest.question"),
     )
 
 
@@ -214,6 +216,8 @@ LONG_SESSION: Final = _LOADED.long_session
 MESSAGE_CHARS: Final = _LOADED.message_chars
 MESSAGE_HEAD: Final = _LOADED.message_head
 MESSAGE_TAIL: Final = _LOADED.message_tail
+# What the judge is asked about a session's digest, which is dropped at GATE_DROP_SCORE as a fact is.
+DIGEST_QUESTION: Final = _LOADED.digest_question
 
 
 def refusal(text: str) -> str | None:
@@ -226,6 +230,14 @@ def refusal(text: str) -> str | None:
     if any(pattern.search(text) for pattern in NARRATION):
         return "narration, not a fact: it says how the agent felt or what it is about to do"
     return None
+
+
+def keeps_digest(worth_keeping: float) -> bool:
+    """Whether a session's digest is kept, from the probability `judge.digest_worth` gives for it.
+
+    It is kept when the gate does not drop it. A digest has no support check.
+    """
+    return 1 - worth_keeping < GATE_DROP_SCORE
 
 
 def kept(worth_keeping: float, supported: float) -> bool:
