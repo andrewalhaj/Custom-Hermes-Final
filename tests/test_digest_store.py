@@ -108,7 +108,8 @@ def test_a_digest_is_never_compared_with_a_fact(host, ollama, judge):
 def test_a_text_a_current_row_already_holds_is_not_stored_again(host, ollama, judge):
     held = older(host, FACT)
     assert keep(host, ollama, judge, FACT) == {"stored": held}
-    assert [body for body, *_ in facts(host)] == [FACT]
+    # Found before anything is written: the store's refusal of a second copy is not what answers.
+    assert [body for body, *_ in facts(host)] == [FACT] and events(host) == []
 
 
 def test_a_digest_with_no_session_is_refused_before_anything_is_sent(host, ollama, judge):
@@ -187,39 +188,61 @@ def test_a_store_that_holds_another_builds_vectors_refuses_the_digest(host, olla
 # Two ends of one session at the same moment
 
 
-def another_end(owner, *, checked_now):
-    """Another end's digest of the session `s1`, written and not yet committed."""
-    if checked_now:
-        # Its own check of the session's one current digest runs at the insert, before this test's digest
-        # exists, so that it commits freely and this test's commit is the one refused.
-        owner.execute("set constraints all immediate")
-    owner.execute(
+OTHER = "The other end's record."
+WAITING = "select pid from pg_stat_activity where usename = %s and wait_event_type = 'Lock'"
+
+
+def another_end(owner):
+    """Another end's digest of the session `s1`, written and not yet committed; its id."""
+    return owner.execute(
         "insert into memory.facts (body, basis, source, session_id, kind, origin, embedding, embedding_model)"
-        " values ('The other end''s record.', 'assistant_inferred', %s, 's1', 'digest', 'digest', %s, %s)",
-        (AGENT, str(point({1: 1})), BUILD),
-    )
+        " values (%s, 'assistant_inferred', %s, 's1', 'digest', 'digest', %s, %s) returning id::text",
+        (OTHER, AGENT, str(point({1: 1})), BUILD),
+    ).fetchone()[0]
 
 
-@pytest.mark.parametrize("checked_now", [True, False], ids=["an exclusion violation", "a deadlock"])
-def test_a_digest_another_end_of_the_session_stores_at_the_same_moment_is_dropped(host, ollama, judge, checked_now):
-    # Neither end sees the other's digest, so both insert. The store keeps a session to one current digest
-    # and checks at commit: this end's commit waits for the other's, and is then refused, or, when the
-    # other's commit waits for this one too, is ended as a deadlock. Either way one digest is stored.
+def until_this_end_waits(server):
+    deadline = time.monotonic() + 10
+    while not server.execute(WAITING, (AGENT,)).fetchall() and time.monotonic() < deadline:
+        time.sleep(0.05)
+
+
+def test_a_digest_another_end_of_the_session_stores_first_is_dropped(host, ollama, judge):
+    # This end does not see the other's digest, which is not committed, so it inserts too. The store keeps a
+    # session to one current digest and checks at commit: this end's commit waits for the other's, and is
+    # refused once that one is in.
     answers = []
     here = contextvars.copy_context()
     with psycopg.connect(host["owner"]) as other, psycopg.connect(host["owner"], autocommit=True) as server:
-        another_end(other, checked_now=checked_now)
+        another_end(other)
         writing = threading.Thread(target=lambda: answers.append(here.run(keep, host, ollama, judge)), daemon=True)
         writing.start()
-        waiting = "select pid from pg_stat_activity where usename = %s and wait_event_type = 'Lock'"
-        deadline = time.monotonic() + 10
-        while not server.execute(waiting, (AGENT,)).fetchall() and time.monotonic() < deadline:
-            time.sleep(0.05)
+        until_this_end_waits(server)
         other.commit()
         writing.join(15)
     assert answers == [{"dropped": RACED}]
     assert dropped(host) == [("ok", RACED)]
-    assert [body for body, *_ in rows(host)] == ["The other end's record."]
+    assert [body for body, *_ in rows(host)] == [OTHER]
+
+
+def test_two_ends_that_replace_the_sessions_digest_at_once_leave_one_and_the_other_is_dropped(host, ollama, judge):
+    # The session has a digest, and each end means to replace it. This end marks it and waits at its commit
+    # for the other's digest; the other then waits for the mark this end holds. The store ends one of the
+    # two as a deadlock: this end's, which waited first.
+    first = keep(host, ollama, judge, "The session so far.\n\nOpen items:\n- Finish the move.")["stored"]
+    answers = []
+    here = contextvars.copy_context()
+    with psycopg.connect(host["owner"]) as other, psycopg.connect(host["owner"], autocommit=True) as server:
+        theirs = another_end(other)
+        writing = threading.Thread(target=lambda: answers.append(here.run(keep, host, ollama, judge)), daemon=True)
+        writing.start()
+        until_this_end_waits(server)
+        other.execute("update memory.facts set superseded_by = %s where id = %s", (theirs, first))
+        other.commit()
+        writing.join(15)
+    assert answers == [{"dropped": RACED}]
+    assert dropped(host) == [("ok", RACED)]
+    assert replaced(host) == {first: theirs} and [body for body, *_ in rows(host)][-1] == OTHER
 
 
 def test_a_fact_whose_write_is_ended_as_a_deadlock_is_not_recorded_as_a_dropped_digest(
