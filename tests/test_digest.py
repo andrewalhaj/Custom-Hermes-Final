@@ -92,6 +92,47 @@ def test_an_open_item_is_written_on_one_line(model):
     assert digest.write(SESSION) == SUMMARY + "\n\nOpen items:\n- Move the replica - to Postgres 18.\n- " + OPEN[1]
 
 
+@pytest.mark.parametrize(
+    ("content", "written"),
+    [
+        ('{"summary": "Staging was moved\\u0000 to 18.", "open_items": []}', "Staging was moved to 18."),
+        (
+            '{"summary": "Staging was moved to 18.", "open_items": ["Move the replica \\ud83d too."]}',
+            "Staging was moved to 18.\n\nOpen items:\n- Move the replica ? too.",
+        ),
+        ('{"summary": "Staging was moved \\ud83d to 18.", "open_items": []}', "Staging was moved ? to 18."),
+        (
+            '{"summary": "Staging was moved to 18.", "open_items": ["Move the replica\\u0000 too."]}',
+            "Staging was moved to 18.\n\nOpen items:\n- Move the replica too.",
+        ),
+    ],
+    ids=[
+        "a NUL in the summary",
+        "half of a surrogate pair in an open item",
+        "half of a surrogate pair in the summary",
+        "a NUL in an open item",
+    ],
+)
+def test_a_character_the_store_cannot_take_is_cleaned_out_of_a_digest(model, content, written):
+    model.content = content
+    assert digest.write(SESSION) == written
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        '{"summary": "\\u0000", "open_items": []}',
+        '{"summary": "Staging was moved to 18.", "open_items": ["\\u0000"]}',
+    ],
+    ids=["the summary", "an open item"],
+)
+def test_a_summary_or_an_open_item_of_nothing_but_a_nul_is_a_blank_one(model, content):
+    model.content = content
+    with pytest.raises(digest.Failed) as error:
+        digest.write(SESSION)
+    assert refused_or_failed(error) == "digest.error"
+
+
 def test_a_message_is_sent_as_it_is_written_and_not_escaped(model):
     # Escaped to ASCII, each letter here would go out as six characters, and the cap would bound a sixth
     # of what is sent.

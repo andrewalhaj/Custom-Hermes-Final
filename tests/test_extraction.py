@@ -205,6 +205,28 @@ def test_a_provider_that_cannot_be_reached_is_a_failure(model):
 
 
 @pytest.mark.parametrize(
+    ("content", "fact"),
+    [
+        ('["The key file ends in \\u0000 on disk."]', "The key file ends in  on disk."),
+        ('["The log shows \\ud83d at line 4."]', "The log shows ? at line 4."),
+    ],
+    ids=["a NUL", "half of a surrogate pair"],
+)
+def test_a_character_the_store_cannot_take_is_cleaned_out_of_a_fact(model, content, fact):
+    # Written as an escape in the model's JSON, each is a character once the answer is read, and the
+    # store's driver refuses a text that holds either.
+    model.content = content
+    assert extraction.propose(SAID, [SHOWN]) == [fact]
+
+
+def test_a_fact_of_nothing_but_a_nul_is_a_blank_one(model):
+    model.content = '["The user prefers tabs.", "\\u0000"]'
+    with pytest.raises(extraction.Failed) as error:
+        extraction.propose(SAID, [SHOWN])
+    assert refused_or_failed(error) == "extract.error"
+
+
+@pytest.mark.parametrize(
     "content",
     [
         "",

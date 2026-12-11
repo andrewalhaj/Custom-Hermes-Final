@@ -143,6 +143,13 @@ def test_a_fact_the_users_message_states_is_stored_as_stated_and_the_tool_result
     assert [body["state"].get("part") for _, body, _ in judge.sent] == [None, SAID]
 
 
+def test_a_fact_with_a_character_the_store_cannot_take_is_stored_without_it(host, manager, model, judge):
+    model.content = '["The user\\u0000 wants tabs, not spaces, in their Python files."]'
+    judge.scores = {WORTH: 0.9, IN_SAID: 0.9}
+    sync(manager)
+    assert [body for body, *_ in facts(host)] == [TABS] and failed(host) == []
+
+
 def test_each_fact_the_model_proposes_is_judged_and_stored_on_its_own(host, manager, model, judge):
     model.content = json.dumps([TABS, POSTGRES])
     judge.scores = {WORTH: 0.9, IN_SAID: 0.9, IN_SHOWN: 0.9}

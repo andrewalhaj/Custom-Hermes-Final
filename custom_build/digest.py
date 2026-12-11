@@ -112,8 +112,9 @@ def write(messages: list[dict[str, object]] | None) -> str:
     The model is sent `transcript(messages)`. One call to Hermes's auxiliary client, as the task TASK, with
     the time its configuration gives.
 
-    Returns: the summary, then a blank line, "Open items:" and one line for each. The summary alone when the
-        model names nothing left open. An object inside a Markdown code fence is read.
+    Returns: the summary, then a blank line, "Open items:" and one line for each, every text through
+        `extraction.storable`. The summary alone when the model names nothing left open. An object inside a
+        Markdown code fence is read.
     Raises:
         Refused (digest.refused): the provider refused the account, with the status 401, 402 or 403, or
             Hermes answered from another provider after what it calls an auth error or a payment error.
@@ -156,13 +157,15 @@ def write(messages: list[dict[str, object]] | None) -> str:
     # the lines below check.
     fields = cast(dict[str, object], answered)
     summary, items = fields.get("summary"), fields.get("open_items")
-    if not isinstance(summary, str) or not summary.strip() or not isinstance(items, list):
+    summed = extraction.storable(summary).strip() if isinstance(summary, str) else ""
+    if not summed or not isinstance(items, list):
         raise Failed("the answer is not a digest")
     left_open: list[str] = []
     for item in cast(list[object], items):
-        if not isinstance(item, str) or not item.strip():
+        left = " ".join(extraction.storable(item).split()) if isinstance(item, str) else ""
+        if not left:
             raise Failed("the answer is not a digest")
-        left_open.append(" ".join(item.split()))
+        left_open.append(left)
     if not left_open:
-        return summary.strip()
-    return summary.strip() + "\n\nOpen items:\n" + "\n".join(f"- {item}" for item in left_open)
+        return summed
+    return summed + "\n\nOpen items:\n" + "\n".join(f"- {item}" for item in left_open)
