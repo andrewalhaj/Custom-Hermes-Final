@@ -13,20 +13,25 @@ the first two reached through Hermes v0.23.1's real auxiliary client, and the st
 Postgres of the store tests.
 """
 
+import contextlib
 import datetime
 import json
 import os
+import pathlib
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
 
 import psycopg
 import pytest
 from agent.memory_manager import MemoryManager
 from agent.redact import register_redaction_patterns
 from agent.runtime_cwd import reset_session_cwd, resolve_agent_cwd, set_session_cwd
-from conftest import AGENT, judge_at, point
+from conftest import AGENT, MIGRATIONS, database, judge_at, point
 from test_digest import ANSWER, DIGEST
-from test_eval_longmemeval import note, read, record, said, scored
+from test_eval_longmemeval import note, read, record, said, score, scored
 from test_extraction import FAKE, Model
 
 import custom_build
@@ -111,6 +116,10 @@ def replay(question, manager, *, read_settings, read_ollama_url, read_judge):
 COUNTED = ("proposed", "stored", "held", "dropped", "unsupported", "undecided", "failed")
 
 
+class NotRecallsPool(RuntimeError):
+    """The pool a trace read again is not the one recall had: a delivered note is from no row of it."""
+
+
 def trace(question, delivered, *, read_settings, read_ollama_url, read_judge):
     """What the store says of one question's replay: its failures, and the stage a miss was lost at.
 
@@ -135,7 +144,7 @@ def trace(question, delivered, *, read_settings, read_ollama_url, read_judge):
         rerank_fallback  a row is in the pool, and the ask kept the fused order, its rerank having fallen back
         under_floor      a row is in the pool, and the judge scores each under the rerank's floor
         outranked        a row is in the pool and scores at the floor or over it
-    Raises: RuntimeError, naming the question, when a delivered note is not from a row of the pool read
+    Raises: NotRecallsPool, naming the question, when a delivered note is not from a row of the pool read
         again, which is then not the pool recall had; and what psycopg, `embedding.for_store`,
         `search.facts`, `project.current` and `judge.relevance` raise.
     """
@@ -176,7 +185,7 @@ def trace(question, delivered, *, read_settings, read_ollama_url, read_judge):
         pool = search.facts(conn, query, vector, project.current())
     where = {row: {"session": session, "turn": turn} for row, session, turn, _ in rows}
     if any(found not in [where[fact["id"]] for fact in pool] for found in delivered):
-        raise RuntimeError(f"{question['id']}: a delivered note is not from the pool read again")
+        raise NotRecallsPool(f"{question['id']}: a delivered note is not from the pool read again")
     if not any(fact["id"] in current for fact in pool):
         return {**read_back, "stage": "not_in_pool"}
     if any(code == "rerank.fallback" for code, _, _, _ in events):
@@ -193,6 +202,115 @@ def trace(question, delivered, *, read_settings, read_ollama_url, read_judge):
     )
     best = max(score for fact, score in zip(pool, scores, strict=True) if fact["id"] in current)
     return {**read_back, "stage": "under_floor" if best < write_path.RERANK_FLOOR else "outranked"}
+
+
+# How one question's replay or trace can fail and leave the next question worth running: a turn not
+# handed over in time, the store, the Ollama or the judge failing where the eval itself calls them, and
+# a pool read again that is not recall's.
+QUESTION_ERRORS = (
+    TimeoutError,
+    NotRecallsPool,
+    psycopg.Error,
+    embedding.Unavailable,
+    embedding.Mismatch,
+    judge_client.Failed,
+)
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+
+def run(questions, *, home, read_ollama_url, read_judge, out):
+    """Replay each of `questions` in a store and a Hermes home of its own, and report what recall delivered.
+
+    The questions go one after another. Each gets a throwaway database on the server TEST_DATABASE_URL
+    names, with every migration applied and a machine's login, dropped with its roles when the question
+    is done; a copy of the folder `home`, a Hermes home that holds the routes of the extraction and the
+    digest tasks, which Hermes is pointed at; a workspace outside any repository; and the provider,
+    started in a primary session, with its three settings readers set to that store, `read_ollama_url`
+    and `read_judge`. All of it is put back or removed after each question, and `home` is never written to.
+
+    Returns: the report, also written as JSON to the file `out`, when the run ends and when it crashes:
+        `commit`, marked "-dirty" when the working tree holds an uncommitted change; `judge`, its model;
+        `embedding`, the builds the stores held; `asked`, the ids in the order they ran; `each`, for a
+        question that ran through, what `replay` delivered and its `trace`; `errors`, for one that
+        failed as QUESTION_ERRORS names, the class of its error; `scores`, what `score` gives over the
+        questions that ran through; and `finished`, False when the run did not get through its list.
+    Raises: whatever a question raises that QUESTION_ERRORS does not name, after the report is written;
+        and what `database` fails with, as on a server that already has one of the roles it makes.
+    """
+    report = {
+        # Marked when the working tree is not the commit's, so that numbers are never put down to a
+        # commit that did not make them.
+        "commit": subprocess.run(
+            ["git", "-C", str(ROOT), "describe", "--always", "--dirty", "--abbrev=40"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip(),
+        "judge": read_judge().model,
+        "embedding": [],
+        "asked": [],
+        "each": {},
+        "errors": {},
+        "finished": False,
+    }
+    try:
+        for question in questions:
+            report["asked"].append(question["id"])
+            try:
+                delivered, read_back, builds = _alone(question, home, read_ollama_url, read_judge)
+            except QUESTION_ERRORS as failed:
+                report["errors"][question["id"]] = type(failed).__name__
+            else:
+                report["each"][question["id"]] = {"delivered": delivered, "trace": read_back}
+                report["embedding"] = sorted({*report["embedding"], *builds})
+        report["finished"] = True
+    finally:
+        through = [question for question in questions if question["id"] in report["each"]]
+        report["scores"] = score(
+            through,
+            {name: each["delivered"] for name, each in report["each"].items()},
+            {name: each["trace"] for name, each in report["each"].items()},
+        )
+        pathlib.Path(out).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    return report
+
+
+def _alone(question, home, read_ollama_url, read_judge):
+    """One question in a store and a Hermes home of its own: what was delivered, its trace, the store's builds."""
+    with tempfile.TemporaryDirectory() as folder, contextlib.contextmanager(database)(MIGRATIONS) as store:
+        own = pathlib.Path(folder)
+        shutil.copytree(home, own / "home")
+        (own / "workspace").mkdir()
+        readers = {
+            "read_settings": lambda: (AGENT, store["agent"]),
+            "read_ollama_url": read_ollama_url,
+            "read_judge": read_judge,
+        }
+        # The provider reads its settings through these three, and its queue under Hermes's home.
+        before = {name: getattr(custom_build, "_" + name) for name in readers}
+        hermes_home = os.environ.get("HERMES_HOME")
+        workspace = set_session_cwd(str(own / "workspace"))
+        try:
+            os.environ["HERMES_HOME"] = str(own / "home")
+            for name, reader in readers.items():
+                setattr(custom_build, "_" + name, reader)
+            manager = started(custom_build.CustomBuildProvider())
+            try:
+                delivered = replay(question, manager, **readers)
+            finally:
+                manager.shutdown_all()
+            read_back = trace(question, delivered, **readers)
+            with psycopg.connect(store["agent"], autocommit=True) as conn:
+                builds = [build for (build,) in conn.execute("select distinct embedding_model from memory.facts")]
+        finally:
+            reset_session_cwd(workspace)
+            for name, reader in before.items():
+                setattr(custom_build, "_" + name, reader)
+            if hermes_home is None:
+                del os.environ["HERMES_HOME"]
+            else:
+                os.environ["HERMES_HOME"] = hermes_home
+    return delivered, read_back, builds
 
 
 # What a user says in a made-up session, and the fact the stand-in extraction model reads out of it.
@@ -727,6 +845,12 @@ def test_the_home_is_left_as_it_was_and_what_a_run_set_is_put_back(stand_ins):
     assert list(before[0]) == ["config.yaml"]
     run(city_then_dog(), **stand_ins)
     assert state() == before
+
+
+def test_a_run_started_with_no_hermes_home_named_leaves_none_named(stand_ins, monkeypatch):
+    monkeypatch.delenv("HERMES_HOME")
+    report = run(city_then_dog(), **stand_ins)
+    assert report["finished"] and "HERMES_HOME" not in os.environ
 
 
 def test_no_database_and_no_role_of_a_run_is_left_on_the_server(stand_ins):
