@@ -826,6 +826,54 @@ def test_a_run_says_which_commit_judge_and_embedding_build_made_its_numbers(stan
     assert build.startswith(embedding.MODEL + "@sha256:")
 
 
+def test_a_commit_whose_working_tree_holds_a_change_is_marked(stand_ins, tmp_path, monkeypatch):
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+
+    def git(*words):
+        subprocess.run(
+            ["git", "-C", str(checkout), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *words], check=True
+        )
+
+    git("init", "--quiet")
+    (checkout / "file").write_text("as committed\n", encoding="utf-8")
+    git("add", "file")
+    git("commit", "--quiet", "--message", "one")
+    monkeypatch.setattr(sys.modules[__name__], "ROOT", checkout)
+    # A run of no question makes no store and asks nothing: its report still says what made it.
+    clean = run([], **stand_ins)["commit"]
+    (checkout / "file").write_text("changed since\n", encoding="utf-8")
+    assert re.fullmatch(r"[0-9a-f]{40}", clean) and run([], **stand_ins)["commit"] == clean + "-dirty"
+
+
+def test_a_question_is_replayed_in_a_workspace_that_has_no_project(stand_ins, monkeypatch):
+    seen = []
+    replayed = replay
+
+    def noting(question, *args, **readers):
+        seen.append(project.current())
+        return replayed(question, *args, **readers)
+
+    monkeypatch.setattr(sys.modules[__name__], "replay", noting)
+    # The suite itself runs in a checkout of this repository, which has a project.
+    assert project.current() is not None
+    assert run(city_then_dog(), **stand_ins)["finished"] and seen == [None, None]
+
+
+def test_a_run_refuses_a_server_that_already_has_one_of_the_roles_it_makes(stand_ins):
+    with psycopg.connect(os.environ["TEST_DATABASE_URL"], autocommit=True) as admin:
+        admin.execute("create role memory_agent")
+        try:
+            with pytest.raises(pytest.fail.Exception, match="memory_agent"):
+                run(city_then_dog(), **stand_ins)
+            # The role is not the run's own, and the run has not dropped it.
+            assert admin.execute("select count(*) from pg_roles where rolname = 'memory_agent'").fetchone() == (1,)
+        finally:
+            admin.execute("drop role if exists memory_agent")
+    written = json.loads(stand_ins["out"].read_text(encoding="utf-8"))
+    assert (written["asked"], written["each"], written["errors"], written["finished"]) == (["city"], {}, {}, False)
+
+
 def test_a_fact_of_one_questions_history_is_not_delivered_for_the_next(stand_ins):
     # Both ask where the user lives, and only the first one's history says. In one store the second
     # would get the first's note.
