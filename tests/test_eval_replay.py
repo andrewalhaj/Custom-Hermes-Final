@@ -28,7 +28,7 @@ import psycopg
 import pytest
 from agent.memory_manager import MemoryManager
 from agent.redact import register_redaction_patterns
-from agent.runtime_cwd import reset_session_cwd, resolve_agent_cwd, set_session_cwd
+from agent.runtime_cwd import reset_session_cwd, scoped_session_cwd, set_session_cwd
 from conftest import AGENT, MIGRATIONS, database, judge_at, point
 from test_digest import ANSWER, DIGEST
 from test_eval_longmemeval import note, read, record, said, score, scored
@@ -839,7 +839,7 @@ def test_the_home_is_left_as_it_was_and_what_a_run_set_is_put_back(stand_ins):
             if file.is_file()
         }
         readers = [getattr(custom_build, name) for name in ("_read_settings", "_read_ollama_url", "_read_judge")]
-        return held, os.environ["HERMES_HOME"], resolve_agent_cwd(), readers
+        return held, os.environ["HERMES_HOME"], scoped_session_cwd(), readers
 
     before = state()
     assert list(before[0]) == ["config.yaml"]
