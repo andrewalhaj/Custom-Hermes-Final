@@ -7,10 +7,11 @@ through the search `prefetch()` uses, and reads the session and the turn the row
 records, which is what `test_eval_longmemeval.score` counts. `trace` then reads what the question's store
 says of that replay: the failures recorded in it, and the stage at which a missed question was lost.
 
-The run itself needs the data file and real models and is not here. What is here runs with the suite: the
-extraction model, the digest model, the judge and the Ollama are each a stand-in server on this machine,
-the first two reached through Hermes v0.23.1's real auxiliary client, and the store is the throwaway
-Postgres of the store tests.
+`run` takes a list of questions through all of it, each in a store and a Hermes home of its own, and
+writes the report. The measurement itself needs the data file and real models and is not here. What is
+here runs with the suite: the extraction model, the digest model, the judge and the Ollama are each a
+stand-in server on this machine, the first two reached through Hermes v0.23.1's real auxiliary client,
+and the store is the throwaway Postgres of the store tests.
 """
 
 import contextlib
@@ -206,7 +207,7 @@ def trace(question, delivered, *, read_settings, read_ollama_url, read_judge):
 
 # How one question's replay or trace can fail and leave the next question worth running: a turn not
 # handed over in time, the store, the Ollama or the judge failing where the eval itself calls them, and
-# a pool read again that is not recall's.
+# a pool read again that is not recall's. The judge client's timeout is not one of its Failed.
 QUESTION_ERRORS = (
     TimeoutError,
     NotRecallsPool,
@@ -214,6 +215,7 @@ QUESTION_ERRORS = (
     embedding.Unavailable,
     embedding.Mismatch,
     judge_client.Failed,
+    judge_client.Timeout,
 )
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
@@ -227,15 +229,19 @@ def run(questions, *, home, read_ollama_url, read_judge, out):
     digest tasks, which Hermes is pointed at; a workspace outside any repository; and the provider,
     started in a primary session, with its three settings readers set to that store, `read_ollama_url`
     and `read_judge`. All of it is put back or removed after each question, and `home` is never written to.
+    Only its replay and its trace can fail a question: a store or a home that cannot be made, or put
+    away, ends the run.
 
     Returns: the report, also written as JSON to the file `out`, when the run ends and when it crashes:
         `commit`, marked "-dirty" when the working tree holds an uncommitted change; `judge`, its model;
         `embedding`, the builds the stores held; `asked`, the ids in the order they ran; `each`, for a
-        question that ran through, what `replay` delivered and its `trace`; `errors`, for one that
-        failed as QUESTION_ERRORS names, the class of its error; `scores`, what `score` gives over the
-        questions that ran through; and `finished`, False when the run did not get through its list.
-    Raises: whatever a question raises that QUESTION_ERRORS does not name, after the report is written;
-        and what `database` fails with, as on a server that already has one of the roles it makes.
+        question that ran through, what `replay` delivered and its `trace`; `errors`, for one whose
+        replay or trace failed as QUESTION_ERRORS names, the class of its error; `scores`, what `score`
+        gives over the questions that ran through; and `finished`, False when the run did not get
+        through its list.
+    Raises: after the report is written, whatever a replay or a trace raises that QUESTION_ERRORS does
+        not name, and whatever making or putting away a question's store and home raises, as
+        `database` on a server that already has one of the roles it makes.
     """
     report = {
         # Marked when the working tree is not the commit's, so that numbers are never put down to a
@@ -256,13 +262,15 @@ def run(questions, *, home, read_ollama_url, read_judge, out):
     try:
         for question in questions:
             report["asked"].append(question["id"])
-            try:
-                delivered, read_back, builds = _alone(question, home, read_ollama_url, read_judge)
-            except QUESTION_ERRORS as failed:
-                report["errors"][question["id"]] = type(failed).__name__
-            else:
-                report["each"][question["id"]] = {"delivered": delivered, "trace": read_back}
-                report["embedding"] = sorted({*report["embedding"], *builds})
+            with _own(home, read_ollama_url, read_judge) as (manager, readers, builds):
+                try:
+                    delivered = replay(question, manager, **readers)
+                    read_back = trace(question, delivered, **readers)
+                except QUESTION_ERRORS as failed:
+                    report["errors"][question["id"]] = type(failed).__name__
+                else:
+                    report["each"][question["id"]] = {"delivered": delivered, "trace": read_back}
+                    report["embedding"] = sorted({*report["embedding"], *builds()})
         report["finished"] = True
     finally:
         through = [question for question in questions if question["id"] in report["each"]]
@@ -275,8 +283,12 @@ def run(questions, *, home, read_ollama_url, read_judge, out):
     return report
 
 
-def _alone(question, home, read_ollama_url, read_judge):
-    """One question in a store and a Hermes home of its own: what was delivered, its trace, the store's builds."""
+@contextlib.contextmanager
+def _own(home, read_ollama_url, read_judge):
+    """A store, a Hermes home and a started provider of one question's own, removed and put back at the end.
+
+    Gives the memory manager, the provider's three readers, and a function that reads the store's embedding builds.
+    """
     with tempfile.TemporaryDirectory() as folder, contextlib.contextmanager(database)(MIGRATIONS) as store:
         own = pathlib.Path(folder)
         shutil.copytree(home, own / "home")
@@ -286,6 +298,11 @@ def _alone(question, home, read_ollama_url, read_judge):
             "read_ollama_url": read_ollama_url,
             "read_judge": read_judge,
         }
+
+        def builds():
+            with psycopg.connect(store["agent"], autocommit=True) as conn:
+                return [build for (build,) in conn.execute("select distinct embedding_model from memory.facts")]
+
         # The provider reads its settings through these three, and its queue under Hermes's home.
         before = {name: getattr(custom_build, "_" + name) for name in readers}
         hermes_home = os.environ.get("HERMES_HOME")
@@ -296,12 +313,9 @@ def _alone(question, home, read_ollama_url, read_judge):
                 setattr(custom_build, "_" + name, reader)
             manager = started(custom_build.CustomBuildProvider())
             try:
-                delivered = replay(question, manager, **readers)
+                yield manager, readers, builds
             finally:
                 manager.shutdown_all()
-            read_back = trace(question, delivered, **readers)
-            with psycopg.connect(store["agent"], autocommit=True) as conn:
-                builds = [build for (build,) in conn.execute("select distinct embedding_model from memory.facts")]
         finally:
             reset_session_cwd(workspace)
             for name, reader in before.items():
@@ -310,7 +324,6 @@ def _alone(question, home, read_ollama_url, read_judge):
                 del os.environ["HERMES_HOME"]
             else:
                 os.environ["HERMES_HOME"] = hermes_home
-    return delivered, read_back, builds
 
 
 # What a user says in a made-up session, and the fact the stand-in extraction model reads out of it.
