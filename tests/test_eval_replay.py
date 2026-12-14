@@ -7,25 +7,32 @@ through the search `prefetch()` uses, and reads the session and the turn the row
 records, which is what `test_eval_longmemeval.score` counts. `trace` then reads what the question's store
 says of that replay: the failures recorded in it, and the stage at which a missed question was lost.
 
-The run itself needs the data file and real models and is not here. What is here runs with the suite: the
-extraction model, the digest model, the judge and the Ollama are each a stand-in server on this machine,
-the first two reached through Hermes v0.23.1's real auxiliary client, and the store is the throwaway
-Postgres of the store tests.
+`run` takes a list of questions through all of it, each in a store and a Hermes home of its own, and
+writes the report. The measurement itself needs the data file and real models and is not here. What is
+here runs with the suite: the extraction model, the digest model, the judge and the Ollama are each a
+stand-in server on this machine, the first two reached through Hermes v0.23.1's real auxiliary client,
+and the store is the throwaway Postgres of the store tests.
 """
 
+import contextlib
 import datetime
 import json
 import os
+import pathlib
+import re
+import shutil
+import subprocess
 import sys
+import tempfile
 
 import psycopg
 import pytest
 from agent.memory_manager import MemoryManager
 from agent.redact import register_redaction_patterns
-from agent.runtime_cwd import reset_session_cwd, set_session_cwd
-from conftest import AGENT, judge_at, point
+from agent.runtime_cwd import reset_session_cwd, scoped_session_cwd, set_session_cwd
+from conftest import AGENT, MIGRATIONS, database, judge_at, point
 from test_digest import ANSWER, DIGEST
-from test_eval_longmemeval import note, read, record, said, scored
+from test_eval_longmemeval import note, read, record, said, score, scored
 from test_extraction import FAKE, Model
 
 import custom_build
@@ -110,6 +117,10 @@ def replay(question, manager, *, read_settings, read_ollama_url, read_judge):
 COUNTED = ("proposed", "stored", "held", "dropped", "unsupported", "undecided", "failed")
 
 
+class NotRecallsPool(RuntimeError):
+    """The pool a trace read again is not the one recall had: a delivered note is from no row of it."""
+
+
 def trace(question, delivered, *, read_settings, read_ollama_url, read_judge):
     """What the store says of one question's replay: its failures, and the stage a miss was lost at.
 
@@ -134,7 +145,7 @@ def trace(question, delivered, *, read_settings, read_ollama_url, read_judge):
         rerank_fallback  a row is in the pool, and the ask kept the fused order, its rerank having fallen back
         under_floor      a row is in the pool, and the judge scores each under the rerank's floor
         outranked        a row is in the pool and scores at the floor or over it
-    Raises: RuntimeError, naming the question, when a delivered note is not from a row of the pool read
+    Raises: NotRecallsPool, naming the question, when a delivered note is not from a row of the pool read
         again, which is then not the pool recall had; and what psycopg, `embedding.for_store`,
         `search.facts`, `project.current` and `judge.relevance` raise.
     """
@@ -175,7 +186,7 @@ def trace(question, delivered, *, read_settings, read_ollama_url, read_judge):
         pool = search.facts(conn, query, vector, project.current())
     where = {row: {"session": session, "turn": turn} for row, session, turn, _ in rows}
     if any(found not in [where[fact["id"]] for fact in pool] for found in delivered):
-        raise RuntimeError(f"{question['id']}: a delivered note is not from the pool read again")
+        raise NotRecallsPool(f"{question['id']}: a delivered note is not from the pool read again")
     if not any(fact["id"] in current for fact in pool):
         return {**read_back, "stage": "not_in_pool"}
     if any(code == "rerank.fallback" for code, _, _, _ in events):
@@ -192,6 +203,127 @@ def trace(question, delivered, *, read_settings, read_ollama_url, read_judge):
     )
     best = max(score for fact, score in zip(pool, scores, strict=True) if fact["id"] in current)
     return {**read_back, "stage": "under_floor" if best < write_path.RERANK_FLOOR else "outranked"}
+
+
+# How one question's replay or trace can fail and leave the next question worth running: a turn not
+# handed over in time, the store, the Ollama or the judge failing where the eval itself calls them, and
+# a pool read again that is not recall's. The judge client's timeout is not one of its Failed.
+QUESTION_ERRORS = (
+    TimeoutError,
+    NotRecallsPool,
+    psycopg.Error,
+    embedding.Unavailable,
+    embedding.Mismatch,
+    judge_client.Failed,
+    judge_client.Timeout,
+)
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+
+def run(questions, *, home, read_ollama_url, read_judge, out):
+    """Replay each of `questions` in a store and a Hermes home of its own, and report what recall delivered.
+
+    The questions go one after another. Each gets a throwaway database on the server TEST_DATABASE_URL
+    names, with every migration applied and a machine's login, dropped with its roles when the question
+    is done; a copy of the folder `home`, a Hermes home that holds the routes of the extraction and the
+    digest tasks, which Hermes is pointed at; a workspace outside any repository; and the provider,
+    started in a primary session, with its three settings readers set to that store, `read_ollama_url`
+    and `read_judge`. All of it is put back or removed after each question, and `home` is never written to.
+    Only its replay and its trace can fail a question: a store or a home that cannot be made, or put
+    away, ends the run.
+
+    Returns: the report, also written as JSON to the file `out`, when the run ends and when it crashes:
+        `commit`, marked "-dirty" when the working tree holds an uncommitted change; `judge`, its model;
+        `embedding`, the builds the stores held; `asked`, the ids in the order they ran; `each`, for a
+        question that ran through, what `replay` delivered and its `trace`; `errors`, for one whose
+        replay or trace failed as QUESTION_ERRORS names, the class of its error; `scores`, what `score`
+        gives over the questions that ran through; and `finished`, False when the run did not get
+        through its list.
+    Raises: after the report is written, whatever a replay or a trace raises that QUESTION_ERRORS does
+        not name, and whatever making or putting away a question's store and home raises, as
+        `database` on a server that already has one of the roles it makes.
+    """
+    report = {
+        # Marked when the working tree is not the commit's, so that numbers are never put down to a
+        # commit that did not make them.
+        "commit": subprocess.run(
+            ["git", "-C", str(ROOT), "describe", "--always", "--dirty", "--abbrev=40"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip(),
+        "judge": read_judge().model,
+        "embedding": [],
+        "asked": [],
+        "each": {},
+        "errors": {},
+        "finished": False,
+    }
+    try:
+        for question in questions:
+            report["asked"].append(question["id"])
+            with _own(home, read_ollama_url, read_judge) as (manager, readers, builds):
+                try:
+                    delivered = replay(question, manager, **readers)
+                    read_back = trace(question, delivered, **readers)
+                except QUESTION_ERRORS as failed:
+                    report["errors"][question["id"]] = type(failed).__name__
+                else:
+                    report["each"][question["id"]] = {"delivered": delivered, "trace": read_back}
+                    report["embedding"] = sorted({*report["embedding"], *builds()})
+        report["finished"] = True
+    finally:
+        through = [question for question in questions if question["id"] in report["each"]]
+        report["scores"] = score(
+            through,
+            {name: each["delivered"] for name, each in report["each"].items()},
+            {name: each["trace"] for name, each in report["each"].items()},
+        )
+        pathlib.Path(out).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    return report
+
+
+@contextlib.contextmanager
+def _own(home, read_ollama_url, read_judge):
+    """A store, a Hermes home and a started provider of one question's own, removed and put back at the end.
+
+    Gives the memory manager, the provider's three readers, and a function that reads the store's embedding builds.
+    """
+    with tempfile.TemporaryDirectory() as folder, contextlib.contextmanager(database)(MIGRATIONS) as store:
+        own = pathlib.Path(folder)
+        shutil.copytree(home, own / "home")
+        (own / "workspace").mkdir()
+        readers = {
+            "read_settings": lambda: (AGENT, store["agent"]),
+            "read_ollama_url": read_ollama_url,
+            "read_judge": read_judge,
+        }
+
+        def builds():
+            with psycopg.connect(store["agent"], autocommit=True) as conn:
+                return [build for (build,) in conn.execute("select distinct embedding_model from memory.facts")]
+
+        # The provider reads its settings through these three, and its queue under Hermes's home.
+        before = {name: getattr(custom_build, "_" + name) for name in readers}
+        hermes_home = os.environ.get("HERMES_HOME")
+        workspace = set_session_cwd(str(own / "workspace"))
+        try:
+            os.environ["HERMES_HOME"] = str(own / "home")
+            for name, reader in readers.items():
+                setattr(custom_build, "_" + name, reader)
+            manager = started(custom_build.CustomBuildProvider())
+            try:
+                yield manager, readers, builds
+            finally:
+                manager.shutdown_all()
+        finally:
+            reset_session_cwd(workspace)
+            for name, reader in before.items():
+                setattr(custom_build, "_" + name, reader)
+            if hermes_home is None:
+                del os.environ["HERMES_HOME"]
+            else:
+                os.environ["HERMES_HOME"] = hermes_home
 
 
 # What a user says in a made-up session, and the fact the stand-in extraction model reads out of it.
@@ -247,7 +379,22 @@ def models(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def host(db, models, ollama, judge, tmp_path, monkeypatch):
+def taught(ollama, judge):
+    """The stand-in judge and Ollama, taught what the made-up sessions need of them."""
+    # The gate keeps each fact; the part that states a fact is known by the user's words, and a note that
+    # answers the question by the fact's, so that the support check and the rerank are told apart.
+    judge.scores = {
+        "worth remembering": 0.9,
+        "moved to Lisbon": 0.9,
+        "adopted a dog": 0.9,
+        "lives in Lisbon": 0.9,
+        "has a dog": 0.4,
+    }
+    ollama.vectors = {CITY: point({0: 1}), DOG: point({1: 1}), DIGEST: point({2: 1}), ASKED: point({0: 1})}
+
+
+@pytest.fixture
+def host(db, models, ollama, judge, taught, tmp_path, monkeypatch):
     """A host whose every outside service is stood in: the three settings a provider and a search read.
 
     The session's workspace is a directory outside any repository, so that what is stored and what is asked
@@ -265,16 +412,6 @@ def host(db, models, ollama, judge, tmp_path, monkeypatch):
     plain = tmp_path / "plain"
     plain.mkdir()
     token = set_session_cwd(str(plain))
-    # The gate keeps each fact; the part that states a fact is known by the user's words, and a note that
-    # answers the question by the fact's, so that the support check and the rerank are told apart.
-    judge.scores = {
-        "worth remembering": 0.9,
-        "moved to Lisbon": 0.9,
-        "adopted a dog": 0.9,
-        "lives in Lisbon": 0.9,
-        "has a dog": 0.4,
-    }
-    ollama.vectors = {CITY: point({0: 1}), DOG: point({1: 1}), DIGEST: point({2: 1}), ASKED: point({0: 1})}
     yield readers
     reset_session_cwd(token)
 
@@ -618,3 +755,233 @@ def test_the_pool_is_read_again_with_what_the_search_sent_the_store(ask, host, o
     # The search's own call, then the trace's: the same text to the word search, and the same vector.
     assert len(sent) == 2 and sent[0] == sent[1] and FAKE not in sent[1][0]
     assert FAKE not in json.dumps([ollama.sent[embedded:], judge.sent[judged:]])
+
+
+# A run of several questions
+
+
+@pytest.fixture
+def stand_ins(models, taught, ollama, judge, tmp_path, monkeypatch):
+    """What `run` is given where every outside service is stood in.
+
+    The home to copy is the test's own, which holds the routes of the two models' tasks.
+    """
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    return {
+        "home": tmp_path / "hermes-home",
+        "read_ollama_url": lambda: ollama.url,
+        "read_judge": lambda: judge_at(judge),
+        "out": tmp_path / "report.json",
+    }
+
+
+def city_then_dog():
+    """Two questions, each answered by its own one session, both sessions named alike."""
+    return read([record("city", sessions={"s1": chat(SAID_CITY)}), record("dog", sessions={"s1": chat(SAID_DOG)})])
+
+
+def on_the_server():
+    """The databases and the roles of the test server."""
+    with psycopg.connect(os.environ["TEST_DATABASE_URL"], autocommit=True) as admin:
+        return admin.execute(
+            "select array(select datname::text from pg_database order by 1),"
+            " array(select rolname::text from pg_roles order by 1)"
+        ).fetchone()
+
+
+def failing(monkeypatch, question_id, error):
+    """Make the replay of the question `question_id` raise `error`, and no other's."""
+    replayed = replay
+
+    def or_raise(question, *args, **readers):
+        if question["id"] == question_id:
+            raise error
+        return replayed(question, *args, **readers)
+
+    monkeypatch.setattr(sys.modules[__name__], "replay", or_raise)
+
+
+def test_a_run_reports_what_each_question_got_and_the_scores_over_them(stand_ins):
+    nothing_said = record("none_abs", sessions={"s1": chat("What is a monad?")}, answers=())
+    questions = read([record("city", sessions={"s1": chat(SAID_CITY)}), nothing_said])
+    report = run(questions, **stand_ins)
+    assert (report["asked"], report["errors"], report["finished"]) == (["city", "none_abs"], {}, True)
+    assert report["each"] == {
+        "city": {
+            "delivered": [note("s1", 1)],
+            "trace": {"failed": {}, "stage": None, "extraction": {**NOTHING, "proposed": 1, "stored": 1}},
+        },
+        "none_abs": {"delivered": [], "trace": {"failed": {}, "stage": None, "extraction": NOTHING}},
+    }
+    assert report["scores"]["all"]["session"]["recall_at_5"] == 1.0
+    assert report["scores"]["abstention"] == {"questions": 1, "no_note": 1.0, "failed": {}, "write_failed": 0}
+
+
+def test_a_run_says_which_commit_judge_and_embedding_build_made_its_numbers(stand_ins):
+    report = run(city_then_dog(), **stand_ins)
+    assert re.fullmatch(r"[0-9a-f]{40}(-dirty)?", report["commit"])
+    assert report["judge"] == "jev-0.0.0"
+    (build,) = report["embedding"]
+    assert build.startswith(embedding.MODEL + "@sha256:")
+
+
+def test_a_commit_whose_working_tree_holds_a_change_is_marked(stand_ins, tmp_path, monkeypatch):
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+
+    def git(*words):
+        subprocess.run(
+            ["git", "-C", str(checkout), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *words], check=True
+        )
+
+    git("init", "--quiet")
+    (checkout / "file").write_text("as committed\n", encoding="utf-8")
+    git("add", "file")
+    git("commit", "--quiet", "--message", "one")
+    monkeypatch.setattr(sys.modules[__name__], "ROOT", checkout)
+    # A run of no question makes no store and asks nothing: its report still says what made it.
+    clean = run([], **stand_ins)["commit"]
+    (checkout / "file").write_text("changed since\n", encoding="utf-8")
+    assert re.fullmatch(r"[0-9a-f]{40}", clean) and run([], **stand_ins)["commit"] == clean + "-dirty"
+
+
+def test_a_question_is_replayed_in_a_workspace_that_has_no_project(stand_ins, monkeypatch):
+    seen = []
+    replayed = replay
+
+    def noting(question, *args, **readers):
+        seen.append(project.current())
+        return replayed(question, *args, **readers)
+
+    monkeypatch.setattr(sys.modules[__name__], "replay", noting)
+    # The suite itself runs in a checkout of this repository, which has a project.
+    assert project.current() is not None
+    assert run(city_then_dog(), **stand_ins)["finished"] and seen == [None, None]
+
+
+def test_a_run_refuses_a_server_that_already_has_one_of_the_roles_it_makes(stand_ins):
+    with psycopg.connect(os.environ["TEST_DATABASE_URL"], autocommit=True) as admin:
+        admin.execute("create role memory_agent")
+        try:
+            with pytest.raises(pytest.fail.Exception, match="memory_agent"):
+                run(city_then_dog(), **stand_ins)
+            # The role is not the run's own, and the run has not dropped it.
+            assert admin.execute("select count(*) from pg_roles where rolname = 'memory_agent'").fetchone() == (1,)
+        finally:
+            admin.execute("drop role if exists memory_agent")
+    written = json.loads(stand_ins["out"].read_text(encoding="utf-8"))
+    assert (written["asked"], written["each"], written["errors"], written["finished"]) == (["city"], {}, {}, False)
+
+
+def test_a_fact_of_one_questions_history_is_not_delivered_for_the_next(stand_ins):
+    # Both ask where the user lives, and only the first one's history says. In one store the second
+    # would get the first's note.
+    told = record("told", sessions={"s1": chat(SAID_CITY)})
+    never_told = record("never_told", sessions={"s1": chat("What is a monad?")})
+    report = run(read([told, never_told]), **stand_ins)
+    assert report["each"]["told"]["delivered"] == [note("s1", 1)]
+    assert report["each"]["never_told"] == {
+        "delivered": [],
+        "trace": {"failed": {}, "stage": "not_proposed", "extraction": NOTHING},
+    }
+
+
+def test_the_report_is_written_to_the_file_as_it_is_returned(stand_ins):
+    report = run(city_then_dog(), **stand_ins)
+    assert json.loads(stand_ins["out"].read_text(encoding="utf-8")) == report
+
+
+def test_the_home_is_left_as_it_was_and_what_a_run_set_is_put_back(stand_ins):
+    def state():
+        held = {
+            str(file.relative_to(stand_ins["home"])): file.read_bytes()
+            for file in sorted(stand_ins["home"].rglob("*"))
+            if file.is_file()
+        }
+        readers = [getattr(custom_build, name) for name in ("_read_settings", "_read_ollama_url", "_read_judge")]
+        return held, os.environ["HERMES_HOME"], scoped_session_cwd(), readers
+
+    before = state()
+    assert list(before[0]) == ["config.yaml"]
+    run(city_then_dog(), **stand_ins)
+    assert state() == before
+
+
+def test_a_run_started_with_no_hermes_home_named_leaves_none_named(stand_ins, monkeypatch):
+    monkeypatch.delenv("HERMES_HOME")
+    report = run(city_then_dog(), **stand_ins)
+    assert report["finished"] and "HERMES_HOME" not in os.environ
+
+
+def test_no_database_and_no_role_of_a_run_is_left_on_the_server(stand_ins):
+    before = on_the_server()
+    run(city_then_dog(), **stand_ins)
+    assert on_the_server() == before
+
+
+def test_a_question_that_fails_in_a_named_way_is_reported_and_the_next_still_runs(stand_ins, monkeypatch):
+    failing(monkeypatch, "city", TimeoutError("city: turn 1 of session s1 was not handed over"))
+    before = on_the_server()
+    report = run(city_then_dog(), **stand_ins)
+    assert (report["asked"], report["errors"], report["finished"]) == (["city", "dog"], {"city": "TimeoutError"}, True)
+    assert list(report["each"]) == ["dog"] and report["each"]["dog"]["delivered"] == [note("s1", 1)]
+    # The failed question is in no score, as a miss or as anything else.
+    assert report["scores"]["all"]["questions"] == 1 and report["scores"]["all"]["session"]["recall_at_5"] == 1.0
+    assert on_the_server() == before
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        psycopg.OperationalError("the connection is lost"),
+        embedding.Unavailable("the Ollama answered 500"),
+        embedding.Mismatch("the Ollama serves another build"),
+        judge_client.Failed("the judge answered 500"),
+        judge_client.Timeout("no answer in 2 seconds"),
+    ],
+    ids=lambda error: type(error).__name__,
+)
+def test_each_way_the_store_the_ollama_and_the_judge_fail_a_question_is_a_named_way(stand_ins, monkeypatch, error):
+    failing(monkeypatch, "city", error)
+    report = run(city_then_dog(), **stand_ins)
+    assert (report["errors"], list(report["each"]), report["finished"]) == (
+        {"city": type(error).__name__},
+        ["dog"],
+        True,
+    )
+
+
+def test_a_store_that_cannot_be_made_ends_the_run_and_is_no_questions_failure(stand_ins, monkeypatch):
+    def no_server(migrations):
+        raise psycopg.OperationalError("the server is gone")
+        yield
+
+    monkeypatch.setattr(sys.modules[__name__], "database", no_server)
+    with pytest.raises(psycopg.OperationalError, match="the server is gone"):
+        run(city_then_dog(), **stand_ins)
+    written = json.loads(stand_ins["out"].read_text(encoding="utf-8"))
+    assert (written["asked"], written["errors"], written["each"], written["finished"]) == (["city"], {}, {}, False)
+
+
+def test_an_error_that_is_not_named_ends_the_run_with_the_report_written(stand_ins, monkeypatch):
+    failing(monkeypatch, "dog", KeyError("no such thing"))
+    before = on_the_server()
+    with pytest.raises(KeyError, match="no such thing"):
+        run(city_then_dog(), **stand_ins)
+    written = json.loads(stand_ins["out"].read_text(encoding="utf-8"))
+    assert (written["asked"], written["errors"], written["finished"]) == (["city", "dog"], {}, False)
+    assert list(written["each"]) == ["city"] and written["scores"]["all"]["questions"] == 1
+    assert on_the_server() == before
+
+
+def test_a_trace_of_a_pool_that_is_not_recalls_is_one_of_the_named_ways(stand_ins, monkeypatch):
+    read_as = trace
+
+    def another_pool(question, delivered, **readers):
+        return read_as(question, [note("another", 1)], **readers)
+
+    monkeypatch.setattr(sys.modules[__name__], "trace", another_pool)
+    # The dog's question is asked of a history that also holds the city, so that its trace reads the pool.
+    report = run([dog_then_city()], **stand_ins)
+    assert report["errors"] == {"q1": "NotRecallsPool"} and report["finished"]

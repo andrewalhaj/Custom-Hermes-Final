@@ -58,7 +58,7 @@ def _drop_roles(admin, names):
 @pytest.fixture
 def db():
     """Connection strings for the database's owner, an agent login and a login outside every group."""
-    yield from _database(MIGRATIONS)
+    yield from database(MIGRATIONS)
 
 
 @pytest.fixture
@@ -67,10 +67,14 @@ def db_before_newest():
 
     It is the store a plugin runs against in the time before the newest one reaches it.
     """
-    yield from _database(MIGRATIONS[:-1])
+    yield from database(MIGRATIONS[:-1])
 
 
-def _database(migrations):
+def database(migrations):
+    """Make a throwaway database with `migrations` applied and its logins, give their connection strings, then drop it.
+
+    A generator: what a fixture yields from, and what a run of the eval takes one of for each question.
+    """
     url = os.environ.get("TEST_DATABASE_URL")
     if not url:
         pytest.fail("TEST_DATABASE_URL is not set: these tests need a Postgres 17 superuser connection")
