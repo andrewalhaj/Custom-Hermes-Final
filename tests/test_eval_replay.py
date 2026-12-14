@@ -16,13 +16,14 @@ Postgres of the store tests.
 import datetime
 import json
 import os
+import re
 import sys
 
 import psycopg
 import pytest
 from agent.memory_manager import MemoryManager
 from agent.redact import register_redaction_patterns
-from agent.runtime_cwd import reset_session_cwd, set_session_cwd
+from agent.runtime_cwd import reset_session_cwd, resolve_agent_cwd, set_session_cwd
 from conftest import AGENT, judge_at, point
 from test_digest import ANSWER, DIGEST
 from test_eval_longmemeval import note, read, record, said, scored
@@ -247,7 +248,22 @@ def models(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def host(db, models, ollama, judge, tmp_path, monkeypatch):
+def taught(ollama, judge):
+    """The stand-in judge and Ollama, taught what the made-up sessions need of them."""
+    # The gate keeps each fact; the part that states a fact is known by the user's words, and a note that
+    # answers the question by the fact's, so that the support check and the rerank are told apart.
+    judge.scores = {
+        "worth remembering": 0.9,
+        "moved to Lisbon": 0.9,
+        "adopted a dog": 0.9,
+        "lives in Lisbon": 0.9,
+        "has a dog": 0.4,
+    }
+    ollama.vectors = {CITY: point({0: 1}), DOG: point({1: 1}), DIGEST: point({2: 1}), ASKED: point({0: 1})}
+
+
+@pytest.fixture
+def host(db, models, ollama, judge, taught, tmp_path, monkeypatch):
     """A host whose every outside service is stood in: the three settings a provider and a search read.
 
     The session's workspace is a directory outside any repository, so that what is stored and what is asked
@@ -265,16 +281,6 @@ def host(db, models, ollama, judge, tmp_path, monkeypatch):
     plain = tmp_path / "plain"
     plain.mkdir()
     token = set_session_cwd(str(plain))
-    # The gate keeps each fact; the part that states a fact is known by the user's words, and a note that
-    # answers the question by the fact's, so that the support check and the rerank are told apart.
-    judge.scores = {
-        "worth remembering": 0.9,
-        "moved to Lisbon": 0.9,
-        "adopted a dog": 0.9,
-        "lives in Lisbon": 0.9,
-        "has a dog": 0.4,
-    }
-    ollama.vectors = {CITY: point({0: 1}), DOG: point({1: 1}), DIGEST: point({2: 1}), ASKED: point({0: 1})}
     yield readers
     reset_session_cwd(token)
 
@@ -618,3 +624,146 @@ def test_the_pool_is_read_again_with_what_the_search_sent_the_store(ask, host, o
     # The search's own call, then the trace's: the same text to the word search, and the same vector.
     assert len(sent) == 2 and sent[0] == sent[1] and FAKE not in sent[1][0]
     assert FAKE not in json.dumps([ollama.sent[embedded:], judge.sent[judged:]])
+
+
+# A run of several questions
+
+
+@pytest.fixture
+def stand_ins(models, taught, ollama, judge, tmp_path, monkeypatch):
+    """What `run` is given where every outside service is stood in.
+
+    The home to copy is the test's own, which holds the routes of the two models' tasks.
+    """
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    return {
+        "home": tmp_path / "hermes-home",
+        "read_ollama_url": lambda: ollama.url,
+        "read_judge": lambda: judge_at(judge),
+        "out": tmp_path / "report.json",
+    }
+
+
+def city_then_dog():
+    """Two questions, each answered by its own one session, both sessions named alike."""
+    return read([record("city", sessions={"s1": chat(SAID_CITY)}), record("dog", sessions={"s1": chat(SAID_DOG)})])
+
+
+def on_the_server():
+    """The databases and the roles of the test server."""
+    with psycopg.connect(os.environ["TEST_DATABASE_URL"], autocommit=True) as admin:
+        return admin.execute(
+            "select array(select datname::text from pg_database order by 1),"
+            " array(select rolname::text from pg_roles order by 1)"
+        ).fetchone()
+
+
+def failing(monkeypatch, question_id, error):
+    """Make the replay of the question `question_id` raise `error`, and no other's."""
+    replayed = replay
+
+    def or_raise(question, *args, **readers):
+        if question["id"] == question_id:
+            raise error
+        return replayed(question, *args, **readers)
+
+    monkeypatch.setattr(sys.modules[__name__], "replay", or_raise)
+
+
+def test_a_run_reports_what_each_question_got_and_the_scores_over_them(stand_ins):
+    nothing_said = record("none_abs", sessions={"s1": chat("What is a monad?")}, answers=())
+    questions = read([record("city", sessions={"s1": chat(SAID_CITY)}), nothing_said])
+    report = run(questions, **stand_ins)
+    assert (report["asked"], report["errors"], report["finished"]) == (["city", "none_abs"], {}, True)
+    assert report["each"] == {
+        "city": {
+            "delivered": [note("s1", 1)],
+            "trace": {"failed": {}, "stage": None, "extraction": {**NOTHING, "proposed": 1, "stored": 1}},
+        },
+        "none_abs": {"delivered": [], "trace": {"failed": {}, "stage": None, "extraction": NOTHING}},
+    }
+    assert report["scores"]["all"]["session"]["recall_at_5"] == 1.0
+    assert report["scores"]["abstention"] == {"questions": 1, "no_note": 1.0, "failed": {}, "write_failed": 0}
+
+
+def test_a_run_says_which_commit_judge_and_embedding_build_made_its_numbers(stand_ins):
+    report = run(city_then_dog(), **stand_ins)
+    assert re.fullmatch(r"[0-9a-f]{40}(-dirty)?", report["commit"])
+    assert report["judge"] == "jev-0.0.0"
+    (build,) = report["embedding"]
+    assert build.startswith(embedding.MODEL + "@sha256:")
+
+
+def test_a_fact_of_one_questions_history_is_not_delivered_for_the_next(stand_ins):
+    # Both ask where the user lives, and only the first one's history says. In one store the second
+    # would get the first's note.
+    told = record("told", sessions={"s1": chat(SAID_CITY)})
+    never_told = record("never_told", sessions={"s1": chat("What is a monad?")})
+    report = run(read([told, never_told]), **stand_ins)
+    assert report["each"]["told"]["delivered"] == [note("s1", 1)]
+    assert report["each"]["never_told"] == {
+        "delivered": [],
+        "trace": {"failed": {}, "stage": "not_proposed", "extraction": NOTHING},
+    }
+
+
+def test_the_report_is_written_to_the_file_as_it_is_returned(stand_ins):
+    report = run(city_then_dog(), **stand_ins)
+    assert json.loads(stand_ins["out"].read_text(encoding="utf-8")) == report
+
+
+def test_the_home_is_left_as_it_was_and_what_a_run_set_is_put_back(stand_ins):
+    def state():
+        held = {
+            str(file.relative_to(stand_ins["home"])): file.read_bytes()
+            for file in sorted(stand_ins["home"].rglob("*"))
+            if file.is_file()
+        }
+        readers = [getattr(custom_build, name) for name in ("_read_settings", "_read_ollama_url", "_read_judge")]
+        return held, os.environ["HERMES_HOME"], resolve_agent_cwd(), readers
+
+    before = state()
+    assert list(before[0]) == ["config.yaml"]
+    run(city_then_dog(), **stand_ins)
+    assert state() == before
+
+
+def test_no_database_and_no_role_of_a_run_is_left_on_the_server(stand_ins):
+    before = on_the_server()
+    run(city_then_dog(), **stand_ins)
+    assert on_the_server() == before
+
+
+def test_a_question_that_fails_in_a_named_way_is_reported_and_the_next_still_runs(stand_ins, monkeypatch):
+    failing(monkeypatch, "city", TimeoutError("city: turn 1 of session s1 was not handed over"))
+    before = on_the_server()
+    report = run(city_then_dog(), **stand_ins)
+    assert (report["asked"], report["errors"], report["finished"]) == (["city", "dog"], {"city": "TimeoutError"}, True)
+    assert list(report["each"]) == ["dog"] and report["each"]["dog"]["delivered"] == [note("s1", 1)]
+    # The failed question is in no score, as a miss or as anything else.
+    assert report["scores"]["all"]["questions"] == 1 and report["scores"]["all"]["session"]["recall_at_5"] == 1.0
+    assert on_the_server() == before
+
+
+def test_an_error_that_is_not_named_ends_the_run_with_the_report_written(stand_ins, monkeypatch):
+    failing(monkeypatch, "dog", KeyError("no such thing"))
+    before = on_the_server()
+    with pytest.raises(KeyError, match="no such thing"):
+        run(city_then_dog(), **stand_ins)
+    written = json.loads(stand_ins["out"].read_text(encoding="utf-8"))
+    assert (written["asked"], written["errors"], written["finished"]) == (["city", "dog"], {}, False)
+    assert list(written["each"]) == ["city"] and written["scores"]["all"]["questions"] == 1
+    assert on_the_server() == before
+
+
+def test_a_trace_of_a_pool_that_is_not_recalls_is_one_of_the_named_ways(stand_ins, monkeypatch):
+    read_as = trace
+
+    def another_pool(question, delivered, **readers):
+        return read_as(question, [note("another", 1)], **readers)
+
+    monkeypatch.setattr(sys.modules[__name__], "trace", another_pool)
+    # The dog's question is asked of a history that also holds the city, so that its trace reads the pool.
+    report = run([dog_then_city()], **stand_ins)
+    assert report["errors"] == {"q1": "NotRecallsPool"} and report["finished"]
