@@ -870,6 +870,39 @@ def test_a_question_that_fails_in_a_named_way_is_reported_and_the_next_still_run
     assert on_the_server() == before
 
 
+@pytest.mark.parametrize(
+    "error",
+    [
+        psycopg.OperationalError("the connection is lost"),
+        embedding.Unavailable("the Ollama answered 500"),
+        embedding.Mismatch("the Ollama serves another build"),
+        judge_client.Failed("the judge answered 500"),
+        judge_client.Timeout("no answer in 2 seconds"),
+    ],
+    ids=lambda error: type(error).__name__,
+)
+def test_each_way_the_store_the_ollama_and_the_judge_fail_a_question_is_a_named_way(stand_ins, monkeypatch, error):
+    failing(monkeypatch, "city", error)
+    report = run(city_then_dog(), **stand_ins)
+    assert (report["errors"], list(report["each"]), report["finished"]) == (
+        {"city": type(error).__name__},
+        ["dog"],
+        True,
+    )
+
+
+def test_a_store_that_cannot_be_made_ends_the_run_and_is_no_questions_failure(stand_ins, monkeypatch):
+    def no_server(migrations):
+        raise psycopg.OperationalError("the server is gone")
+        yield
+
+    monkeypatch.setattr(sys.modules[__name__], "database", no_server)
+    with pytest.raises(psycopg.OperationalError, match="the server is gone"):
+        run(city_then_dog(), **stand_ins)
+    written = json.loads(stand_ins["out"].read_text(encoding="utf-8"))
+    assert (written["asked"], written["errors"], written["each"], written["finished"]) == (["city"], {}, {}, False)
+
+
 def test_an_error_that_is_not_named_ends_the_run_with_the_report_written(stand_ins, monkeypatch):
     failing(monkeypatch, "dog", KeyError("no such thing"))
     before = on_the_server()
