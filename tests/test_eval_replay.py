@@ -730,6 +730,13 @@ def test_an_evidence_turn_that_crashed_left_no_event_either_and_is_lost_at_the_s
     assert read_back == {"failed": {}, "unrecorded": 1, "stage": "write_unrecorded", "extraction": NOTHING}
 
 
+def test_a_message_with_no_text_is_no_turn_that_left_no_event(traced):
+    # Hermes hands a finished turn over only when the user's message holds text.
+    delivered, read_back = traced(read([record(sessions={"s1": chat("What is a monad?", "")})])[0])
+    assert delivered == []
+    assert read_back == {"failed": {}, "unrecorded": 0, "stage": "not_proposed", "extraction": NOTHING}
+
+
 def test_a_failure_on_record_for_the_evidence_is_the_stage_before_a_turn_that_left_no_event(
     traced, models, monkeypatch
 ):
