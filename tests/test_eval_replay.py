@@ -5,7 +5,8 @@ Hermes's own memory manager, session after session in the order of their dates, 
 that goes to extraction and each session's end one that can write a digest. It then asks the question
 through the search `prefetch()` uses, and reads the session and the turn the row behind each result
 records, which is what `test_eval_longmemeval.score` counts. `trace` then reads what the question's store
-says of that replay: the failures recorded in it, and the stage at which a missed question was lost.
+says of that replay: the failures recorded in it, the turns that left nothing in it, and the stage at
+which a missed question was lost.
 
 `run` takes a list of questions through all of it, each in a store and a Hermes home of its own, and
 writes the report. The measurement itself needs the data file and real models and is not here. What is
@@ -14,6 +15,7 @@ stand-in server on this machine, the first two reached through Hermes v0.23.1's 
 and the store is the throwaway Postgres of the store tests.
 """
 
+import collections
 import contextlib
 import datetime
 import json
@@ -115,6 +117,11 @@ def replay(question, manager, *, read_settings, read_ollama_url, read_judge):
 
 # What an `extract.turn` event counts of the facts proposed from its turn.
 COUNTED = ("proposed", "stored", "held", "dropped", "unsupported", "undecided", "failed")
+# What a turn handed over leaves under its session, one row of one of them: that it went through
+# extraction, or that the model failed on it. A turn whose store could not be opened leaves none, and
+# neither does one that crashed: the provider's wrapper records a crash through the settings of the
+# Hermes home, which a replay's home does not hold.
+TURN_EVENTS = ("extract.turn", "extract.refused", "extract.error")
 
 
 class NotRecallsPool(RuntimeError):
@@ -133,11 +140,14 @@ def trace(question, delivered, *, read_settings, read_ollama_url, read_judge):
     slightly from the one the rerank got.
 
     Returns: `failed`, how many events were recorded as failed outside the session the question was
-        asked in, by code; `extraction`, the counts COUNTED of the evidence sessions' `extract.turn`
-        events, summed; and `stage`, None for a question that was not missed, else the furthest any row
-        of an evidence session got:
+        asked in, by code; `unrecorded`, how many turns of the history left none of TURN_EVENTS, a
+        session's user messages counted against its rows of them; `extraction`, the counts COUNTED of
+        the evidence sessions' `extract.turn` events, summed; and `stage`, None for a question that was
+        not missed, else the furthest any row of an evidence session got:
         recall_failed    recall reported a failure
         write_failed     no row was ever stored, and a failure is on record for an evidence session
+        write_unrecorded no row was ever stored, no failure is on record for an evidence session, and
+                         a turn of one left no event
         not_proposed     no row was ever stored, and no fact was proposed from an evidence session
         not_kept         no row was ever stored, though facts were proposed; `extraction` says why
         replaced         rows were stored and none is current
@@ -159,8 +169,17 @@ def trace(question, delivered, *, read_settings, read_ollama_url, read_judge):
         failed = [(code, session) for code, result, session, _ in events if result == "failed" and session != ASKING]
         turns = [detail for code, _, session, detail in events if code == "extract.turn" and session in evidence]
         codes = [code for code, _ in failed]
+        handed = collections.Counter(
+            session["id"]
+            for session in question["sessions"]
+            for message in session["messages"]
+            if message["role"] == "user"
+        )
+        # A Counter's difference keeps only the sessions with turns left over, each with how many.
+        unrecorded = handed - collections.Counter(session for code, _, session, _ in events if code in TURN_EVENTS)
         read_back = {
             "failed": {code: codes.count(code) for code in dict.fromkeys(codes)},
+            "unrecorded": unrecorded.total(),
             "stage": None,
             "extraction": {count: sum(turn[count] for turn in turns) for count in COUNTED},
         }
@@ -175,6 +194,8 @@ def trace(question, delivered, *, read_settings, read_ollama_url, read_judge):
         if not stored:
             if any(session in evidence for _, session in failed):
                 return {**read_back, "stage": "write_failed"}
+            if any(session in evidence for session in unrecorded):
+                return {**read_back, "stage": "write_unrecorded"}
             return {**read_back, "stage": "not_kept" if read_back["extraction"]["proposed"] else "not_proposed"}
         if not current:
             return {**read_back, "stage": "replaced"}
