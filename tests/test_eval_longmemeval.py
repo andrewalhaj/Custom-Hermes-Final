@@ -260,12 +260,12 @@ def note(session, turn=None):
 def scored(questions, delivered, failed=(), unrecorded=(), **stages):
     """`score` with made-up traces, each stage named.
 
-    A replay recorded a failure for each id of `failed`, and left a turn with no event for each of `unrecorded`.
+    A replay recorded a failure for each id of `failed`, and left two turns with no event for each of `unrecorded`.
     """
     traces = {
         question: {
             "failed": {"extract.error": 1} if question in failed else {},
-            "unrecorded": int(question in unrecorded),
+            "unrecorded": 2 if question in unrecorded else 0,
             "stage": stages.get(question),
         }
         for question in delivered

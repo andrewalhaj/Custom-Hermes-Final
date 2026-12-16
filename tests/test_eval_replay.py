@@ -141,9 +141,9 @@ def trace(question, delivered, *, read_settings, read_ollama_url, read_judge):
 
     Returns: `failed`, how many events were recorded as failed outside the session the question was
         asked in, by code; `unrecorded`, how many turns of the history left none of TURN_EVENTS, a
-        session's user messages counted against its rows of them; `extraction`, the counts COUNTED of
-        the evidence sessions' `extract.turn` events, summed; and `stage`, None for a question that was
-        not missed, else the furthest any row of an evidence session got:
+        session's user messages that hold text counted against its rows of them; `extraction`, the
+        counts COUNTED of the evidence sessions' `extract.turn` events, summed; and `stage`, None for a
+        question that was not missed, else the furthest any row of an evidence session got:
         recall_failed    recall reported a failure
         write_failed     no row was ever stored, and a failure is on record for an evidence session
         write_unrecorded no row was ever stored, no failure is on record for an evidence session, and
@@ -173,7 +173,8 @@ def trace(question, delivered, *, read_settings, read_ollama_url, read_judge):
             session["id"]
             for session in question["sessions"]
             for message in session["messages"]
-            if message["role"] == "user"
+            # Hermes v0.23.1 hands no turn over for a message with no text.
+            if message["role"] == "user" and message["content"]
         )
         # A Counter's difference keeps only the sessions with turns left over, each with how many.
         unrecorded = handed - collections.Counter(session for code, _, session, _ in events if code in TURN_EVENTS)
