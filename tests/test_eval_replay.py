@@ -16,16 +16,23 @@ and the store is the throwaway Postgres of the store tests.
 """
 
 import collections
+import concurrent.futures
 import contextlib
 import datetime
+import errno
+import functools
 import json
+import multiprocessing
 import os
 import pathlib
 import re
 import shutil
+import socket
+import stat
 import subprocess
 import sys
 import tempfile
+import unittest.mock
 
 import psycopg
 import pytest
@@ -38,7 +45,7 @@ from test_eval_longmemeval import note, read, record, said, score, scored
 from test_extraction import FAKE, Model
 
 import custom_build
-from custom_build import digest, embedding, extraction, failures, project, search, write_path
+from custom_build import digest, embedding, extraction, failures, project, search, settings, write_path
 from custom_build import judge as judge_client
 
 # How the data file writes a session's date, as in "2023/05/20 (Sat) 02:21".
@@ -118,10 +125,9 @@ def replay(question, manager, *, read_settings, read_ollama_url, read_judge):
 # What an `extract.turn` event counts of the facts proposed from its turn.
 COUNTED = ("proposed", "stored", "held", "dropped", "unsupported", "undecided", "failed")
 # What a turn handed over leaves under its session, one row of one of them: that it went through
-# extraction, or that the model failed on it. A turn whose store could not be opened leaves none, and
-# neither does one that crashed: the provider's wrapper records a crash through the settings of the
-# Hermes home, which a replay's home does not hold.
-TURN_EVENTS = ("extract.turn", "extract.refused", "extract.error")
+# extraction, that the model failed on it, or that it crashed. A turn whose store could not be opened
+# leaves none.
+TURN_EVENTS = ("extract.turn", "extract.refused", "extract.error", "unhandled")
 
 
 class NotRecallsPool(RuntimeError):
@@ -246,13 +252,15 @@ def run(questions, *, home, read_ollama_url, read_judge, out):
     """Replay each of `questions` in a store and a Hermes home of its own, and report what recall delivered.
 
     The questions go one after another. Each gets a throwaway database on the server TEST_DATABASE_URL
-    names, with every migration applied and a machine's login, dropped with its roles when the question
-    is done; a copy of the folder `home`, a Hermes home that holds the routes of the extraction and the
-    digest tasks, which Hermes is pointed at; a workspace outside any repository; and the provider,
-    started in a primary session, with its three settings readers set to that store, `read_ollama_url`
-    and `read_judge`. All of it is put back or removed after each question, and `home` is never written to.
-    Only its replay and its trace can fail a question: a store or a home that cannot be made, or put
-    away, ends the run.
+    names, with every migration applied and a machine's login; a copy of the folder `home`, a Hermes home
+    that holds the routes of the extraction and the digest tasks; a workspace outside any repository; and
+    a process of its own, in which the provider is started in a primary session and its settings are that
+    store, `read_ollama_url` and `read_judge`, whatever the home or the environment says. The store, its
+    roles and the copy are removed once that process has ended, and `home` is never written to. Only its
+    replay and its trace can fail a question: a store or a home that cannot be made, or put away, ends
+    the run, and so does a process that dies. Nothing bounds how long a question's process may take, so one
+    that hangs holds the run. Each process imports the caller's main module again, so a
+    script that calls this keeps its own work under `if __name__ == "__main__"`.
 
     Returns: the report, also written as JSON to the file `out`, when the run ends and when it crashes:
         `commit`, marked "-dirty" when the working tree holds an uncommitted change; `judge`, its model;
@@ -262,9 +270,12 @@ def run(questions, *, home, read_ollama_url, read_judge, out):
         gives over the questions that ran through; and `finished`, False when the run did not get
         through its list.
     Raises: after the report is written, whatever a replay or a trace raises that QUESTION_ERRORS does
-        not name, and whatever making or putting away a question's store and home raises, as
-        `database` on a server that already has one of the roles it makes.
+        not name; BrokenProcessPool for a question whose process died, or raised an error that cannot be
+        rebuilt here, which its cause then shows; and whatever making or putting away a question's store
+        and home raises, as `database` on a server that already has one of the roles it makes.
     """
+    # Read before any question: the provider's own readers read Hermes's home, which is then still this run's.
+    ollama_url, at = read_ollama_url(), read_judge()
     report = {
         # Marked when the working tree is not the commit's, so that numbers are never put down to a
         # commit that did not make them.
@@ -274,7 +285,7 @@ def run(questions, *, home, read_ollama_url, read_judge, out):
             capture_output=True,
             text=True,
         ).stdout.strip(),
-        "judge": read_judge().model,
+        "judge": at.model,
         "embedding": [],
         "asked": [],
         "each": {},
@@ -284,15 +295,24 @@ def run(questions, *, home, read_ollama_url, read_judge, out):
     try:
         for question in questions:
             report["asked"].append(question["id"])
-            with _own(home, read_ollama_url, read_judge) as (manager, readers, builds):
-                try:
-                    delivered = replay(question, manager, **readers)
-                    read_back = trace(question, delivered, **readers)
-                except QUESTION_ERRORS as failed:
-                    report["errors"][question["id"]] = type(failed).__name__
-                else:
-                    report["each"][question["id"]] = {"delivered": delivered, "trace": read_back}
-                    report["embedding"] = sorted({*report["embedding"], *builds()})
+            with tempfile.TemporaryDirectory() as folder, contextlib.contextmanager(database)(MIGRATIONS) as store:
+                own = pathlib.Path(folder)
+                shutil.copytree(home, own / "home")
+                (own / "workspace").mkdir()
+                # Started fresh and not forked, so that it holds nothing of this process or of another
+                # question, and with its home named before it starts: Hermes reads its home as it is
+                # imported, for the providers installed there, and adds to it what it lacks. Leaving the
+                # block waits for the process to end, with any turn still running in it.
+                with (
+                    unittest.mock.patch.dict(os.environ, HERMES_HOME=str(own / "home")),
+                    concurrent.futures.ProcessPoolExecutor(1, multiprocessing.get_context("spawn")) as process,
+                ):
+                    answer = process.submit(_ask, question, own / "workspace", store["agent"], ollama_url, at).result()
+            if "error" in answer:
+                report["errors"][question["id"]] = answer["error"]
+            else:
+                report["each"][question["id"]] = {"delivered": answer["delivered"], "trace": answer["trace"]}
+                report["embedding"] = sorted({*report["embedding"], *answer["embedding"]})
         report["finished"] = True
     finally:
         through = [question for question in questions if question["id"] in report["each"]]
@@ -305,47 +325,42 @@ def run(questions, *, home, read_ollama_url, read_judge, out):
     return report
 
 
-@contextlib.contextmanager
-def _own(home, read_ollama_url, read_judge):
-    """A store, a Hermes home and a started provider of one question's own, removed and put back at the end.
+def _ask(question, workspace, database_url, ollama_url, at):
+    """Replay `question` and read its trace, in a process that is the question's own and ends after it.
 
-    Gives the memory manager, the provider's three readers, and a function that reads the store's embedding builds.
+    What is set here is therefore never put back.
+
+    Returns: `delivered`, `trace` and `embedding`, the builds its store holds; or `error` alone, the class of
+        an error QUESTION_ERRORS names.
     """
-    with tempfile.TemporaryDirectory() as folder, contextlib.contextmanager(database)(MIGRATIONS) as store:
-        own = pathlib.Path(folder)
-        shutil.copytree(home, own / "home")
-        (own / "workspace").mkdir()
-        readers = {
-            "read_settings": lambda: (AGENT, store["agent"]),
-            "read_ollama_url": read_ollama_url,
-            "read_judge": read_judge,
-        }
+    register_redaction_patterns(custom_build.REDACTION_PATTERNS, source="plugin:custom_build")
+    set_session_cwd(str(workspace))
+    readers = answering(setattr, database_url, ollama_url, at)
+    manager = started(custom_build.CustomBuildProvider())
+    try:
+        delivered = replay(question, manager, **readers)
+        read_back = trace(question, delivered, **readers)
+    except QUESTION_ERRORS as failed:
+        return {"error": type(failed).__name__}
+    finally:
+        manager.shutdown_all()
+    with psycopg.connect(database_url, autocommit=True) as conn:
+        builds = [build for (build,) in conn.execute("select distinct embedding_model from memory.facts")]
+    return {"delivered": delivered, "trace": read_back, "embedding": builds}
 
-        def builds():
-            with psycopg.connect(store["agent"], autocommit=True) as conn:
-                return [build for (build,) in conn.execute("select distinct embedding_model from memory.facts")]
 
-        # The provider reads its settings through these three, and its queue under Hermes's home.
-        before = {name: getattr(custom_build, "_" + name) for name in readers}
-        hermes_home = os.environ.get("HERMES_HOME")
-        workspace = set_session_cwd(str(own / "workspace"))
-        try:
-            os.environ["HERMES_HOME"] = str(own / "home")
-            for name, reader in readers.items():
-                setattr(custom_build, "_" + name, reader)
-            manager = started(custom_build.CustomBuildProvider())
-            try:
-                yield manager, readers, builds
-            finally:
-                manager.shutdown_all()
-        finally:
-            reset_session_cwd(workspace)
-            for name, reader in before.items():
-                setattr(custom_build, "_" + name, reader)
-            if hermes_home is None:
-                del os.environ["HERMES_HOME"]
-            else:
-                os.environ["HERMES_HOME"] = hermes_home
+def answering(put, database_url, ollama_url, at):
+    """Have the plugin's settings module answer with this store, this Ollama and this judge, and give its readers.
+
+    `put` sets an attribute, as `setattr` does. The settings module and not the provider's readers: the
+    wrapper that records a crash holds on to the reader it was made with, and would record one in the store
+    that the Hermes home and the environment name.
+    """
+    put(settings, "read", lambda ctx: (AGENT, database_url))
+    put(settings, "ollama_url", lambda ctx: ollama_url)
+    put(settings, "judge", lambda ctx: (at.model, at.key))
+    put(judge_client, "URL", at.url)
+    return {name: getattr(custom_build, "_" + name) for name in ("read_settings", "read_ollama_url", "read_judge")}
 
 
 # What a user says in a made-up session, and the fact the stand-in extraction model reads out of it.
@@ -422,13 +437,7 @@ def host(db, models, ollama, judge, taught, tmp_path, monkeypatch):
     The session's workspace is a directory outside any repository, so that what is stored and what is asked
     have no project.
     """
-    readers = {
-        "read_settings": lambda: (AGENT, db["agent"]),
-        "read_ollama_url": lambda: ollama.url,
-        "read_judge": lambda: judge_at(judge),
-    }
-    for name, reader in readers.items():
-        monkeypatch.setattr(custom_build, "_" + name, reader)
+    readers = answering(monkeypatch.setattr, db["agent"], ollama.url, judge_at(judge))
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
     plain = tmp_path / "plain"
@@ -715,20 +724,47 @@ def test_turns_outside_the_evidence_that_left_no_event_are_counted_and_are_not_t
     assert read_back == {"failed": {}, "unrecorded": 2, "stage": "not_proposed", "extraction": NOTHING}
 
 
-def test_an_evidence_turn_that_crashed_left_no_event_either_and_is_lost_at_the_same_stage(traced, monkeypatch):
+def crashing_on(message, question=None):
+    """Have each turn that starts with `message` crash in the provider, in the process this is called in.
+
+    `question` is what a run tells a change made in a question's process, and is not used.
+    """
     remember = extraction.remember
 
     def or_crash(started_with, messages, **named):
-        if started_with == SAID_CITY:
+        if started_with == message:
             raise psycopg.OperationalError("the connection was lost between two facts")
         return remember(started_with, messages, **named)
 
-    # The provider's wrapper records a crash through the settings of the Hermes home, which a replay's
-    # home does not hold: its `unhandled` is a log line and no row.
-    monkeypatch.setattr(extraction, "remember", or_crash)
+    extraction.remember = or_crash
+
+
+CRASHED = {"failed": {"unhandled": 1}, "unrecorded": 0, "stage": "write_failed", "extraction": NOTHING}
+
+
+def test_an_evidence_turn_that_crashed_is_a_failure_on_record_and_not_a_turn_that_left_no_event(traced, monkeypatch):
+    # Set to itself first, so that it is put back when the test ends.
+    monkeypatch.setattr(extraction, "remember", extraction.remember)
+    crashing_on(SAID_CITY)
     delivered, read_back = traced(read([record(sessions={"s1": chat(SAID_CITY)})])[0])
+    assert delivered == [] and read_back == CRASHED
+
+
+def test_a_crash_at_a_sessions_end_does_not_stand_for_a_turn_that_left_no_event(traced, monkeypatch):
+    def or_crash(*args, **named):
+        raise psycopg.OperationalError("the connection was lost at the session's end")
+
+    unreachable_for(monkeypatch, SAID_CITY)
+    monkeypatch.setattr(digest, "at_session_end", or_crash)
+    delivered, read_back = traced(read([record(sessions={"s1": chat(SAID_CITY)})])[0])
+    # Hermes names no session with the end of one, so the crash is on record under none.
     assert delivered == []
-    assert read_back == {"failed": {}, "unrecorded": 1, "stage": "write_unrecorded", "extraction": NOTHING}
+    assert read_back == {
+        "failed": {"unhandled": 1},
+        "unrecorded": 1,
+        "stage": "write_unrecorded",
+        "extraction": NOTHING,
+    }
 
 
 def test_a_message_with_no_text_is_no_turn_that_left_no_event(traced):
@@ -907,16 +943,29 @@ def on_the_server():
         ).fetchone()
 
 
-def failing(monkeypatch, question_id, error):
-    """Make the replay of the question `question_id` raise `error`, and no other's."""
-    replayed = replay
+def _changed(change, question, *given):
+    """In a question's process: make `change`, told the question, and then ask it as a run does."""
+    change(question)
+    return _ask(question, *given)
 
-    def or_raise(question, *args, **readers):
-        if question["id"] == question_id:
-            raise error
-        return replayed(question, *args, **readers)
 
-    monkeypatch.setattr(sys.modules[__name__], "replay", or_raise)
+def in_its_process(monkeypatch, change, *told):
+    """Have a run call `change(*told, question)` in each question's process, before anything else there.
+
+    A process starts with none of what a test has patched, so `change` is a function of this module, which
+    the process imports, and what it is told can be pickled.
+    """
+    monkeypatch.setattr(sys.modules[__name__], "_ask", functools.partial(_changed, functools.partial(change, *told)))
+
+
+def _fails(question_id, error, question):
+    """Have the replay of the question `question_id` raise `error`, and no other's."""
+
+    def or_raise(*args, **readers):
+        raise error
+
+    if question["id"] == question_id:
+        globals()["replay"] = or_raise
 
 
 def test_a_run_reports_what_each_question_got_and_the_scores_over_them(stand_ins):
@@ -974,18 +1023,160 @@ def test_a_commit_whose_working_tree_holds_a_change_is_marked(stand_ins, tmp_pat
     assert re.fullmatch(r"[0-9a-f]{40}", clean) and run([], **stand_ins)["commit"] == clean + "-dirty"
 
 
-def test_a_question_is_replayed_in_a_workspace_that_has_no_project(stand_ins, monkeypatch):
-    seen = []
+def _notes_where(folder, question):
+    """Have the question's replay write its project, its process and Hermes's home to a file named for it in `folder`."""
     replayed = replay
 
-    def noting(question, *args, **readers):
-        seen.append(project.current())
-        return replayed(question, *args, **readers)
+    def noting(*args, **readers):
+        where = {"project": project.current(), "process": os.getpid(), "home": os.environ["HERMES_HOME"]}
+        (folder / question["id"]).write_text(json.dumps(where), encoding="utf-8")
+        return replayed(*args, **readers)
 
-    monkeypatch.setattr(sys.modules[__name__], "replay", noting)
+    globals()["replay"] = noting
+
+
+def test_a_question_is_replayed_in_a_process_a_home_and_a_workspace_of_its_own(stand_ins, tmp_path, monkeypatch):
+    in_its_process(monkeypatch, _notes_where, tmp_path)
+    assert run(city_then_dog(), **stand_ins)["finished"]
+    city, dog = (json.loads((tmp_path / name).read_text(encoding="utf-8")) for name in ("city", "dog"))
+    assert len({city["process"], dog["process"], os.getpid()}) == 3
+    assert len({city["home"], dog["home"], os.environ["HERMES_HOME"]}) == 3
     # The suite itself runs in a checkout of this repository, which has a project.
-    assert project.current() is not None
-    assert run(city_then_dog(), **stand_ins)["finished"] and seen == [None, None]
+    assert project.current() is not None and city["project"] is None and dog["project"] is None
+
+
+def _hurries(folder, question):
+    """Give a turn half a second to be handed over, and note the process."""
+    globals()["TURN_SECONDS"] = 0.5
+    (folder / "process").write_text(str(os.getpid()), encoding="utf-8")
+
+
+def test_a_turn_still_running_ends_with_its_question_before_the_store_is_dropped(
+    stand_ins, judge, tmp_path, monkeypatch
+):
+    judge.answer = "slow"
+    in_its_process(monkeypatch, _hurries, tmp_path)
+    ended, made = [], contextlib.contextmanager(database)
+
+    def noting_the_end(migrations):
+        with made(migrations) as store:
+            yield store
+            try:
+                os.kill(int((tmp_path / "process").read_text(encoding="utf-8")), 0)
+            except ProcessLookupError:
+                ended.append(True)
+
+    monkeypatch.setattr(sys.modules[__name__], "database", noting_the_end)
+    report = run(city_then_dog()[:1], **stand_ins)
+    assert report["errors"] == {"city": "TimeoutError"} and ended == [True]
+
+
+def open_files():
+    """How many regular files this process has open."""
+    found = 0
+    for number in os.listdir("/dev/fd"):
+        try:
+            found += stat.S_ISREG(os.fstat(int(number)).st_mode)
+        except OSError as closed:
+            # The listing's own descriptor is closed by the time it is looked at.
+            assert closed.errno == errno.EBADF
+    return found
+
+
+def test_a_question_with_a_long_session_leaves_no_file_open(stand_ins):
+    question = read([record(sessions={"s1": chat(*[SAID_CITY] * 10)})])
+    before = open_files()
+    report = run(question, **stand_ins)
+    # The session was long enough for a digest, whose transcript is queued under a lock file held open.
+    assert report["finished"] and note("s1", None) in report["each"]["q1"]["delivered"]
+    assert open_files() == before
+
+
+def test_a_crash_in_a_replayed_turn_reaches_the_questions_own_store_and_no_other(stand_ins, monkeypatch):
+    # The two settings of a real host, in the home to copy and in the environment: the store is a port that
+    # is listened on, which would see the attempt.
+    with socket.create_server(("127.0.0.1", 0)) as shared:
+        shared.setblocking(False)
+        monkeypatch.setenv(
+            "CUSTOM_BUILD_DATABASE_URL", f"postgresql://host-a@127.0.0.1:{shared.getsockname()[1]}/shared"
+        )
+        with (stand_ins["home"] / "config.yaml").open("a", encoding="utf-8") as config:
+            config.write("plugins:\n  entries:\n    custom_build:\n      settings:\n        machine_name: host-a\n")
+        assert custom_build._read_settings()[0] == "host-a"
+        in_its_process(monkeypatch, crashing_on, SAID_CITY)
+        report = run(city_then_dog()[:1], **stand_ins)
+        assert report["each"]["city"] == {"delivered": [], "trace": CRASHED}
+        with pytest.raises(BlockingIOError):
+            shared.accept()
+
+
+def test_a_key_in_a_history_reaches_no_service_of_a_run(stand_ins, models, ollama, judge):
+    reader, writer = models
+    told = [f"{SAID_CITY} My key is {FAKE}.", *["And so on."] * 9]
+    report = run(read([record(sessions={"s1": chat(*told)})]), **stand_ins)
+    assert report["finished"] and reader.sent and writer.sent and judge.sent
+    assert FAKE not in json.dumps([reader.sent, writer.sent, ollama.sent, judge.sent])
+
+
+def test_where_the_ollama_and_the_judge_are_is_read_once_and_from_the_runs_own_home(stand_ins):
+    # A reader of the provider's reads Hermes's home: from a question's copy it could name another judge than
+    # the report does.
+    asked = []
+
+    def noting(name):
+        answer = stand_ins[name]
+
+        def reader():
+            asked.append((name, os.environ["HERMES_HOME"]))
+            return answer()
+
+        return reader
+
+    own = os.environ["HERMES_HOME"]
+    readers = {name: noting(name) for name in ("read_ollama_url", "read_judge")}
+    assert run(city_then_dog(), **{**stand_ins, **readers})["finished"]
+    assert sorted(asked) == [("read_judge", own), ("read_ollama_url", own)]
+
+
+def _notes_the_close(folder, question):
+    """Write a file named for the question in `folder` when its memory manager is closed."""
+    close = MemoryManager.shutdown_all
+
+    def noting(manager):
+        (folder / f"closed-{question['id']}").touch()
+        return close(manager)
+
+    MemoryManager.shutdown_all = noting
+
+
+def _fails_once_closing_is_noted(folder, question_id, error, question):
+    """Both `_notes_the_close` and `_fails`."""
+    _notes_the_close(folder, question)
+    _fails(question_id, error, question)
+
+
+def test_the_memory_manager_is_closed_after_a_question_that_ran_through_and_one_that_failed(
+    stand_ins, tmp_path, monkeypatch
+):
+    in_its_process(monkeypatch, _fails_once_closing_is_noted, tmp_path, "city", TimeoutError("not handed over"))
+    report = run(city_then_dog(), **stand_ins)
+    assert (list(report["errors"]), list(report["each"])) == (["city"], ["dog"])
+    assert sorted(file.name for file in tmp_path.glob("closed-*")) == ["closed-city", "closed-dog"]
+
+
+def _dies(question):
+    """End the question's process at once, as one that is killed ends."""
+    os._exit(1)
+
+
+def test_a_process_that_dies_ends_the_run_with_the_report_written_and_the_store_dropped(stand_ins, monkeypatch):
+    in_its_process(monkeypatch, _dies)
+    before = on_the_server()
+    with pytest.raises(concurrent.futures.process.BrokenProcessPool):
+        run(city_then_dog(), **stand_ins)
+    written = json.loads(stand_ins["out"].read_text(encoding="utf-8"))
+    assert (written["asked"], written["errors"], written["each"], written["finished"]) == (["city"], {}, {}, False)
+    assert on_the_server() == before
 
 
 def test_a_run_refuses_a_server_that_already_has_one_of_the_roles_it_makes(stand_ins):
@@ -1020,15 +1211,15 @@ def test_the_report_is_written_to_the_file_as_it_is_returned(stand_ins):
     assert json.loads(stand_ins["out"].read_text(encoding="utf-8")) == report
 
 
-def test_the_home_is_left_as_it_was_and_what_a_run_set_is_put_back(stand_ins):
+def test_the_home_and_the_runs_own_process_are_left_as_they_were(stand_ins):
     def state():
         held = {
             str(file.relative_to(stand_ins["home"])): file.read_bytes()
             for file in sorted(stand_ins["home"].rglob("*"))
             if file.is_file()
         }
-        readers = [getattr(custom_build, name) for name in ("_read_settings", "_read_ollama_url", "_read_judge")]
-        return held, os.environ["HERMES_HOME"], scoped_session_cwd(), readers
+        answers = [getattr(settings, name) for name in ("read", "ollama_url", "judge")]
+        return held, dict(os.environ), scoped_session_cwd(), answers, judge_client.URL
 
     before = state()
     assert list(before[0]) == ["config.yaml"]
@@ -1049,7 +1240,7 @@ def test_no_database_and_no_role_of_a_run_is_left_on_the_server(stand_ins):
 
 
 def test_a_question_that_fails_in_a_named_way_is_reported_and_the_next_still_runs(stand_ins, monkeypatch):
-    failing(monkeypatch, "city", TimeoutError("city: turn 1 of session s1 was not handed over"))
+    in_its_process(monkeypatch, _fails, "city", TimeoutError("city: turn 1 of session s1 was not handed over"))
     before = on_the_server()
     report = run(city_then_dog(), **stand_ins)
     assert (report["asked"], report["errors"], report["finished"]) == (["city", "dog"], {"city": "TimeoutError"}, True)
@@ -1071,7 +1262,7 @@ def test_a_question_that_fails_in_a_named_way_is_reported_and_the_next_still_run
     ids=lambda error: type(error).__name__,
 )
 def test_each_way_the_store_the_ollama_and_the_judge_fail_a_question_is_a_named_way(stand_ins, monkeypatch, error):
-    failing(monkeypatch, "city", error)
+    in_its_process(monkeypatch, _fails, "city", error)
     report = run(city_then_dog(), **stand_ins)
     assert (report["errors"], list(report["each"]), report["finished"]) == (
         {"city": type(error).__name__},
@@ -1093,7 +1284,7 @@ def test_a_store_that_cannot_be_made_ends_the_run_and_is_no_questions_failure(st
 
 
 def test_an_error_that_is_not_named_ends_the_run_with_the_report_written(stand_ins, monkeypatch):
-    failing(monkeypatch, "dog", KeyError("no such thing"))
+    in_its_process(monkeypatch, _fails, "dog", KeyError("no such thing"))
     before = on_the_server()
     with pytest.raises(KeyError, match="no such thing"):
         run(city_then_dog(), **stand_ins)
@@ -1103,13 +1294,18 @@ def test_an_error_that_is_not_named_ends_the_run_with_the_report_written(stand_i
     assert on_the_server() == before
 
 
-def test_a_trace_of_a_pool_that_is_not_recalls_is_one_of_the_named_ways(stand_ins, monkeypatch):
+def _traces_another_pool(question):
+    """Have the trace told of a note that is from no row of the question's store."""
     read_as = trace
 
     def another_pool(question, delivered, **readers):
         return read_as(question, [note("another", 1)], **readers)
 
-    monkeypatch.setattr(sys.modules[__name__], "trace", another_pool)
+    globals()["trace"] = another_pool
+
+
+def test_a_trace_of_a_pool_that_is_not_recalls_is_one_of_the_named_ways(stand_ins, monkeypatch):
+    in_its_process(monkeypatch, _traces_another_pool)
     # The dog's question is asked of a history that also holds the city, so that its trace reads the pool.
     report = run([dog_then_city()], **stand_ins)
     assert report["errors"] == {"q1": "NotRecallsPool"} and report["finished"]
