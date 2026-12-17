@@ -258,7 +258,8 @@ def run(questions, *, home, read_ollama_url, read_judge, out):
     store, `read_ollama_url` and `read_judge`, whatever the home or the environment says. The store, its
     roles and the copy are removed once that process has ended, and `home` is never written to. Only its
     replay and its trace can fail a question: a store or a home that cannot be made, or put away, ends
-    the run, and so does a process that dies. Each process imports the caller's main module again, so a
+    the run, and so does a process that dies. Nothing bounds how long a question's process may take, so one
+    that hangs holds the run. Each process imports the caller's main module again, so a
     script that calls this keeps its own work under `if __name__ == "__main__"`.
 
     Returns: the report, also written as JSON to the file `out`, when the run ends and when it crashes:
@@ -273,6 +274,8 @@ def run(questions, *, home, read_ollama_url, read_judge, out):
         rebuilt here, which its cause then shows; and whatever making or putting away a question's store
         and home raises, as `database` on a server that already has one of the roles it makes.
     """
+    # Read before any question: the provider's own readers read Hermes's home, which is then still this run's.
+    ollama_url, at = read_ollama_url(), read_judge()
     report = {
         # Marked when the working tree is not the commit's, so that numbers are never put down to a
         # commit that did not make them.
@@ -282,7 +285,7 @@ def run(questions, *, home, read_ollama_url, read_judge, out):
             capture_output=True,
             text=True,
         ).stdout.strip(),
-        "judge": read_judge().model,
+        "judge": at.model,
         "embedding": [],
         "asked": [],
         "each": {},
@@ -304,9 +307,7 @@ def run(questions, *, home, read_ollama_url, read_judge, out):
                     unittest.mock.patch.dict(os.environ, HERMES_HOME=str(own / "home")),
                     concurrent.futures.ProcessPoolExecutor(1, multiprocessing.get_context("spawn")) as process,
                 ):
-                    answer = process.submit(
-                        _ask, question, own / "workspace", store["agent"], read_ollama_url(), read_judge()
-                    ).result()
+                    answer = process.submit(_ask, question, own / "workspace", store["agent"], ollama_url, at).result()
             if "error" in answer:
                 report["errors"][question["id"]] = answer["error"]
             else:
@@ -341,6 +342,8 @@ def _ask(question, workspace, database_url, ollama_url, at):
         read_back = trace(question, delivered, **readers)
     except QUESTION_ERRORS as failed:
         return {"error": type(failed).__name__}
+    finally:
+        manager.shutdown_all()
     with psycopg.connect(database_url, autocommit=True) as conn:
         builds = [build for (build,) in conn.execute("select distinct embedding_model from memory.facts")]
     return {"delivered": delivered, "trace": read_back, "embedding": builds}
