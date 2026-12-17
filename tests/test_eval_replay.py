@@ -747,6 +747,23 @@ def test_an_evidence_turn_that_crashed_is_a_failure_on_record_and_not_a_turn_tha
     assert delivered == [] and read_back == CRASHED
 
 
+def test_a_crash_at_a_sessions_end_does_not_stand_for_a_turn_that_left_no_event(traced, monkeypatch):
+    def or_crash(*args, **named):
+        raise psycopg.OperationalError("the connection was lost at the session's end")
+
+    unreachable_for(monkeypatch, SAID_CITY)
+    monkeypatch.setattr(digest, "at_session_end", or_crash)
+    delivered, read_back = traced(read([record(sessions={"s1": chat(SAID_CITY)})])[0])
+    # Hermes names no session with the end of one, so the crash is on record under none.
+    assert delivered == []
+    assert read_back == {
+        "failed": {"unhandled": 1},
+        "unrecorded": 1,
+        "stage": "write_unrecorded",
+        "extraction": NOTHING,
+    }
+
+
 def test_a_message_with_no_text_is_no_turn_that_left_no_event(traced):
     # Hermes hands a finished turn over only when the user's message holds text.
     delivered, read_back = traced(read([record(sessions={"s1": chat("What is a monad?", "")})])[0])
@@ -1096,6 +1113,52 @@ def test_a_key_in_a_history_reaches_no_service_of_a_run(stand_ins, models, ollam
     report = run(read([record(sessions={"s1": chat(*told)})]), **stand_ins)
     assert report["finished"] and reader.sent and writer.sent and judge.sent
     assert FAKE not in json.dumps([reader.sent, writer.sent, ollama.sent, judge.sent])
+
+
+def test_where_the_ollama_and_the_judge_are_is_read_once_and_from_the_runs_own_home(stand_ins):
+    # A reader of the provider's reads Hermes's home: from a question's copy it could name another judge than
+    # the report does.
+    asked = []
+
+    def noting(name):
+        answer = stand_ins[name]
+
+        def reader():
+            asked.append((name, os.environ["HERMES_HOME"]))
+            return answer()
+
+        return reader
+
+    own = os.environ["HERMES_HOME"]
+    readers = {name: noting(name) for name in ("read_ollama_url", "read_judge")}
+    assert run(city_then_dog(), **{**stand_ins, **readers})["finished"]
+    assert sorted(asked) == [("read_judge", own), ("read_ollama_url", own)]
+
+
+def _notes_the_close(folder, question):
+    """Write a file named for the question in `folder` when its memory manager is closed."""
+    close = MemoryManager.shutdown_all
+
+    def noting(manager):
+        (folder / f"closed-{question['id']}").touch()
+        return close(manager)
+
+    MemoryManager.shutdown_all = noting
+
+
+def _fails_once_closing_is_noted(folder, question_id, error, question):
+    """Both `_notes_the_close` and `_fails`."""
+    _notes_the_close(folder, question)
+    _fails(question_id, error, question)
+
+
+def test_the_memory_manager_is_closed_after_a_question_that_ran_through_and_one_that_failed(
+    stand_ins, tmp_path, monkeypatch
+):
+    in_its_process(monkeypatch, _fails_once_closing_is_noted, tmp_path, "city", TimeoutError("not handed over"))
+    report = run(city_then_dog(), **stand_ins)
+    assert (list(report["errors"]), list(report["each"])) == (["city"], ["dog"])
+    assert sorted(file.name for file in tmp_path.glob("closed-*")) == ["closed-city", "closed-dog"]
 
 
 def _dies(question):
