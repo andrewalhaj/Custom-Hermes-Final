@@ -258,7 +258,8 @@ def run(questions, *, home, read_ollama_url, read_judge, out):
     store, `read_ollama_url` and `read_judge`, whatever the home or the environment says. The store, its
     roles and the copy are removed once that process has ended, and `home` is never written to. Only its
     replay and its trace can fail a question: a store or a home that cannot be made, or put away, ends
-    the run, and so does a process that dies.
+    the run, and so does a process that dies. Each process imports the caller's main module again, so a
+    script that calls this keeps its own work under `if __name__ == "__main__"`.
 
     Returns: the report, also written as JSON to the file `out`, when the run ends and when it crashes:
         `commit`, marked "-dirty" when the working tree holds an uncommitted change; `judge`, its model;
@@ -268,9 +269,9 @@ def run(questions, *, home, read_ollama_url, read_judge, out):
         gives over the questions that ran through; and `finished`, False when the run did not get
         through its list.
     Raises: after the report is written, whatever a replay or a trace raises that QUESTION_ERRORS does
-        not name; BrokenProcessPool for a question whose process died; and whatever making or putting
-        away a question's store and home raises, as `database` on a server that already has one of the
-        roles it makes.
+        not name; BrokenProcessPool for a question whose process died, or raised an error that cannot be
+        rebuilt here, which its cause then shows; and whatever making or putting away a question's store
+        and home raises, as `database` on a server that already has one of the roles it makes.
     """
     report = {
         # Marked when the working tree is not the commit's, so that numbers are never put down to a
@@ -721,7 +722,10 @@ def test_turns_outside_the_evidence_that_left_no_event_are_counted_and_are_not_t
 
 
 def crashing_on(message, question=None):
-    """Have each turn that starts with `message` crash in the provider, in the process this is called in."""
+    """Have each turn that starts with `message` crash in the provider, in the process this is called in.
+
+    `question` is what a run tells a change made in a question's process, and is not used.
+    """
     remember = extraction.remember
 
     def or_crash(started_with, messages, **named):
