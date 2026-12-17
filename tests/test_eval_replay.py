@@ -5,7 +5,8 @@ Hermes's own memory manager, session after session in the order of their dates, 
 that goes to extraction and each session's end one that can write a digest. It then asks the question
 through the search `prefetch()` uses, and reads the session and the turn the row behind each result
 records, which is what `test_eval_longmemeval.score` counts. `trace` then reads what the question's store
-says of that replay: the failures recorded in it, and the stage at which a missed question was lost.
+says of that replay: the failures recorded in it, the turns that left nothing in it, and the stage at
+which a missed question was lost.
 
 `run` takes a list of questions through all of it, each in a store and a Hermes home of its own, and
 writes the report. The measurement itself needs the data file and real models and is not here. What is
@@ -14,6 +15,7 @@ stand-in server on this machine, the first two reached through Hermes v0.23.1's 
 and the store is the throwaway Postgres of the store tests.
 """
 
+import collections
 import contextlib
 import datetime
 import json
@@ -115,6 +117,11 @@ def replay(question, manager, *, read_settings, read_ollama_url, read_judge):
 
 # What an `extract.turn` event counts of the facts proposed from its turn.
 COUNTED = ("proposed", "stored", "held", "dropped", "unsupported", "undecided", "failed")
+# What a turn handed over leaves under its session, one row of one of them: that it went through
+# extraction, or that the model failed on it. A turn whose store could not be opened leaves none, and
+# neither does one that crashed: the provider's wrapper records a crash through the settings of the
+# Hermes home, which a replay's home does not hold.
+TURN_EVENTS = ("extract.turn", "extract.refused", "extract.error")
 
 
 class NotRecallsPool(RuntimeError):
@@ -133,11 +140,14 @@ def trace(question, delivered, *, read_settings, read_ollama_url, read_judge):
     slightly from the one the rerank got.
 
     Returns: `failed`, how many events were recorded as failed outside the session the question was
-        asked in, by code; `extraction`, the counts COUNTED of the evidence sessions' `extract.turn`
-        events, summed; and `stage`, None for a question that was not missed, else the furthest any row
-        of an evidence session got:
+        asked in, by code; `unrecorded`, how many turns of the history left none of TURN_EVENTS, a
+        session's user messages that hold text counted against its rows of them; `extraction`, the
+        counts COUNTED of the evidence sessions' `extract.turn` events, summed; and `stage`, None for a
+        question that was not missed, else the furthest any row of an evidence session got:
         recall_failed    recall reported a failure
         write_failed     no row was ever stored, and a failure is on record for an evidence session
+        write_unrecorded no row was ever stored, no failure is on record for an evidence session, and
+                         a turn of one left no event
         not_proposed     no row was ever stored, and no fact was proposed from an evidence session
         not_kept         no row was ever stored, though facts were proposed; `extraction` says why
         replaced         rows were stored and none is current
@@ -159,8 +169,18 @@ def trace(question, delivered, *, read_settings, read_ollama_url, read_judge):
         failed = [(code, session) for code, result, session, _ in events if result == "failed" and session != ASKING]
         turns = [detail for code, _, session, detail in events if code == "extract.turn" and session in evidence]
         codes = [code for code, _ in failed]
+        handed = collections.Counter(
+            session["id"]
+            for session in question["sessions"]
+            for message in session["messages"]
+            # Hermes v0.23.1 hands no turn over for a message with no text.
+            if message["role"] == "user" and message["content"]
+        )
+        # A Counter's difference keeps only the sessions with turns left over, each with how many.
+        unrecorded = handed - collections.Counter(session for code, _, session, _ in events if code in TURN_EVENTS)
         read_back = {
             "failed": {code: codes.count(code) for code in dict.fromkeys(codes)},
+            "unrecorded": unrecorded.total(),
             "stage": None,
             "extraction": {count: sum(turn[count] for turn in turns) for count in COUNTED},
         }
@@ -175,6 +195,8 @@ def trace(question, delivered, *, read_settings, read_ollama_url, read_judge):
         if not stored:
             if any(session in evidence for _, session in failed):
                 return {**read_back, "stage": "write_failed"}
+            if any(session in evidence for session in unrecorded):
+                return {**read_back, "stage": "write_unrecorded"}
             return {**read_back, "stage": "not_kept" if read_back["extraction"]["proposed"] else "not_proposed"}
         if not current:
             return {**read_back, "stage": "replaced"}
@@ -615,14 +637,19 @@ def dog_then_city(**changed):
 def test_a_question_that_got_a_note_from_its_evidence_has_no_stage(traced):
     delivered, read_back = traced(read([record(sessions={"s1": chat(SAID_CITY)})])[0])
     assert delivered == [note("s1", 1)]
-    assert read_back == {"failed": {}, "stage": None, "extraction": {**NOTHING, "proposed": 1, "stored": 1}}
+    assert read_back == {
+        "failed": {},
+        "unrecorded": 0,
+        "stage": None,
+        "extraction": {**NOTHING, "proposed": 1, "stored": 1},
+    }
 
 
 def test_an_abstention_question_has_no_stage(traced):
     (question,) = read([record("q1_abs", sessions={"s1": chat(SAID_CITY)}, answers=())])
     delivered, read_back = traced(question)
     assert delivered == [note("s1", 1)]
-    assert read_back == {"failed": {}, "stage": None, "extraction": NOTHING}
+    assert read_back == {"failed": {}, "unrecorded": 0, "stage": None, "extraction": NOTHING}
 
 
 def test_a_recall_that_failed_is_lost_at_recall_and_is_not_among_the_replays_failures(traced, ollama):
@@ -631,15 +658,16 @@ def test_a_recall_that_failed_is_lost_at_recall_and_is_not_among_the_replays_fai
     ollama.answer = "error"
     delivered, read_back = traced(question)
     assert delivered == "embed.unavailable"
-    assert read_back == {"failed": {}, "stage": "recall_failed", "extraction": NOTHING}
+    assert read_back == {"failed": {}, "unrecorded": 0, "stage": "recall_failed", "extraction": NOTHING}
 
 
-def test_an_evidence_turn_the_extraction_model_failed_on_is_lost_at_the_write(traced, models):
+@pytest.mark.parametrize(("status", "code"), [(500, "extract.error"), (401, "extract.refused")])
+def test_an_evidence_turn_the_extraction_model_failed_on_is_lost_at_the_write(traced, models, status, code):
     reader, _ = models
-    reader.status = 500
+    reader.status = status
     delivered, read_back = traced(read([record(sessions={"s1": chat(SAID_CITY)})])[0])
     assert delivered == []
-    assert read_back == {"failed": {"extract.error": 1}, "stage": "write_failed", "extraction": NOTHING}
+    assert read_back == {"failed": {code: 1}, "unrecorded": 0, "stage": "write_failed", "extraction": NOTHING}
 
 
 def test_a_failure_outside_the_evidence_sessions_is_counted_and_is_not_the_stage(traced, ollama):
@@ -649,21 +677,100 @@ def test_a_failure_outside_the_evidence_sessions_is_counted_and_is_not_the_stage
     (question,) = read([record(sessions={"s1": chat("What is a monad?"), "beside": chat(SAID_DOG)})])
     delivered, read_back = traced(question)
     assert delivered == []
-    assert read_back == {"failed": {"embed.model_mismatch": 1}, "stage": "not_proposed", "extraction": NOTHING}
+    assert read_back == {
+        "failed": {"embed.model_mismatch": 1},
+        "unrecorded": 0,
+        "stage": "not_proposed",
+        "extraction": NOTHING,
+    }
+
+
+def unreachable_for(monkeypatch, message):
+    """Have the store not open for each turn that starts with `message`, which the provider then logs and no more."""
+    remember = extraction.remember
+
+    def or_nowhere(started_with, messages, **named):
+        if started_with == message:
+            # A port nothing listens on, so the connection is refused at once.
+            named["read_settings"] = lambda: (AGENT, "postgresql://127.0.0.1:1/nowhere")
+        return remember(started_with, messages, **named)
+
+    monkeypatch.setattr(extraction, "remember", or_nowhere)
+
+
+def test_an_evidence_turn_that_left_no_event_is_lost_at_a_write_nothing_recorded(traced, monkeypatch):
+    unreachable_for(monkeypatch, SAID_CITY)
+    # The turn before it went through extraction, so the session's two turns left one event between them.
+    (question,) = read([record(sessions={"s1": chat("What is a monad?", SAID_CITY)})])
+    delivered, read_back = traced(question)
+    assert delivered == []
+    assert read_back == {"failed": {}, "unrecorded": 1, "stage": "write_unrecorded", "extraction": NOTHING}
+
+
+def test_turns_outside_the_evidence_that_left_no_event_are_counted_and_are_not_the_stage(traced, monkeypatch):
+    unreachable_for(monkeypatch, SAID_DOG)
+    (question,) = read([record(sessions={"s1": chat("What is a monad?"), "beside": chat(SAID_DOG, SAID_DOG)})])
+    delivered, read_back = traced(question)
+    assert delivered == []
+    assert read_back == {"failed": {}, "unrecorded": 2, "stage": "not_proposed", "extraction": NOTHING}
+
+
+def test_an_evidence_turn_that_crashed_left_no_event_either_and_is_lost_at_the_same_stage(traced, monkeypatch):
+    remember = extraction.remember
+
+    def or_crash(started_with, messages, **named):
+        if started_with == SAID_CITY:
+            raise psycopg.OperationalError("the connection was lost between two facts")
+        return remember(started_with, messages, **named)
+
+    # The provider's wrapper records a crash through the settings of the Hermes home, which a replay's
+    # home does not hold: its `unhandled` is a log line and no row.
+    monkeypatch.setattr(extraction, "remember", or_crash)
+    delivered, read_back = traced(read([record(sessions={"s1": chat(SAID_CITY)})])[0])
+    assert delivered == []
+    assert read_back == {"failed": {}, "unrecorded": 1, "stage": "write_unrecorded", "extraction": NOTHING}
+
+
+def test_a_message_with_no_text_is_no_turn_that_left_no_event(traced):
+    # Hermes hands a finished turn over only when the user's message holds text.
+    delivered, read_back = traced(read([record(sessions={"s1": chat("What is a monad?", "")})])[0])
+    assert delivered == []
+    assert read_back == {"failed": {}, "unrecorded": 0, "stage": "not_proposed", "extraction": NOTHING}
+
+
+def test_a_failure_on_record_for_the_evidence_is_the_stage_before_a_turn_that_left_no_event(
+    traced, models, monkeypatch
+):
+    reader, _ = models
+    reader.status = 500
+    unreachable_for(monkeypatch, SAID_DOG)
+    delivered, read_back = traced(read([record(sessions={"s1": chat(SAID_CITY, SAID_DOG)})])[0])
+    assert delivered == []
+    assert read_back == {
+        "failed": {"extract.error": 1},
+        "unrecorded": 1,
+        "stage": "write_failed",
+        "extraction": NOTHING,
+    }
 
 
 def test_an_evidence_session_no_fact_was_proposed_from_is_lost_at_the_proposal(traced):
     (question,) = read([record(sessions={"s1": chat("What is a monad?"), "s2": chat(SAID_CITY)})])
     delivered, read_back = traced(question)
     assert delivered == [note("s2", 1)]
-    assert read_back == {"failed": {}, "stage": "not_proposed", "extraction": NOTHING}
+    assert read_back == {"failed": {}, "unrecorded": 0, "stage": "not_proposed", "extraction": NOTHING}
 
 
 def test_a_fact_the_judge_did_not_keep_is_lost_at_the_keeping(traced, judge):
     judge.scores["worth remembering"] = 0.1
     delivered, read_back = traced(read([record(sessions={"s1": chat(SAID_CITY)})])[0])
     assert delivered == []
-    assert read_back == {"failed": {}, "stage": "not_kept", "extraction": {**NOTHING, "proposed": 1, "dropped": 1}}
+    assert read_back == {
+        "failed": {},
+        "unrecorded": 0,
+        "stage": "not_kept",
+        "extraction": {**NOTHING, "proposed": 1, "dropped": 1},
+    }
 
 
 def test_a_fact_a_later_one_replaced_is_lost_at_the_replacing(traced, models, ollama, judge):
@@ -675,7 +782,12 @@ def test_a_fact_a_later_one_replaced_is_lost_at_the_replacing(traced, models, ol
     (question,) = read([record(sessions={"s1": chat(SAID_CITY), "s2": chat(SAID_PORTO)})])
     delivered, read_back = traced(question)
     assert delivered == [note("s2", 1)]
-    assert read_back == {"failed": {}, "stage": "replaced", "extraction": {**NOTHING, "proposed": 1, "stored": 1}}
+    assert read_back == {
+        "failed": {},
+        "unrecorded": 0,
+        "stage": "replaced",
+        "extraction": {**NOTHING, "proposed": 1, "stored": 1},
+    }
 
 
 def test_a_current_fact_the_search_did_not_put_forward_is_lost_at_the_pool(traced, monkeypatch):
@@ -725,7 +837,12 @@ def test_the_stage_is_the_furthest_any_evidence_session_got(traced, models, olla
     }
     delivered, read_back = traced(read([record(sessions=sessions, answers=("none", "floor", "rank"))])[0])
     assert delivered == [note("beside", 1)]
-    assert read_back == {"failed": {}, "stage": "outranked", "extraction": {**NOTHING, "proposed": 2, "stored": 2}}
+    assert read_back == {
+        "failed": {},
+        "unrecorded": 0,
+        "stage": "outranked",
+        "extraction": {**NOTHING, "proposed": 2, "stored": 2},
+    }
 
 
 def test_a_delivered_note_that_is_not_of_the_pool_read_again_raises_with_the_questions_id(ask, host):
@@ -810,12 +927,23 @@ def test_a_run_reports_what_each_question_got_and_the_scores_over_them(stand_ins
     assert report["each"] == {
         "city": {
             "delivered": [note("s1", 1)],
-            "trace": {"failed": {}, "stage": None, "extraction": {**NOTHING, "proposed": 1, "stored": 1}},
+            "trace": {
+                "failed": {},
+                "unrecorded": 0,
+                "stage": None,
+                "extraction": {**NOTHING, "proposed": 1, "stored": 1},
+            },
         },
-        "none_abs": {"delivered": [], "trace": {"failed": {}, "stage": None, "extraction": NOTHING}},
+        "none_abs": {"delivered": [], "trace": {"failed": {}, "unrecorded": 0, "stage": None, "extraction": NOTHING}},
     }
     assert report["scores"]["all"]["session"]["recall_at_5"] == 1.0
-    assert report["scores"]["abstention"] == {"questions": 1, "no_note": 1.0, "failed": {}, "write_failed": 0}
+    assert report["scores"]["abstention"] == {
+        "questions": 1,
+        "no_note": 1.0,
+        "failed": {},
+        "write_failed": 0,
+        "unrecorded": 0,
+    }
 
 
 def test_a_run_says_which_commit_judge_and_embedding_build_made_its_numbers(stand_ins):
@@ -883,7 +1011,7 @@ def test_a_fact_of_one_questions_history_is_not_delivered_for_the_next(stand_ins
     assert report["each"]["told"]["delivered"] == [note("s1", 1)]
     assert report["each"]["never_told"] == {
         "delivered": [],
-        "trace": {"failed": {}, "stage": "not_proposed", "extraction": NOTHING},
+        "trace": {"failed": {}, "unrecorded": 0, "stage": "not_proposed", "extraction": NOTHING},
     }
 
 

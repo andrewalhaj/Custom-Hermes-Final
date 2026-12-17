@@ -134,7 +134,8 @@ def score(questions, delivered, traces):
     `delivered` holds, for each question's id, its notes, best first, each as the `session` and the `turn` the
     row behind it records, a digest's with no turn; or the failure code, when recall reported one. Only the
     first `search.RESULTS` notes count. `traces` holds, for each id, what `test_eval_replay.trace` read of
-    the question's replay: the failures it recorded, as `failed`, and the `stage` a miss was lost at.
+    the question's replay: the failures it recorded, as `failed`, how many of its turns left no event, as
+    `unrecorded`, and the `stage` a miss was lost at.
 
     Returns: for each type asked and for `all`, over the answerable questions: at the `session` level and at
         the `turn` level, `recall_at_5`, the share with a note from the evidence, `mrr`, and the ids `missed`;
@@ -142,9 +143,11 @@ def score(questions, delivered, traces):
         have a note. The turn level is over the `questions` that mark an evidence turn, and has no share
         when none does. `failed` counts the questions whose recall failed, by code, each of them a miss;
         `stages` the questions missed at the session level, by the stage each was lost at; `write_failed`
-        the questions whose replay recorded a failure.
-        For `abstention`: `no_note`, the share that got no note and whose replay recorded no failure, which
-        a failed recall never counts as, and `write_failed`, how many had a replay that recorded one.
+        the questions whose replay recorded a failure; `unrecorded` those whose replay left a turn with
+        no event.
+        For `abstention`: `no_note`, the share that got no note and whose replay recorded no failure and
+        left no turn without an event, which a failed recall never counts as; `write_failed`, how many
+        had a replay that recorded a failure; and `unrecorded`, how many had one that left such a turn.
     Raises: KeyError for a question `delivered` or `traces` does not hold.
     """
     answerable = [question for question in questions if not question["abstention"]]
@@ -156,13 +159,18 @@ def score(questions, delivered, traces):
         report["all"] = _recall(answerable, delivered, traces)
     if abstaining := [question for question in questions if question["abstention"]]:
         # With its write path down a history stores nothing, and no note then says nothing of recall.
-        clean = [question for question in abstaining if not traces[question["id"]]["failed"]]
+        clean = [
+            question
+            for question in abstaining
+            if not traces[question["id"]]["failed"] and not traces[question["id"]]["unrecorded"]
+        ]
         report[ABSTENTION] = {
             "questions": len(abstaining),
             # A failure's code is never empty, so nothing delivered is the one thing that reads as false.
             "no_note": sum(not delivered[question["id"]] for question in clean) / len(abstaining),
             "failed": _failed(abstaining, delivered),
-            "write_failed": len(abstaining) - len(clean),
+            "write_failed": sum(bool(traces[question["id"]]["failed"]) for question in abstaining),
+            "unrecorded": sum(bool(traces[question["id"]]["unrecorded"]) for question in abstaining),
         }
     return report
 
@@ -198,6 +206,7 @@ def _recall(asked, delivered, traces):
         "failed": _failed(asked, delivered),
         "stages": {stage: stages.count(stage) for stage in dict.fromkeys(stages)},
         "write_failed": sum(bool(traces[question["id"]]["failed"]) for question in asked),
+        "unrecorded": sum(bool(traces[question["id"]]["unrecorded"]) for question in asked),
     }
 
 
@@ -248,10 +257,17 @@ def note(session, turn=None):
     return {"session": session, "turn": turn}
 
 
-def scored(questions, delivered, failed=(), **stages):
-    """`score` with made-up traces: a replay that recorded a failure for each id of `failed`, and each stage named."""
+def scored(questions, delivered, failed=(), unrecorded=(), **stages):
+    """`score` with made-up traces, each stage named.
+
+    A replay recorded a failure for each id of `failed`, and left two turns with no event for each of `unrecorded`.
+    """
     traces = {
-        question: {"failed": {"extract.error": 1} if question in failed else {}, "stage": stages.get(question)}
+        question: {
+            "failed": {"extract.error": 1} if question in failed else {},
+            "unrecorded": 2 if question in unrecorded else 0,
+            "stage": stages.get(question),
+        }
         for question in delivered
     }
     return score(questions, delivered, traces)
@@ -413,6 +429,7 @@ def test_a_note_is_evidence_by_its_session_and_by_its_turn():
         "failed": {},
         "stages": {"not_kept": 1},
         "write_failed": 0,
+        "unrecorded": 0,
     }
 
 
@@ -461,7 +478,13 @@ def test_each_type_asked_is_scored_on_its_own_and_one_not_asked_is_left_out():
 def test_an_abstention_question_is_right_when_it_gets_no_note_and_is_left_out_of_recall():
     questions = read([record("q1"), record("none_abs"), record("some_abs")])
     report = scored(questions, {"q1": [note("s1", 1)], "none_abs": [], "some_abs": [note("s1", 1)]})
-    assert report["abstention"] == {"questions": 2, "no_note": 0.5, "failed": {}, "write_failed": 0}
+    assert report["abstention"] == {
+        "questions": 2,
+        "no_note": 0.5,
+        "failed": {},
+        "write_failed": 0,
+        "unrecorded": 0,
+    }
     assert report["all"]["questions"] == 1
 
 
@@ -484,6 +507,7 @@ def test_a_recall_that_failed_is_a_miss_and_never_no_note_and_is_counted_with_it
         "no_note": 0.5,
         "failed": {"recall.timeout": 1},
         "write_failed": 0,
+        "unrecorded": 0,
     }
 
 
@@ -522,4 +546,31 @@ def test_an_abstention_question_whose_replay_recorded_a_failure_is_never_one_tha
     questions = read([record("clean_abs"), record("down_abs"), record("noted_abs")])
     delivered = {"clean_abs": [], "down_abs": [], "noted_abs": [note("s1", 1)]}
     report = scored(questions, delivered, failed=("down_abs", "noted_abs"))
-    assert report["abstention"] == {"questions": 3, "no_note": 1 / 3, "failed": {}, "write_failed": 2}
+    assert report["abstention"] == {
+        "questions": 3,
+        "no_note": 1 / 3,
+        "failed": {},
+        "write_failed": 2,
+        "unrecorded": 0,
+    }
+
+
+def test_the_questions_whose_replay_left_a_turn_with_no_event_are_counted():
+    questions = read([record("q1"), record("q2"), record("q3")])
+    delivered = {"q1": [note("s1", 1)], "q2": [], "q3": [note("s1", 1)]}
+    report = scored(questions, delivered, unrecorded=("q1", "q2"), q2="write_unrecorded")
+    assert report["all"]["unrecorded"] == 2 and report["all"]["write_failed"] == 0
+    assert report["all"]["stages"] == {"write_unrecorded": 1}
+
+
+def test_an_abstention_question_whose_replay_left_a_turn_with_no_event_is_never_one_that_got_no_note():
+    questions = read([record("clean_abs"), record("silent_abs"), record("both_abs"), record("down_abs")])
+    delivered = {"clean_abs": [], "silent_abs": [], "both_abs": [], "down_abs": []}
+    report = scored(questions, delivered, failed=("both_abs", "down_abs"), unrecorded=("silent_abs", "both_abs"))
+    assert report["abstention"] == {
+        "questions": 4,
+        "no_note": 1 / 4,
+        "failed": {},
+        "write_failed": 2,
+        "unrecorded": 2,
+    }
