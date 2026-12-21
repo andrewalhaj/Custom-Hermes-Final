@@ -15,10 +15,14 @@ import hashlib
 import http.server
 import itertools
 import json
+import pathlib
 import random
 import re
+import shutil
 import sys
 import threading
+import types
+import urllib.request
 
 import pytest
 
@@ -44,6 +48,58 @@ FIELDS = (
     "answer_session_ids",
 )
 ABSTENTION = "abstention"
+
+# The one file a run reads: the cleaned release's S file, by the commit of its dataset on the hub and by
+# its own SHA-256, which the hub's file listing publishes. A branch can move; a commit and a hash cannot.
+HOST = "https://huggingface.co"
+DATASET = "xiaowu0162/longmemeval-cleaned"
+REVISION = "98d7416c24c778c2fee6e6f3006e7a073259d48f"
+FILE = "longmemeval_s_cleaned.json"
+SHA256 = "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442"
+# Seconds without a byte before a download is given up.
+FETCH_SECONDS = 60
+
+
+def _refuse_another_file(found, where):
+    """Raise for a file whose SHA-256 is not the pinned one, naming both."""
+    if found != SHA256:
+        raise ValueError(f"{where}: its SHA-256 is {found}, and the pinned file's is {SHA256}")
+
+
+def fetch(path):
+    """Download the pinned file to `path` when nothing is there. About 280 MB.
+
+    What arrives is checked against SHA256 before it is put at `path`. A file already there is left as it
+    is and not checked: `load` checks it.
+
+    Raises: ValueError, with both hashes, for a download that is not the pinned file, which is then
+        removed; and what urllib raises for a download that fails, which can leave a `.part` file beside
+        `path` that the next call writes over.
+    """
+    path = pathlib.Path(path)
+    if path.exists():
+        return
+    arriving = path.with_name(path.name + ".part")
+    address = f"{HOST}/datasets/{DATASET}/resolve/{REVISION}/{FILE}"
+    with urllib.request.urlopen(address, timeout=FETCH_SECONDS) as response, arriving.open("wb") as file:
+        shutil.copyfileobj(response, file)
+    with arriving.open("rb") as file:
+        found = hashlib.file_digest(file, "sha256").hexdigest()
+    if found != SHA256:
+        arriving.unlink()
+    _refuse_another_file(found, address)
+    arriving.rename(path)
+
+
+def load(path):
+    """The questions of the pinned file at `path`, as `read` gives them.
+
+    Raises: ValueError, with both hashes, for a file whose SHA-256 is not SHA256, of which nothing is then
+        read as questions; and what `read` raises.
+    """
+    held = pathlib.Path(path).read_bytes()
+    _refuse_another_file(hashlib.sha256(held).hexdigest(), path)
+    return read(json.loads(held))
 
 
 def read(records):
@@ -620,9 +676,7 @@ def hub(monkeypatch):
     `held` is what the storage holds, and `asked` the path of each request the stand-in got.
     """
 
-    class Hub:
-        held = json.dumps([record("q1")]).encode()
-        asked = []
+    Hub = types.SimpleNamespace(held=json.dumps([record("q1")]).encode(), asked=[])
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def log_message(self, *args):
