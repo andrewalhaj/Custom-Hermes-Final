@@ -164,6 +164,9 @@ TIED = "# CVE-1 is ignored: no release fixes it. https://github.com/o/r/issues/7
         (audited_as("pip-audit --skip-editable", TIED), "the audit runs as"),
         (audited_as("pip-audit --ignore-vuln", TIED), "the audit runs as"),
         (audited_as("python -m pytest -q"), "0 steps run pip-audit"),
+        (audited_as("pip-audit") + "      - run: pip-audit\n", "2 steps run pip-audit"),
+        (audited_as("./pip-audit --ignore-vuln CVE-1", TIED), "the audit runs as"),
+        (audited_as("pip-audit --ignore-vuln CVE-1", TIED.replace("CVE-1", "CVE-12")), "no comment ties CVE-1 to"),
     ],
 )
 def test_an_audit_step_that_ignores_more_than_it_may_is_refused(workflow, fault):
