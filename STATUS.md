@@ -7,7 +7,7 @@ describe the whole design and say nothing about progress; this file is the only 
 Update it in the pull request that changes what it says. Issue numbers here are this repository's. No
 secrets and no deployment identifiers go in it.
 
-Last updated: 2026-12-17, by GMT.
+Last updated: 2026-12-22, by GMT.
 
 ## ARCHITECTURE.md
 
@@ -49,7 +49,7 @@ with work in it.
 | Branch protection on `main` (8.1) | On | Nothing |
 | Allow-list `.gitignore` | Tested in both directions | Nothing |
 | Separate database roles | `memory_agent`, with its refusals tested on all three tables, and a store test run that fails without a database (#7, #57). `memory_maintenance`, with its refusals tested: nothing on facts or the level, no event but retention's own success, and no machine's login may run retention (#84) | Nothing: the maintenance role is on the Supabase project since `0003` was applied on 2026-12-02 (#88) |
-| Dependency audit (8.2) | Hermes's pins carry hashes and CI requires them (#63). `pip-audit` runs in CI over the environment the tests ran in, and a moved pin fails the job (#5) | Whether a package the audit cannot look up should fail it, and what to do about an advisory that cannot be fixed (#85) |
+| Dependency audit (8.2) | Hermes's pins carry hashes and CI requires them (#63). `pip-audit` runs in CI over the environment the tests ran in, and a moved pin fails the job (#5). An advisory with no fixed version against one of Hermes's pins may be ignored by its id, under a comment that ties it to an issue, as the maintainer decided on 2026-12-22; a test refuses an audit step with any other argument and an ignore no comment ties to an issue. One is ignored: `CVE-2026-137940`, against pillow 13.0.0, published that day, in a part of pillow nothing installed calls: traced, not run (#339) | Whether a package the audit cannot look up should fail it (#85). Taking the ignore of `CVE-2026-137940` out once the pinned pillow is a fixed one (#338). What to do about an advisory against one of Hermes's pins that a release does fix is not decided (#85) |
 
 ## OPERATIONS.md
 
