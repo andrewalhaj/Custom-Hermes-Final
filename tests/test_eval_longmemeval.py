@@ -11,8 +11,18 @@ The run itself needs the data file and real models and is not here. What is here
 on made-up records, so that the reading and the scoring stay right.
 """
 
+import hashlib
+import http.server
 import itertools
+import json
+import pathlib
 import random
+import re
+import shutil
+import sys
+import threading
+import types
+import urllib.request
 
 import pytest
 
@@ -38,6 +48,58 @@ FIELDS = (
     "answer_session_ids",
 )
 ABSTENTION = "abstention"
+
+# The one file a run reads: the cleaned release's S file, by the commit of its dataset on the hub and by
+# its own SHA-256, which the hub's file listing publishes. A branch can move; a commit and a hash cannot.
+HOST = "https://huggingface.co"
+DATASET = "xiaowu0162/longmemeval-cleaned"
+REVISION = "98d7416c24c778c2fee6e6f3006e7a073259d48f"
+FILE = "longmemeval_s_cleaned.json"
+SHA256 = "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442"
+# Seconds without a byte before a download is given up.
+FETCH_SECONDS = 60
+
+
+def _refuse_another_file(found, where):
+    """Raise for a file whose SHA-256 is not the pinned one, naming both."""
+    if found != SHA256:
+        raise ValueError(f"{where}: its SHA-256 is {found}, and the pinned file's is {SHA256}")
+
+
+def fetch(path):
+    """Download the pinned file to `path` when nothing is there. About 280 MB.
+
+    What arrives is checked against SHA256 before it is put at `path`. A file already there is left as it
+    is and not checked: `load` checks it.
+
+    Raises: ValueError, with both hashes, for a download that is not the pinned file, which is then
+        removed; and what urllib raises for a download that fails, which can leave a `.part` file beside
+        `path` that the next call writes over.
+    """
+    path = pathlib.Path(path)
+    if path.exists():
+        return
+    arriving = path.with_name(path.name + ".part")
+    address = f"{HOST}/datasets/{DATASET}/resolve/{REVISION}/{FILE}"
+    with urllib.request.urlopen(address, timeout=FETCH_SECONDS) as response, arriving.open("wb") as file:
+        shutil.copyfileobj(response, file)
+    with arriving.open("rb") as file:
+        found = hashlib.file_digest(file, "sha256").hexdigest()
+    if found != SHA256:
+        arriving.unlink()
+    _refuse_another_file(found, address)
+    arriving.rename(path)
+
+
+def load(path):
+    """The questions of the pinned file at `path`, as `read` gives them.
+
+    Raises: ValueError, with both hashes, for a file whose SHA-256 is not SHA256, of which nothing is then
+        read as questions; and what `read` raises.
+    """
+    held = pathlib.Path(path).read_bytes()
+    _refuse_another_file(hashlib.sha256(held).hexdigest(), path)
+    return read(json.loads(held))
 
 
 def read(records):
@@ -574,3 +636,91 @@ def test_an_abstention_question_whose_replay_left_a_turn_with_no_event_is_never_
         "write_failed": 2,
         "unrecorded": 2,
     }
+
+
+# The data file
+
+
+def pinned_to(monkeypatch, held):
+    """Have the recorded hash be that of the bytes `held`, and give it."""
+    pinned = hashlib.sha256(held).hexdigest()
+    monkeypatch.setattr(sys.modules[__name__], "SHA256", pinned)
+    return pinned
+
+
+def test_the_file_is_pinned_by_a_commit_and_a_sha256_and_never_by_a_branch():
+    assert re.fullmatch(r"[0-9a-f]{40}", REVISION) and re.fullmatch(r"[0-9a-f]{64}", SHA256)
+
+
+def test_a_file_with_the_recorded_hash_is_read_as_its_questions(tmp_path, monkeypatch):
+    file = tmp_path / "file.json"
+    file.write_text(json.dumps([record("q1"), record("q2_abs")]), encoding="utf-8")
+    pinned_to(monkeypatch, file.read_bytes())
+    assert [(question["id"], question["abstention"]) for question in load(file)] == [("q1", False), ("q2_abs", True)]
+
+
+def test_a_file_one_byte_off_is_refused_with_both_hashes(tmp_path, monkeypatch):
+    file = tmp_path / "file.json"
+    file.write_text(json.dumps([record("q1")]), encoding="utf-8")
+    pinned = pinned_to(monkeypatch, file.read_bytes())
+    file.write_bytes(file.read_bytes() + b"\n")
+    found = hashlib.sha256(file.read_bytes()).hexdigest()
+    with pytest.raises(ValueError, match=f"{found}.*{pinned}"):
+        load(file)
+
+
+@pytest.fixture
+def hub(monkeypatch):
+    """A stand-in for the hub, which sends each request for a file on to its storage, as the hub does.
+
+    `held` is what the storage holds, and `asked` the path of each request the stand-in got.
+    """
+
+    Hub = types.SimpleNamespace(held=json.dumps([record("q1")]).encode(), asked=[])
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            Hub.asked.append(self.path)
+            if self.path == "/storage":
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(Hub.held)))
+                self.end_headers()
+                self.wfile.write(Hub.held)
+            else:
+                self.send_response(302)
+                self.send_header("Location", "/storage")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setattr(sys.modules[__name__], "HOST", f"http://127.0.0.1:{server.server_port}")
+    yield Hub
+    server.shutdown()
+    server.server_close()
+
+
+def test_the_pinned_file_is_downloaded_at_its_revision_when_nothing_is_there(hub, tmp_path, monkeypatch):
+    pinned_to(monkeypatch, hub.held)
+    fetch(tmp_path / "file.json")
+    assert (tmp_path / "file.json").read_bytes() == hub.held
+    assert hub.asked == [f"/datasets/{DATASET}/resolve/{REVISION}/{FILE}", "/storage"]
+    assert [question["id"] for question in load(tmp_path / "file.json")] == ["q1"]
+
+
+def test_a_file_already_there_is_not_downloaded_again(hub, tmp_path, monkeypatch):
+    pinned_to(monkeypatch, hub.held)
+    (tmp_path / "file.json").write_bytes(b"as it was")
+    fetch(tmp_path / "file.json")
+    assert hub.asked == [] and (tmp_path / "file.json").read_bytes() == b"as it was"
+
+
+def test_a_download_with_another_hash_is_refused_and_leaves_nothing(hub, tmp_path, monkeypatch):
+    pinned = pinned_to(monkeypatch, hub.held + b"what was pinned")
+    found = hashlib.sha256(hub.held).hexdigest()
+    with pytest.raises(ValueError, match=f"{found}.*{pinned}"):
+        fetch(tmp_path / "file.json")
+    assert list(tmp_path.iterdir()) == []
