@@ -337,7 +337,10 @@ jobs:
       - run: python -m pytest -q
       # The whole environment the tests ran in, Hermes's packages included (8.2). It exits 1 on a known
       # vulnerability and names the package; a package that is not on the index, as Hermes itself, is skipped.
-      - run: pip-audit
+      # CVE-2026-137940 is ignored: pillow 13.0.0 is Hermes's own pin, no release fixes it yet, and nothing
+      # installed but pillow calls ImageMath, where the fault is. The ignore goes when the pinned pillow is a
+      # fixed one: https://github.com/andrewalhaj/Custom-Hermes-Final/issues/338
+      - run: pip-audit --ignore-vuln CVE-2026-137940
   review:   # the independent review (CONTRIBUTING.md W6); not a required check
     # Only where the secret can be read: not a pull request from a fork, not one Dependabot opened.
     if: >-
