@@ -113,10 +113,68 @@ def test_the_dev_tools_are_installed_from_the_pinned_group_before_they_run():
 # The dependency audit (8.2, #5): the plugin declares a package of its own, so the environment is audited.
 
 
+def audit_faults(workflow):
+    """What is wrong with the audit step of a workflow given as text, and the advisories it ignores.
+
+    The step may only run `pip-audit` over the whole environment, with `--ignore-vuln <id>` for an advisory
+    that a comment of the workflow names together with a link to its issue.
+    """
+    commands = [step.get("run", "") for step in yaml.safe_load(workflow)["jobs"]["tests"]["steps"]]
+    audits = [command for command in commands if "pip-audit" in command]
+    if len(audits) != 1:
+        return [f"{len(audits)} steps run pip-audit"], []
+    words = audits[0].split()
+    ignored = words[2::2]
+    faults = []
+    if words[0] != "pip-audit" or words[1::2] != ["--ignore-vuln"] * len(ignored) or len(words) % 2 == 0:
+        faults.append(f"the audit runs as {audits[0]!r}")
+    # A comment is a run of lines that each start with "#", so a reason and its link can sit on two lines.
+    comments = re.findall(r"(?:^[ \t]*#.*\n)+", workflow, flags=re.MULTILINE)
+    for advisory in ignored:
+        if not any(advisory in comment and re.search(r"/issues/\d+", comment) for comment in comments):
+            faults.append(f"no comment ties {advisory} to an issue")
+    return faults, ignored
+
+
 def test_the_environment_the_tests_ran_in_is_audited_after_them():
     commands = [s.get("run", "") for s in steps()]
-    assert "pip-audit" in commands  # no arguments: the whole environment, Hermes's packages included
-    assert commands.index("python -m pytest -q") < commands.index("pip-audit")
+    (audit,) = [command for command in commands if command.startswith("pip-audit")]
+    assert commands.index("python -m pytest -q") < commands.index(audit)
+
+
+def test_the_audit_ignores_one_advisory_and_a_comment_ties_it_to_its_issue():
+    assert audit_faults(WORKFLOW.read_text()) == ([], ["CVE-2026-137940"])
+
+
+def audited_as(command, comment="# The whole environment."):
+    """A workflow whose audit step runs `command`, under `comment`."""
+    return f"jobs:\n  tests:\n    steps:\n      - run: python -m pytest -q\n      {comment}\n      - run: {command}\n"
+
+
+TIED = "# CVE-1 is ignored: no release fixes it. https://github.com/o/r/issues/7"
+
+
+@pytest.mark.parametrize(
+    ("workflow", "fault"),
+    [
+        (audited_as("pip-audit --ignore-vuln CVE-1"), "no comment ties CVE-1 to an issue"),
+        (audited_as("pip-audit --ignore-vuln CVE-1", "# CVE-1 is ignored."), "no comment ties CVE-1 to an issue"),
+        (audited_as("pip-audit --ignore-vuln CVE-1 --ignore-vuln CVE-2", TIED), "no comment ties CVE-2 to an issue"),
+        (audited_as("pip-audit --ignore-vuln CVE-1 || true", TIED), "the audit runs as"),
+        (audited_as("pip-audit --skip-editable", TIED), "the audit runs as"),
+        (audited_as("pip-audit --ignore-vuln", TIED), "the audit runs as"),
+        (audited_as("python -m pytest -q"), "0 steps run pip-audit"),
+    ],
+)
+def test_an_audit_step_that_ignores_more_than_it_may_is_refused(workflow, fault):
+    faults, _ = audit_faults(workflow)
+    assert any(fault in found for found in faults)
+
+
+def test_an_audit_step_with_an_advisory_tied_to_its_issue_over_two_comment_lines_is_taken():
+    two_lines = "# CVE-1 is ignored: no release fixes it.\n      # https://github.com/o/r/issues/7"
+    assert audit_faults(audited_as("pip-audit --ignore-vuln CVE-1", two_lines)) == ([], ["CVE-1"])
+    assert audit_faults(audited_as("pip-audit")) == ([], [])
 
 
 def test_the_audit_tool_is_pinned_with_the_other_dev_tools():
