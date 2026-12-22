@@ -126,7 +126,7 @@ def audit_faults(workflow):
     words = audits[0].split()
     ignored = words[2::2]
     faults = []
-    # An option left without its id makes the two lists differ in length, so that case needs no test of its own.
+    # An option left without its id makes the two lists differ in length, so that case needs no clause of its own.
     if words[0] != "pip-audit" or words[1::2] != ["--ignore-vuln"] * len(ignored):
         faults.append(f"the audit runs as {audits[0]!r}")
     # A comment is a run of lines that each start with "#", so a reason and its link can sit on two lines.
@@ -153,7 +153,8 @@ def audited_as(command, comment="# The whole environment."):
     return f"jobs:\n  tests:\n    steps:\n      - run: python -m pytest -q\n      {comment}\n      - run: {command}\n"
 
 
-TIED = "# CVE-1 is ignored: no release fixes it. https://github.com/o/r/issues/7"
+LINK = "# https://github.com/o/r/issues/7"
+TIED = f"# CVE-1 is ignored: no release fixes it. {LINK[2:]}"
 
 
 @pytest.mark.parametrize(
@@ -161,6 +162,10 @@ TIED = "# CVE-1 is ignored: no release fixes it. https://github.com/o/r/issues/7
     [
         (audited_as("pip-audit --ignore-vuln CVE-1"), "no comment ties CVE-1 to an issue"),
         (audited_as("pip-audit --ignore-vuln CVE-1", "# CVE-1 is ignored."), "no comment ties CVE-1 to an issue"),
+        (
+            audited_as("pip-audit --ignore-vuln CVE-1", "# CVE-1 is ignored.") + f"      {LINK}\n      - run: echo\n",
+            "no comment ties CVE-1",
+        ),
         (audited_as("pip-audit --ignore-vuln CVE-1 --ignore-vuln CVE-2", TIED), "no comment ties CVE-2 to an issue"),
         (audited_as("pip-audit --ignore-vuln CVE-1 || true", TIED), "the audit runs as"),
         (audited_as("pip-audit --skip-editable", TIED), "the audit runs as"),
@@ -179,6 +184,9 @@ def test_an_audit_step_that_ignores_more_than_it_may_is_refused(workflow, fault)
 def test_an_audit_step_with_an_advisory_tied_to_its_issue_over_two_comment_lines_is_taken():
     two_lines = "# CVE-1 is ignored: no release fixes it.\n      # https://github.com/o/r/issues/7"
     assert audit_faults(audited_as("pip-audit --ignore-vuln CVE-1", two_lines)) == ([], ["CVE-1"])
+
+
+def test_an_audit_step_that_ignores_nothing_is_taken():
     assert audit_faults(audited_as("pip-audit")) == ([], [])
 
 
