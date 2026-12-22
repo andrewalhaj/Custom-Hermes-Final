@@ -126,12 +126,14 @@ def audit_faults(workflow):
     words = audits[0].split()
     ignored = words[2::2]
     faults = []
-    if words[0] != "pip-audit" or words[1::2] != ["--ignore-vuln"] * len(ignored) or len(words) % 2 == 0:
+    # An option left without its id makes the two lists differ in length, so that case needs no test of its own.
+    if words[0] != "pip-audit" or words[1::2] != ["--ignore-vuln"] * len(ignored):
         faults.append(f"the audit runs as {audits[0]!r}")
     # A comment is a run of lines that each start with "#", so a reason and its link can sit on two lines.
     comments = re.findall(r"(?:^[ \t]*#.*\n)+", workflow, flags=re.MULTILINE)
     for advisory in ignored:
-        if not any(advisory in comment and re.search(r"/issues/\d+", comment) for comment in comments):
+        named = rf"(?<![\w-]){re.escape(advisory)}(?![\w-])"  # the whole id: CVE-1 is not named by CVE-12
+        if not any(re.search(named, comment) and re.search(r"/issues/\d+", comment) for comment in comments):
             faults.append(f"no comment ties {advisory} to an issue")
     return faults, ignored
 
